@@ -10,9 +10,20 @@ pub enum ConflictAction {
     Rename,
 }
 
+/// 사용자가 고를 수 있는 이름 충돌 정책. `Ask`는 충돌할 때 물어본다는 뜻이다.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ConflictPolicy {
+    #[default]
+    Ask,
+    Overwrite,
+    Skip,
+    Rename,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct ConflictPolicy {
+pub struct ConflictResolution {
     pub action: ConflictAction,
     #[serde(default)]
     pub apply_all: bool,
@@ -25,10 +36,7 @@ pub struct ConflictPrompt {
     pub conflicts: Vec<String>,
 }
 
-/// Applies a conflict policy to a colliding path.
-///
-/// Shared by extraction and ZIP creation so both follow the same naming rule.
-/// Returns `None` when the item should be skipped.
+/// 충돌한 경로에 정책을 적용한다. 건너뛰기면 `None`을 돌려준다.
 pub fn apply_conflict_action<F>(path: &Path, action: ConflictAction, is_taken: F) -> Option<PathBuf>
 where
     F: Fn(&Path) -> bool,
@@ -44,7 +52,7 @@ pub fn unique_path(path: &Path) -> PathBuf {
     unique_path_with(path, |candidate| candidate.exists())
 }
 
-/// Builds `name (1).ext`, `name (2).ext`, ... in the same folder until a free name is found.
+/// 같은 폴더 안에서 겹치지 않는 `이름 (1).확장자` 형태의 경로를 만든다.
 pub fn unique_path_with<F>(path: &Path, is_taken: F) -> PathBuf
 where
     F: Fn(&Path) -> bool,

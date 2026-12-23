@@ -78,14 +78,18 @@ export function App({ gateway }: AppProps) {
     }
   }
 
+  function showConflictPrompt(prompt: ConflictPrompt | null) {
+    setConflictPrompt(prompt);
+    setApplyToAll(false);
+    setResolvingConflict(false);
+  }
+
   async function startExtraction(destination: string, entries: string[] | null) {
     if (!archive || job !== null) return;
     setError(null);
     setCompletion(null);
     setCancelling(false);
-    setConflictPrompt(null);
-    setApplyToAll(false);
-    setResolvingConflict(false);
+    showConflictPrompt(null);
     const jobId = createJobId();
     setJob({ jobId });
     setProgress({ jobId, completed: 0, total: 0, currentEntry: null });
@@ -93,11 +97,7 @@ export function App({ gateway }: AppProps) {
       const result = await gateway.extractArchive(
         { jobId, archivePath: archive.path, destination, entries },
         (update) => setProgress(update),
-        (prompt) => {
-          setConflictPrompt(prompt);
-          setApplyToAll(false);
-          setResolvingConflict(false);
-        },
+        (prompt) => showConflictPrompt(prompt),
       );
       setJob(null);
       setProgress(null);
@@ -107,9 +107,7 @@ export function App({ gateway }: AppProps) {
       setProgress(null);
       setError(errorMessage(caught, '풀지 못했습니다.'));
     } finally {
-      setConflictPrompt(null);
-      setApplyToAll(false);
-      setResolvingConflict(false);
+      showConflictPrompt(null);
     }
   }
 
@@ -248,22 +246,24 @@ export function App({ gateway }: AppProps) {
               aria-labelledby="conflict-title"
             >
               <h1 id="conflict-title">같은 이름의 파일이 있습니다</h1>
-              <p>대상 폴더에 같은 이름의 항목이 이미 있습니다. 어떻게 처리할지 선택해 주세요.</p>
+              <p>이미 같은 이름의 항목이 있습니다. 어떻게 처리할지 선택해 주세요.</p>
               <p className="conflict-name">{conflictPrompt.conflicts[0]}</p>
               {conflictPrompt.conflicts.length > 1 && (
                 <p className="conflict-remaining">
-                  남은 충돌 {conflictPrompt.conflicts.length}개
+                  남은 충돌 {conflictPrompt.conflicts.length - 1}개
                 </p>
               )}
-              <label className="conflict-apply-all">
-                <input
-                  type="checkbox"
-                  checked={applyToAll}
-                  onChange={(event) => setApplyToAll(event.target.checked)}
-                  disabled={resolvingConflict}
-                />
-                모두 적용
-              </label>
+              {conflictPrompt.conflicts.length > 1 && (
+                <label className="conflict-apply-all">
+                  <input
+                    type="checkbox"
+                    checked={applyToAll}
+                    onChange={(event) => setApplyToAll(event.target.checked)}
+                    disabled={resolvingConflict}
+                  />
+                  모두 적용
+                </label>
+              )}
               <div className="dialog-actions">
                 <button
                   type="button"

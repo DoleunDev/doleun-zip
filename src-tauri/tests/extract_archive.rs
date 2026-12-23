@@ -3,7 +3,9 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use doleun_zip_lib::conflict::{ConflictAction, ConflictPolicy, ConflictPrompt};
+use doleun_zip_lib::conflict::{
+    ConflictAction, ConflictPolicy, ConflictPrompt, ConflictResolution,
+};
 use doleun_zip_lib::error::ErrorCode;
 use doleun_zip_lib::extract::{
     extract_zip as run_extract, extract_zip_with_conflict, ExtractRequest, ExtractStatus,
@@ -249,7 +251,7 @@ fn overwrites_conflicting_files_when_the_user_chooses_overwrite() {
         |_| {},
         |prompt| {
             prompts.push(prompt);
-            Ok(ConflictPolicy {
+            Ok(ConflictResolution {
                 action: ConflictAction::Overwrite,
                 apply_all: false,
             })
@@ -284,7 +286,7 @@ fn skips_conflicting_files_when_the_user_chooses_skip() {
         &cancel,
         |update| progress.push(update),
         |_| {
-            Ok(ConflictPolicy {
+            Ok(ConflictResolution {
                 action: ConflictAction::Skip,
                 apply_all: false,
             })
@@ -322,7 +324,7 @@ fn renames_conflicting_files_with_a_unique_name_in_the_same_folder() {
         &cancel,
         |_| {},
         |_| {
-            Ok(ConflictPolicy {
+            Ok(ConflictResolution {
                 action: ConflictAction::Rename,
                 apply_all: false,
             })
@@ -361,7 +363,7 @@ fn applies_the_same_policy_to_remaining_conflicts_when_apply_all_is_chosen() {
         |_| {},
         |prompt| {
             prompts.push(prompt);
-            Ok(ConflictPolicy {
+            Ok(ConflictResolution {
                 action: ConflictAction::Overwrite,
                 apply_all: true,
             })
@@ -400,7 +402,7 @@ fn apply_all_rename_renames_every_remaining_conflict_without_prompting_again() {
         |_| {},
         |prompt| {
             prompts.push(prompt);
-            Ok(ConflictPolicy {
+            Ok(ConflictResolution {
                 action: ConflictAction::Rename,
                 apply_all: true,
             })
@@ -415,6 +417,99 @@ fn apply_all_rename_renames_every_remaining_conflict_without_prompting_again() {
     assert_eq!(fs::read(dest.join("b.txt")).unwrap(), b"old-b");
     assert_eq!(fs::read(dest.join("a (1).txt")).unwrap(), b"new-a");
     assert_eq!(fs::read(dest.join("b (1).txt")).unwrap(), b"new-b");
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn apply_all_skip_skips_every_remaining_conflict_without_prompting_again() {
+    let dir = temp_dir("conflict-apply-all-skip");
+    let zip = dir.join("sample.zip");
+    write_zip(
+        &zip,
+        &[
+            ("a.txt", b"new-a"),
+            ("b.txt", b"new-b"),
+            ("c.txt", b"new-c"),
+        ],
+    );
+    let dest = dir.join("dest");
+    fs::create_dir_all(&dest).unwrap();
+    fs::write(dest.join("a.txt"), b"old-a").unwrap();
+    fs::write(dest.join("b.txt"), b"old-b").unwrap();
+    let cancel = AtomicBool::new(false);
+    let mut prompts = Vec::new();
+
+    let result = extract_zip_with_conflict(
+        &request("job-apply-all-skip", &zip, &dest, None),
+        &cancel,
+        |_| {},
+        |prompt| {
+            prompts.push(prompt);
+            Ok(ConflictResolution {
+                action: ConflictAction::Skip,
+                apply_all: true,
+            })
+        },
+    )
+    .unwrap();
+
+    assert_eq!(result.status, ExtractStatus::Completed);
+    assert_eq!(result.extracted_count, 1);
+    assert_eq!(prompts.len(), 1);
+    assert_eq!(fs::read(dest.join("a.txt")).unwrap(), b"old-a");
+    assert_eq!(fs::read(dest.join("b.txt")).unwrap(), b"old-b");
+    assert_eq!(fs::read(dest.join("c.txt")).unwrap(), b"new-c");
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn rename_avoids_a_case_insensitive_collision_with_another_target() {
+    let dir = temp_dir("conflict-case-insensitive");
+    let zip = dir.join("sample.zip");
+    write_zip(&zip, &[("a.txt", b"new-a"), ("A (1).txt", b"planned-a1")]);
+    let dest = dir.join("dest");
+    fs::create_dir_all(&dest).unwrap();
+    fs::write(dest.join("a.txt"), b"old-a").unwrap();
+    let cancel = AtomicBool::new(false);
+
+    let result = extract_zip_with_conflict(
+        &request("job-case", &zip, &dest, None),
+        &cancel,
+        |_| {},
+        |_| {
+            Ok(ConflictResolution {
+                action: ConflictAction::Rename,
+                apply_all: false,
+            })
+        },
+    )
+    .unwrap();
+
+    assert_eq!(result.status, ExtractStatus::Completed);
+    assert_eq!(result.extracted_count, 2);
+    assert_eq!(fs::read(dest.join("a.txt")).unwrap(), b"old-a");
+    assert_eq!(fs::read(dest.join("A (1).txt")).unwrap(), b"planned-a1");
+    assert_eq!(fs::read(dest.join("a (2).txt")).unwrap(), b"new-a");
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn stops_without_deleting_when_a_target_path_is_an_existing_directory() {
+    let dir = temp_dir("conflict-directory");
+    let zip = dir.join("sample.zip");
+    write_zip(&zip, &[("folder", b"new-file")]);
+    let dest = dir.join("dest");
+    fs::create_dir_all(dest.join("folder")).unwrap();
+    fs::write(dest.join("folder/keep.txt"), b"keep").unwrap();
+    let cancel = AtomicBool::new(false);
+
+    let error = run_extract(&request("job-dir", &zip, &dest, None), &cancel, |_| {}).unwrap_err();
+
+    assert_eq!(error.code, ErrorCode::NameConflict);
+    assert_eq!(fs::read(dest.join("folder/keep.txt")).unwrap(), b"keep");
 
     let _ = fs::remove_dir_all(&dir);
 }
@@ -599,24 +694,28 @@ fn serializes_extract_contract_payloads_in_camel_case_json() {
     assert_eq!(progress_value["total"], 1);
     assert!(progress_value["currentEntry"].is_null());
 
-    let policy_value = serde_json::to_value(ConflictPolicy {
+    let resolution_value = serde_json::to_value(ConflictResolution {
         action: ConflictAction::Rename,
         apply_all: true,
     })
     .unwrap();
-    assert_eq!(policy_value["action"], "rename");
-    assert_eq!(policy_value["applyAll"], true);
-    let parsed_policy: ConflictPolicy = serde_json::from_value(serde_json::json!({
+    assert_eq!(resolution_value["action"], "rename");
+    assert_eq!(resolution_value["applyAll"], true);
+    let parsed_resolution: ConflictResolution = serde_json::from_value(serde_json::json!({
         "action": "overwrite",
         "applyAll": true
     }))
     .unwrap();
     assert_eq!(
-        parsed_policy,
-        ConflictPolicy {
+        parsed_resolution,
+        ConflictResolution {
             action: ConflictAction::Overwrite,
             apply_all: true
         }
+    );
+    assert_eq!(
+        serde_json::to_value(ConflictPolicy::Ask).unwrap(),
+        serde_json::json!("ask")
     );
 
     let prompt_value = serde_json::to_value(ConflictPrompt {

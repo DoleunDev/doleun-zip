@@ -6,7 +6,7 @@
 ## 실행·테스트 명령
 - 설치: `npm install` (Rust 의존성은 첫 빌드/테스트 때 cargo가 자동 설치)
 - 실행: `npm run tauri dev`
-- 테스트: `npm run check` (typecheck + 프론트 단위 테스트 + 빌드 + Playwright UI 테스트 + Rust 테스트)
+- 테스트: `npm run check` (typecheck + 프론트 단위 테스트 + 빌드 + Playwright UI 테스트 + Rust 테스트 + Rust 포맷·clippy 검사)
 - 빌드: `npm run tauri build`
 - Node/TS 프로젝트는 typecheck + test + build를 한 번에 돌리는 npm run check 스크립트를 두고, 완료 전 1회 실행한다.
 - 앱 실행·E2E 테스트 후에는 잔존 프로세스(`doleun-zip`, 5173 포트) 종료 여부를 확인한다.

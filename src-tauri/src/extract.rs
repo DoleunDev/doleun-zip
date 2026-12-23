@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use zip::{HasZipMetadata, ZipArchive};
 
 use crate::archive::{decode_entry_name, is_zip_extension, normalize_path, UTF8_FLAG};
-use crate::conflict::{apply_conflict_action, ConflictAction, ConflictPolicy, ConflictPrompt};
+use crate::conflict::{apply_conflict_action, ConflictAction, ConflictPrompt, ConflictResolution};
 use crate::error::AppError;
 
 #[derive(Debug, Clone, Deserialize)]
@@ -80,7 +80,7 @@ pub fn extract_zip_with_conflict<F, C>(
 ) -> Result<ExtractResult, AppError>
 where
     F: FnMut(ExtractProgress),
-    C: FnMut(ConflictPrompt) -> Result<ConflictPolicy, AppError>,
+    C: FnMut(ConflictPrompt) -> Result<ConflictResolution, AppError>,
 {
     let archive_path = Path::new(&request.archive_path);
     if !is_zip_extension(archive_path) {
@@ -95,34 +95,40 @@ where
     let destination_root = PathBuf::from(&request.destination);
     ensure_ancestors_available(&destination_root, &destinations)?;
 
-    let conflicts: Vec<usize> = destinations
+    let default_paths: Vec<PathBuf> = destinations
         .iter()
-        .enumerate()
-        .filter(|(_, target)| destination_root.join(&target.relative).exists())
-        .map(|(index, _)| index)
-        .collect();
-
-    let mut reserved: HashSet<PathBuf> = destinations
-        .iter()
-        .filter(|target| !destination_root.join(&target.relative).exists())
         .map(|target| destination_root.join(&target.relative))
         .collect();
+    let mut conflicts: Vec<usize> = Vec::new();
+    let mut reserved: HashSet<String> = HashSet::new();
+
+    for (index, path) in default_paths.iter().enumerate() {
+        if path.exists() {
+            if path.is_dir() {
+                return Err(AppError::name_conflict());
+            }
+            conflicts.push(index);
+        } else {
+            reserved.insert(path_key(path));
+        }
+    }
 
     let mut planned: Vec<Option<PlannedTarget>> = Vec::with_capacity(destinations.len());
     let mut sticky_action: Option<ConflictAction> = None;
-    let mut conflict_position = 0usize;
+    let mut next_conflict = 0usize;
 
-    for target in &destinations {
+    for (target_index, target) in destinations.iter().enumerate() {
         if cancel.load(Ordering::SeqCst) {
             return Ok(result_for(request, 0, ExtractStatus::Cancelled, None));
         }
 
-        let default_path = destination_root.join(&target.relative);
-        if !default_path.exists() {
+        let default_path = &default_paths[target_index];
+        let is_conflict = conflicts.get(next_conflict) == Some(&target_index);
+        if !is_conflict {
             planned.push(Some(PlannedTarget {
                 index: target.index,
                 entry_path: target.entry_path.clone(),
-                output_path: default_path,
+                output_path: default_path.clone(),
             }));
             continue;
         }
@@ -132,28 +138,28 @@ where
         } else {
             let prompt = ConflictPrompt {
                 job_id: request.job_id.clone(),
-                conflicts: conflicts[conflict_position..]
+                conflicts: conflicts[next_conflict..]
                     .iter()
                     .map(|&index| destinations[index].entry_path.clone())
                     .collect(),
             };
-            let policy = on_conflict(prompt)?;
+            let resolution = on_conflict(prompt)?;
             if cancel.load(Ordering::SeqCst) {
                 return Ok(result_for(request, 0, ExtractStatus::Cancelled, None));
             }
-            if policy.apply_all {
-                sticky_action = Some(policy.action);
+            if resolution.apply_all {
+                sticky_action = Some(resolution.action);
             }
-            policy.action
+            resolution.action
         };
-        conflict_position += 1;
+        next_conflict += 1;
 
-        let resolved = apply_conflict_action(&default_path, action, |candidate| {
-            candidate.exists() || reserved.contains(candidate)
+        let resolved = apply_conflict_action(default_path, action, |candidate| {
+            candidate.exists() || reserved.contains(&path_key(candidate))
         });
         match resolved {
             Some(output_path) => {
-                reserved.insert(output_path.clone());
+                reserved.insert(path_key(&output_path));
                 planned.push(Some(PlannedTarget {
                     index: target.index,
                     entry_path: target.entry_path.clone(),
@@ -197,9 +203,6 @@ where
         };
 
         let output_path = target.output_path;
-        if output_path.is_dir() && fs::remove_dir_all(&output_path).is_err() {
-            return Ok(failed_result(request, completed, AppError::io_error()));
-        }
         if let Some(parent) = output_path.parent() {
             if fs::create_dir_all(parent).is_err() {
                 return Ok(failed_result(request, completed, AppError::io_error()));
@@ -301,6 +304,11 @@ fn ensure_ancestors_available(destination_root: &Path, targets: &[Target]) -> Re
         }
     }
     Ok(())
+}
+
+/// Windows는 파일 이름의 대소문자를 구분하지 않으므로 같은 경로인지 비교할 때 소문자로 맞춘다.
+fn path_key(path: &Path) -> String {
+    path.to_string_lossy().to_lowercase()
 }
 
 fn result_for(

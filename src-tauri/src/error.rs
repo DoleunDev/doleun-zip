@@ -59,6 +59,13 @@ impl AppError {
             message: "압축을 푸는 중 오류가 발생했습니다.".to_string(),
         }
     }
+
+    pub fn conflict_not_pending() -> Self {
+        Self {
+            code: ErrorCode::ExtractionFailed,
+            message: "처리 중인 이름 충돌이 없습니다.".to_string(),
+        }
+    }
 }
 
 impl std::fmt::Display for AppError {

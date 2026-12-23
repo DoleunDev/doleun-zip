@@ -3,8 +3,8 @@ import {
   type ArchiveEntry,
   type ArchiveErrorPayload,
   type ArchiveListing,
-  type ConflictPolicy,
   type ConflictPrompt,
+  type ConflictResolution,
   type ExtractProgress,
   type ExtractRequest,
   type ExtractResult,
@@ -28,7 +28,7 @@ export interface FakeExtractConfig {
 export interface FakeConflictDecision {
   jobId: string;
   file: string;
-  policy: ConflictPolicy;
+  resolution: ConflictResolution;
 }
 
 export interface FakeConfig {
@@ -77,7 +77,7 @@ function sleep(ms: number): Promise<void> {
 export function createFakeGateway(config: FakeConfig = {}): Gateway {
   const archives = config.archives ?? {};
   const cancelled = new Set<string>();
-  const pendingConflicts = new Map<string, (policy: ConflictPolicy) => void>();
+  const pendingConflicts = new Map<string, (resolution: ConflictResolution) => void>();
 
   async function sleepUnlessCancelled(ms: number, jobId: string): Promise<boolean> {
     let elapsed = 0;
@@ -137,7 +137,7 @@ export function createFakeGateway(config: FakeConfig = {}): Gateway {
       );
       const total = targets.length;
       const conflictSet = new Set(behavior.conflicts ?? []);
-      let stickyPolicy: ConflictPolicy | null = null;
+      let stickyResolution: ConflictResolution | null = null;
       const emit = (completed: number, currentEntry: string | null) => {
         onProgress?.({ jobId: request.jobId, completed, total, currentEntry });
       };
@@ -165,15 +165,15 @@ export function createFakeGateway(config: FakeConfig = {}): Gateway {
           }
 
           if (conflictSet.has(target.path)) {
-            let policy: ConflictPolicy | null = stickyPolicy;
-            if (policy === null) {
+            let resolution: ConflictResolution | null = stickyResolution;
+            if (resolution === null) {
               if (onConflict) {
                 const remaining = targets
                   .slice(index)
                   .filter((entry) => conflictSet.has(entry.path))
                   .map((entry) => entry.path);
                 const prompt: ConflictPrompt = { jobId: request.jobId, conflicts: remaining };
-                policy = await new Promise<ConflictPolicy>((resolve) => {
+                resolution = await new Promise<ConflictResolution>((resolve) => {
                   pendingConflicts.set(request.jobId, resolve);
                   onConflict(prompt);
                 });
@@ -185,16 +185,16 @@ export function createFakeGateway(config: FakeConfig = {}): Gateway {
                 window.__DOLEUN_FAKE_CONFLICT_DECISIONS__.push({
                   jobId: request.jobId,
                   file: target.path,
-                  policy,
+                  resolution,
                 });
               } else {
-                policy = { action: 'overwrite', applyAll: false };
+                resolution = { action: 'overwrite', applyAll: false };
               }
-              if (policy.applyAll) {
-                stickyPolicy = policy;
+              if (resolution.applyAll) {
+                stickyResolution = resolution;
               }
             }
-            if (policy.action === 'skip') {
+            if (resolution.action === 'skip') {
               continue;
             }
           }
@@ -208,23 +208,23 @@ export function createFakeGateway(config: FakeConfig = {}): Gateway {
         cancelled.delete(request.jobId);
       }
     },
-    async resolveConflict(jobId: string, policy: ConflictPolicy) {
+    async resolveConflict(jobId: string, resolution: ConflictResolution) {
       const resolve = pendingConflicts.get(jobId);
       if (!resolve) {
         throw new ArchiveError({
           code: 'extraction_failed',
-          message: '진행 중인 충돌이 없습니다.',
+          message: '처리 중인 이름 충돌이 없습니다.',
         });
       }
       pendingConflicts.delete(jobId);
-      resolve({ ...policy });
+      resolve({ ...resolution });
     },
     async cancelExtract(jobId: string) {
       cancelled.add(jobId);
       const resolve = pendingConflicts.get(jobId);
       if (resolve) {
         pendingConflicts.delete(jobId);
-        resolve({ action: 'skip', applyAll: true });
+        resolve({ action: 'skip', applyAll: false });
       }
     },
     async revealFolder(path: string) {

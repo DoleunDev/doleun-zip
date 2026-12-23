@@ -347,7 +347,7 @@ button {
   align-items: center;
   justify-content: center;
   padding: 16px;
-  background: rgba(15, 15, 17, 0.5);
+  background: color-mix(in srgb, var(--bg) 60%, transparent);
 }
 
 .conflict-dialog {
@@ -366,8 +366,8 @@ button {
 
 .conflict-dialog h1 {
   margin: 0;
-  font-size: 18px;
-  line-height: 1.35;
+  font-size: 16px;
+  line-height: 1.4;
   font-weight: 600;
 }
 

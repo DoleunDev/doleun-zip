@@ -60,7 +60,9 @@ export interface ExtractResult {
 
 export type ConflictAction = 'overwrite' | 'skip' | 'rename';
 
-export interface ConflictPolicy {
+export type ConflictPolicy = 'ask' | ConflictAction;
+
+export interface ConflictResolution {
   action: ConflictAction;
   applyAll: boolean;
 }
@@ -79,7 +81,7 @@ export interface Gateway {
     onProgress?: (progress: ExtractProgress) => void,
     onConflict?: (prompt: ConflictPrompt) => void,
   ): Promise<ExtractResult>;
-  resolveConflict(jobId: string, policy: ConflictPolicy): Promise<void>;
+  resolveConflict(jobId: string, resolution: ConflictResolution): Promise<void>;
   cancelExtract(jobId: string): Promise<void>;
   revealFolder(path: string): Promise<void>;
 }

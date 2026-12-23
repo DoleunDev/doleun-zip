@@ -13,7 +13,7 @@ const entries = [
 type ExtractRequestRecord = { destination: string; entries: string[] | null };
 type ConflictDecisionRecord = {
   file: string;
-  policy: { action: string; applyAll: boolean };
+  resolution: { action: string; applyAll: boolean };
 };
 
 async function setupFake(page: Page, config: unknown) {
@@ -135,7 +135,7 @@ test('충돌 대화상자에서 모두 적용을 고르면 남은 충돌에 같�
   const dialog = page.getByRole('dialog', { name: '같은 이름의 파일이 있습니다' });
   await expect(dialog).toBeVisible();
   await expect(dialog.getByText('readme.md')).toBeVisible();
-  await expect(dialog.getByText('남은 충돌 2개')).toBeVisible();
+  await expect(dialog.getByText('남은 충돌 1개')).toBeVisible();
 
   await dialog.getByRole('checkbox', { name: '모두 적용' }).check();
   await dialog.getByRole('button', { name: '덮어쓰기' }).click();
@@ -148,7 +148,7 @@ test('충돌 대화상자에서 모두 적용을 고르면 남은 충돌에 같�
   expect(decisions).toHaveLength(1);
   expect(decisions[0]).toMatchObject({
     file: 'readme.md',
-    policy: { action: 'overwrite', applyAll: true },
+    resolution: { action: 'overwrite', applyAll: true },
   });
 });
 
@@ -172,11 +172,11 @@ test('충돌 대화상자에서 충돌마다 건너뛰기와 이름 바꿔 저�
   expect(decisions).toHaveLength(2);
   expect(decisions[0]).toMatchObject({
     file: 'readme.md',
-    policy: { action: 'skip', applyAll: false },
+    resolution: { action: 'skip', applyAll: false },
   });
   expect(decisions[1]).toMatchObject({
     file: 'folder/001.jpg',
-    policy: { action: 'rename', applyAll: false },
+    resolution: { action: 'rename', applyAll: false },
   });
 });
 

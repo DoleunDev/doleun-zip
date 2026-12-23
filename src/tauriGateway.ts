@@ -6,8 +6,8 @@ import {
   ERROR_CODES,
   type ArchiveErrorPayload,
   type ArchiveListing,
-  type ConflictPolicy,
   type ConflictPrompt,
+  type ConflictResolution,
   type ErrorCode,
   type ExtractProgress,
   type ExtractRequest,
@@ -83,8 +83,8 @@ export function createTauriGateway(): Gateway {
         for (const unlisten of unlisteners) unlisten();
       }
     },
-    async resolveConflict(jobId: string, policy: ConflictPolicy) {
-      await invokeOrThrow<void>('resolve_conflict', { jobId, policy });
+    async resolveConflict(jobId: string, resolution: ConflictResolution) {
+      await invokeOrThrow<void>('resolve_conflict', { jobId, resolution });
     },
     async cancelExtract(jobId: string) {
       await invokeOrThrow<void>('cancel_extract', { jobId });

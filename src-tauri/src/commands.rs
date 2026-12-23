@@ -8,13 +8,13 @@ use std::time::Duration;
 use tauri::Emitter;
 
 use crate::archive::{list_archive_entries, ArchiveListing};
-use crate::conflict::{ConflictAction, ConflictPolicy};
+use crate::conflict::{ConflictAction, ConflictResolution};
 use crate::error::AppError;
 use crate::extract::{extract_zip_with_conflict, ExtractRequest, ExtractResult};
 
 struct Job {
     cancel: Arc<AtomicBool>,
-    conflict_tx: Sender<ConflictPolicy>,
+    conflict_tx: Sender<ConflictResolution>,
 }
 
 #[derive(Clone, Default)]
@@ -23,7 +23,12 @@ pub struct JobRegistry {
 }
 
 impl JobRegistry {
-    fn register(&self, job_id: &str, cancel: Arc<AtomicBool>, conflict_tx: Sender<ConflictPolicy>) {
+    fn register(
+        &self,
+        job_id: &str,
+        cancel: Arc<AtomicBool>,
+        conflict_tx: Sender<ConflictResolution>,
+    ) {
         if let Ok(mut jobs) = self.jobs.lock() {
             jobs.insert(
                 job_id.to_string(),
@@ -49,32 +54,38 @@ impl JobRegistry {
         }
     }
 
-    fn resolve_conflict(&self, job_id: &str, policy: ConflictPolicy) -> Result<(), AppError> {
+    fn resolve_conflict(
+        &self,
+        job_id: &str,
+        resolution: ConflictResolution,
+    ) -> Result<(), AppError> {
         let sender = self
             .jobs
             .lock()
             .ok()
             .and_then(|jobs| jobs.get(job_id).map(|job| job.conflict_tx.clone()));
         match sender {
-            Some(tx) => tx.send(policy).map_err(|_| AppError::extraction_failed()),
-            None => Err(AppError::extraction_failed()),
+            Some(tx) => tx
+                .send(resolution)
+                .map_err(|_| AppError::conflict_not_pending()),
+            None => Err(AppError::conflict_not_pending()),
         }
     }
 }
 
-fn wait_for_conflict(rx: &Receiver<ConflictPolicy>, cancel: &AtomicBool) -> ConflictPolicy {
+fn wait_for_conflict(rx: &Receiver<ConflictResolution>, cancel: &AtomicBool) -> ConflictResolution {
     loop {
         if cancel.load(Ordering::SeqCst) {
-            return ConflictPolicy {
+            return ConflictResolution {
                 action: ConflictAction::Skip,
                 apply_all: false,
             };
         }
         match rx.recv_timeout(Duration::from_millis(20)) {
-            Ok(policy) => return policy,
+            Ok(resolution) => return resolution,
             Err(RecvTimeoutError::Timeout) => continue,
             Err(RecvTimeoutError::Disconnected) => {
-                return ConflictPolicy {
+                return ConflictResolution {
                     action: ConflictAction::Skip,
                     apply_all: false,
                 };
@@ -135,9 +146,9 @@ pub fn cancel_extract(jobs: tauri::State<'_, JobRegistry>, job_id: String) -> Re
 pub fn resolve_conflict(
     jobs: tauri::State<'_, JobRegistry>,
     job_id: String,
-    policy: ConflictPolicy,
+    resolution: ConflictResolution,
 ) -> Result<(), AppError> {
-    jobs.resolve_conflict(&job_id, policy)
+    jobs.resolve_conflict(&job_id, resolution)
 }
 
 #[tauri::command]
