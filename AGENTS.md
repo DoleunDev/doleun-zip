@@ -1,19 +1,20 @@
-# <프로젝트 이름> 작업 규칙
+# Doleun_Zip 작업 규칙
 
 ## 한 줄 설명
-- (이 프로젝트가 무엇을 하는지 한 줄로 적어 주세요.)
+- 광고와 불필요한 기능 없이 압축을 풀고, ZIP으로 묶고, 압축 안의 이미지를 만화로 보는 Windows 10/11 데스크톱 앱 (Tauri v2).
 
 ## 실행·테스트 명령
-- 설치: `(예: npm install)`
-- 실행: `(예: npm run dev)`
-- 테스트: `(예: npm test)`
-- 빌드: `(예: npm run build)`
+- 설치: `npm install` (Rust 의존성은 첫 빌드/테스트 때 cargo가 자동 설치)
+- 실행: `npm run tauri dev`
+- 테스트: `npm run check` (typecheck + 프론트 단위 테스트 + 빌드 + Playwright UI 테스트 + Rust 테스트)
+- 빌드: `npm run tauri build`
 - Node/TS 프로젝트는 typecheck + test + build를 한 번에 돌리는 npm run check 스크립트를 두고, 완료 전 1회 실행한다.
 
 ## 주요 폴더
-- `./src/` — (역할을 적어 주세요.)
-- `./docs/` — (역할을 적어 주세요.)
-- `./tests/` — (역할을 적어 주세요.)
+- `./src/` — React/TypeScript 화면, Tauri 계약(게이트웨이)과 가짜 백엔드
+- `./src-tauri/` — Rust 백엔드(압축 처리, Tauri 명령), 통합 테스트
+- `./e2e/` — Playwright UI 테스트 (가짜 백엔드 사용)
+- `./docs/` — ADR, 에이전트용 이슈 트래커·도메인 문서
 
 ## 건드리지 말 것
 - `auth.json`, `.env`, `*.key`, `*.pem` 등 비밀 파일 (비밀 값은 Doppler로만 관리)
@@ -26,3 +27,17 @@
 - [ ] 비밀 값이 코드·커밋에 들어가지 않았다.
 - 웹 UI(또는 Electron/Tauri) 프로젝트는 Playwright E2E로 390px/1280px·라이트/다크 전환·핵심 동작을 검증한다. (설치 전 확인받기)
 - [ ] 현재 상태, 바꾼 파일, 남은 할 일을 10줄 이내로 요약했다.
+
+## Agent skills
+
+### Issue tracker
+
+GitHub Issues에 이슈를 기록한다. See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+기본 트리아지 라벨 5개를 그대로 사용한다. See `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+단일 영역(single-context) 구성. See `docs/agents/domain.md`.

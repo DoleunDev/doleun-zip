@@ -1,0 +1,46 @@
+use serde::Serialize;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ErrorCode {
+    UnsupportedFormat,
+    CorruptArchive,
+    IoError,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct AppError {
+    pub code: ErrorCode,
+    pub message: String,
+}
+
+impl AppError {
+    pub fn unsupported_format() -> Self {
+        Self {
+            code: ErrorCode::UnsupportedFormat,
+            message: "지원하지 않는 압축 형식입니다. ZIP 파일을 선택해 주세요.".to_string(),
+        }
+    }
+
+    pub fn corrupt_archive() -> Self {
+        Self {
+            code: ErrorCode::CorruptArchive,
+            message: "손상되었거나 ZIP 파일이 아닙니다.".to_string(),
+        }
+    }
+
+    pub fn io_error() -> Self {
+        Self {
+            code: ErrorCode::IoError,
+            message: "파일을 읽을 수 없습니다.".to_string(),
+        }
+    }
+}
+
+impl std::fmt::Display for AppError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.message)
+    }
+}
+
+impl std::error::Error for AppError {}

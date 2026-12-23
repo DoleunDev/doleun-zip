@@ -1,0 +1,78 @@
+use std::fs::File;
+use std::io::BufReader;
+use std::path::Path;
+
+use encoding_rs::EUC_KR;
+use serde::Serialize;
+use zip::ZipArchive;
+
+use crate::error::AppError;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArchiveEntry {
+    pub path: String,
+    pub is_dir: bool,
+    pub size: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArchiveListing {
+    pub entries: Vec<ArchiveEntry>,
+}
+
+pub fn list_archive_entries(path: &Path) -> Result<ArchiveListing, AppError> {
+    let is_zip = path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .map(|ext| ext.eq_ignore_ascii_case("zip"))
+        .unwrap_or(false);
+
+    if !is_zip {
+        return Err(AppError::unsupported_format());
+    }
+
+    let file = File::open(path).map_err(|_| AppError::io_error())?;
+    let reader = BufReader::new(file);
+    let mut archive = ZipArchive::new(reader).map_err(|_| AppError::corrupt_archive())?;
+
+    let mut entries = Vec::with_capacity(archive.len());
+    for index in 0..archive.len() {
+        let file = archive
+            .by_index_raw(index)
+            .map_err(|_| AppError::corrupt_archive())?;
+        let raw_name = file.name_raw();
+        let decoded = decode_entry_name(raw_name);
+        let normalized = normalize_path(&decoded);
+        if normalized.is_empty() {
+            continue;
+        }
+        entries.push(ArchiveEntry {
+            path: normalized,
+            is_dir: file.is_dir(),
+            size: file.size(),
+        });
+    }
+
+    entries.sort_by(|a, b| a.path.cmp(&b.path));
+
+    Ok(ArchiveListing { entries })
+}
+
+fn decode_entry_name(raw: &[u8]) -> String {
+    match std::str::from_utf8(raw) {
+        Ok(utf8) => utf8.to_string(),
+        Err(_) => {
+            let (decoded, _, _) = EUC_KR.decode(raw);
+            decoded.into_owned()
+        }
+    }
+}
+
+fn normalize_path(raw: &str) -> String {
+    let replaced = raw.replace('\\', "/");
+    let trimmed = replaced.trim_end_matches('/');
+    let trimmed = trimmed.strip_prefix("./").unwrap_or(trimmed);
+    trimmed.trim_matches('/').to_string()
+}
