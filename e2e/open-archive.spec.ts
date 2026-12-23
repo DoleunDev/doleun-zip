@@ -106,10 +106,34 @@ test('applies DESIGN tokens, prefers-color-scheme, and avoids horizontal overflo
     };
   });
 
-  const dark = testInfo.project.name === 'narrow-dark';
+  const dark = testInfo.project.use.colorScheme === 'dark';
   expect(styles.background).toBe(dark ? 'rgb(15, 15, 17)' : 'rgb(246, 246, 247)');
   expect(styles.color).toBe(dark ? 'rgb(244, 244, 245)' : 'rgb(24, 24, 27)');
   expect(styles.topbarPosition).toBe('sticky');
   expect(styles.topbarHeight).toBe('56px');
   expect(styles.overflow).toBeLessThanOrEqual(0);
+});
+
+test('toggles theme and keeps the choice after reload', async ({ page }, testInfo) => {
+  await setupFake(page, {
+    pick: ARCHIVE_PATH,
+    archives: { [ARCHIVE_PATH]: { entries } },
+  });
+
+  const dark = testInfo.project.use.colorScheme === 'dark';
+  const expectedAfterToggle = dark ? 'light' : 'dark';
+  const expectedBackground = expectedAfterToggle === 'dark' ? 'rgb(15, 15, 17)' : 'rgb(246, 246, 247)';
+
+  const html = page.locator('html');
+  await expect(html).toHaveAttribute('data-theme', dark ? 'dark' : 'light');
+
+  await page.getByRole('button', { name: dark ? '라이트 모드로 전환' : '다크 모드로 전환' }).click();
+
+  await expect(html).toHaveAttribute('data-theme', expectedAfterToggle);
+  expect(await page.evaluate(() => getComputedStyle(document.body).backgroundColor)).toBe(expectedBackground);
+  expect(await page.evaluate(() => localStorage.getItem('doleun-zip.theme'))).toBe(expectedAfterToggle);
+
+  await page.reload();
+  await expect(html).toHaveAttribute('data-theme', expectedAfterToggle);
+  expect(await page.evaluate(() => getComputedStyle(document.body).backgroundColor)).toBe(expectedBackground);
 });

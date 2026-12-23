@@ -1,12 +1,10 @@
 import { ArchiveError, type ArchiveEntry, type ArchiveErrorPayload, type ArchiveListing, type Gateway } from './contract';
 
-export interface FakeArchiveSuccess extends ArchiveListing {}
-
 export interface FakeArchiveFailure {
   error: ArchiveErrorPayload;
 }
 
-export type FakeArchive = FakeArchiveSuccess | FakeArchiveFailure;
+export type FakeArchive = ArchiveListing | FakeArchiveFailure;
 
 export interface FakeConfig {
   pick?: string | null;

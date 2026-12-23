@@ -4,7 +4,9 @@ use std::path::Path;
 
 use encoding_rs::EUC_KR;
 use serde::Serialize;
-use zip::ZipArchive;
+use zip::{HasZipMetadata, ZipArchive};
+
+const UTF8_FLAG: u16 = 0x0800;
 
 use crate::error::AppError;
 
@@ -43,7 +45,8 @@ pub fn list_archive_entries(path: &Path) -> Result<ArchiveListing, AppError> {
             .by_index_raw(index)
             .map_err(|_| AppError::corrupt_archive())?;
         let raw_name = file.name_raw();
-        let decoded = decode_entry_name(raw_name);
+        let has_utf8_flag = file.get_metadata().flags.as_u16() & UTF8_FLAG != 0;
+        let decoded = decode_entry_name(raw_name, has_utf8_flag);
         let normalized = normalize_path(&decoded);
         if normalized.is_empty() {
             continue;
@@ -60,7 +63,10 @@ pub fn list_archive_entries(path: &Path) -> Result<ArchiveListing, AppError> {
     Ok(ArchiveListing { entries })
 }
 
-fn decode_entry_name(raw: &[u8]) -> String {
+fn decode_entry_name(raw: &[u8], has_utf8_flag: bool) -> String {
+    if has_utf8_flag {
+        return String::from_utf8_lossy(raw).into_owned();
+    }
     match std::str::from_utf8(raw) {
         Ok(utf8) => utf8.to_string(),
         Err(_) => {

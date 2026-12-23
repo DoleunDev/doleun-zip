@@ -18,7 +18,7 @@
 
 ## 건드리지 말 것
 - `auth.json`, `.env`, `*.key`, `*.pem` 등 비밀 파일 (비밀 값은 Doppler로만 관리)
-- `(예: 자동 생성 파일, 잠금 파일, 외부에서 받은 원본 등 수정 금지 대상을 적어 주세요.)`
+- `package-lock.json`, `src-tauri/Cargo.lock`, `src-tauri/gen/` 등 자동 생성·잠금 파일은 직접 고치지 않는다. (`src-tauri/icons/`는 `app-icon.png`에서 `npx tauri icon`으로 만든다.)
 
 ## Done 기준
 - [ ] 요청한 기능·수정이 실제로 동작한다.

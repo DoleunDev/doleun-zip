@@ -51,10 +51,8 @@ fn crc32(bytes: &[u8]) -> u32 {
     !crc
 }
 
-/// Builds a minimal stored ZIP with raw CP949 filename bytes and no UTF-8 flag.
-fn write_cp949_zip(path: &PathBuf) {
-    let name: &[u8] = &[0xC7, 0xD1, 0xB1, 0xDB, b'.', b't', b'x', b't']; // 한글.txt
-    let data = b"ok";
+/// Builds a minimal stored ZIP with a raw filename and chosen general-purpose flags.
+fn write_raw_zip(path: &PathBuf, name: &[u8], flags: u16, data: &[u8]) {
     let crc = crc32(data);
 
     let mut out: Vec<u8> = Vec::new();
@@ -64,7 +62,7 @@ fn write_cp949_zip(path: &PathBuf) {
     // Local file header
     put32(&mut out, 0x0403_4b50);
     put16(&mut out, 20);
-    put16(&mut out, 0);
+    put16(&mut out, flags);
     put16(&mut out, 0);
     put16(&mut out, 0);
     put16(&mut out, 0);
@@ -82,7 +80,7 @@ fn write_cp949_zip(path: &PathBuf) {
     put32(&mut out, 0x0201_4b50);
     put16(&mut out, 20);
     put16(&mut out, 20);
-    put16(&mut out, 0);
+    put16(&mut out, flags);
     put16(&mut out, 0);
     put16(&mut out, 0);
     put16(&mut out, 0);
@@ -111,6 +109,15 @@ fn write_cp949_zip(path: &PathBuf) {
     put16(&mut out, 0);
 
     fs::write(path, out).unwrap();
+}
+
+fn write_cp949_zip(path: &PathBuf) {
+    let name: &[u8] = &[0xC7, 0xD1, 0xB1, 0xDB, b'.', b't', b'x', b't']; // 한글.txt
+    write_raw_zip(path, name, 0, b"ok");
+}
+
+fn write_utf8_flag_zip(path: &PathBuf) {
+    write_raw_zip(path, "한글.txt".as_bytes(), 0x0800, b"ok");
 }
 
 #[test]
@@ -150,6 +157,49 @@ fn decodes_cp949_korean_file_names_without_utf8_flag() {
     assert_eq!(listing.entries[0].path, "한글.txt");
     assert_eq!(listing.entries[0].size, 2);
     assert!(!listing.entries[0].is_dir);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn decodes_utf8_name_when_language_encoding_flag_is_set() {
+    let dir = temp_dir("utf8flag");
+    let zip_path = dir.join("utf8-flag.zip");
+    write_utf8_flag_zip(&zip_path);
+
+    let listing = list_archive(zip_path.to_string_lossy().to_string()).unwrap();
+    assert_eq!(listing.entries.len(), 1);
+    assert_eq!(listing.entries[0].path, "한글.txt");
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn serializes_contract_payload_in_camel_case_json() {
+    let dir = temp_dir("contract");
+    let zip_path = dir.join("sample.zip");
+    write_utf8_zip(&zip_path);
+
+    let listing = list_archive(zip_path.to_string_lossy().to_string()).unwrap();
+    let value = serde_json::to_value(&listing).unwrap();
+    let readme = value["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["path"] == "readme.md")
+        .unwrap();
+    assert_eq!(readme["isDir"], false);
+    assert_eq!(readme["size"], 5);
+
+    let rar_path = dir.join("book.rar");
+    fs::write(&rar_path, b"Rar!").unwrap();
+    let error = list_archive(rar_path.to_string_lossy().to_string()).unwrap_err();
+    let error_value = serde_json::to_value(&error).unwrap();
+    assert_eq!(error_value["code"], "unsupported_format");
+    assert_eq!(
+        error_value["message"],
+        "지원하지 않는 압축 형식입니다. ZIP 파일을 선택해 주세요."
+    );
 
     let _ = fs::remove_dir_all(&dir);
 }

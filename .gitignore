@@ -5,3 +5,6 @@ src-tauri/gen/schemas/
 test-results/
 playwright-report/
 *.log
+.env
+.env.*
+!.env.e2e
