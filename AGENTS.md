@@ -6,9 +6,8 @@
 ## 실행·테스트 명령
 - 설치: `npm install` (Rust 의존성은 첫 빌드/테스트 때 cargo가 자동 설치)
 - 실행: `npm run tauri dev`
-- 테스트: `npm run check` (typecheck + 프론트 단위 테스트 + 빌드 + Playwright UI 테스트 + Rust 테스트 + Rust 포맷·clippy 검사)
+- 테스트: 완료 전 `npm run check` 실행
 - 빌드: `npm run tauri build`
-- Node/TS 프로젝트는 typecheck + test + build를 한 번에 돌리는 npm run check 스크립트를 두고, 완료 전 1회 실행한다.
 - 앱 실행·E2E 테스트 후에는 잔존 프로세스(`doleun-zip`, 5173 포트) 종료 여부를 확인한다.
 
 ## 주요 폴더
@@ -16,6 +15,7 @@
 - `./src-tauri/` — Rust 백엔드(압축 처리, Tauri 명령), 통합 테스트
 - `./e2e/` — Playwright UI 테스트 (가짜 백엔드 사용)
 - `./docs/` — ADR, 에이전트용 이슈 트래커·도메인 문서
+- 파일 검색 시 `src-tauri/target/`와 `node_modules/`는 제외하고 `src`, `e2e`, `src-tauri/src`, `src-tauri/tests`처럼 범위를 좁혀 찾는다.
 
 ## 건드리지 말 것
 - `auth.json`, `.env`, `*.key`, `*.pem` 등 비밀 파일 (비밀 값은 Doppler로만 관리)
