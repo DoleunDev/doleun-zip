@@ -95,11 +95,10 @@ button {
   font-size: 13px;
 }
 
-.topbar-action:hover {
+.topbar-action:hover:not(:disabled) {
   border-color: var(--accent);
 }
 
-.topbar-action:disabled,
 .secondary-button {
   border: 1px solid var(--line);
   background: var(--surface);
@@ -113,8 +112,10 @@ button {
   border-color: var(--accent);
 }
 
+.topbar-action:disabled,
+.primary-button:disabled,
 .secondary-button:disabled {
-  opacity: 0.5;
+  opacity: 0.55;
   cursor: default;
 }
 
@@ -129,7 +130,7 @@ button {
   background: var(--surface);
   border: 1px solid var(--line);
   border-radius: var(--radius-card);
-  padding: 40px 24px;
+  padding: 24px;
   text-align: center;
   display: flex;
   flex-direction: column;
@@ -270,7 +271,7 @@ button {
   background: var(--surface);
   border: 1px solid var(--line);
   border-radius: var(--radius-card);
-  padding: 32px 24px;
+  padding: 24px;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -292,6 +293,7 @@ button {
 
 .progress-count {
   font-family: 'JetBrains Mono', Consolas, monospace;
+  font-size: 13px;
   font-variant-numeric: tabular-nums;
 }
 
@@ -325,8 +327,8 @@ button {
   word-break: break-all;
 }
 
-.completion-error {
-  color: var(--danger) !important;
+.status-card .completion-error {
+  color: var(--danger);
 }
 
 .status-actions {
@@ -350,11 +352,6 @@ button {
 }
 
 .entry-row:hover {
-  background: var(--bg);
-}
-
-.entry-row[aria-selected='true'] {
-  border-color: var(--line);
   background: var(--bg);
 }
 

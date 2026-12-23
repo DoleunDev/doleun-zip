@@ -1,11 +1,14 @@
-export type ErrorCode =
-  | 'unsupported_format'
-  | 'corrupt_archive'
-  | 'io_error'
-  | 'name_conflict'
-  | 'unsafe_path'
-  | 'extraction_failed'
-  | 'unknown';
+export const ERROR_CODES = [
+  'unsupported_format',
+  'corrupt_archive',
+  'io_error',
+  'name_conflict',
+  'unsafe_path',
+  'extraction_failed',
+  'unknown',
+] as const;
+
+export type ErrorCode = (typeof ERROR_CODES)[number];
 
 export interface ArchiveEntry {
   path: string;

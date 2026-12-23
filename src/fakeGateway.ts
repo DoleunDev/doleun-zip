@@ -37,12 +37,27 @@ declare global {
   }
 }
 
+function normalizeSelectionPath(raw: string): string {
+  const replaced = raw.replace(/\\/g, '/');
+  const trimmed = replaced.replace(/\/+$/, '');
+  return trimmed.startsWith('./') ? trimmed.slice(2) : trimmed;
+}
+
 function matchesSelection(entries: string[] | null, path: string): boolean {
   if (entries === null) return true;
   return entries.some((wanted) => {
-    const normalized = wanted.replace(/^\.\//, '').replace(/\/+$/, '');
+    const normalized = normalizeSelectionPath(wanted);
     return normalized.length > 0 && (path === normalized || path.startsWith(`${normalized}/`));
   });
+}
+
+function result(
+  destination: string,
+  extractedCount: number,
+  status: ExtractResult['status'],
+  error: ArchiveErrorPayload | null = null,
+): ExtractResult {
+  return { destination, extractedCount, status, error };
 }
 
 function sleep(ms: number): Promise<void> {
@@ -117,33 +132,23 @@ export function createFakeGateway(config: FakeConfig = {}): Gateway {
           const delay = behavior.delayMs ?? 10;
           const wasCancelled = await sleepUnlessCancelled(delay, request.jobId);
           if (wasCancelled) {
-            return {
-              destination: request.destination,
-              extractedCount: completed,
-              status: 'cancelled',
-              error: null,
-            };
+            return result(request.destination, completed, 'cancelled');
           }
           if (behavior.failAfter !== undefined && completed === behavior.failAfter) {
-            return {
-              destination: request.destination,
-              extractedCount: completed,
-              status: 'failed',
-              error: behavior.failure ?? {
+            return result(
+              request.destination,
+              completed,
+              'failed',
+              behavior.failure ?? {
                 code: 'extraction_failed',
                 message: '압축을 푸는 중 오류가 발생했습니다.',
               },
-            };
+            );
           }
           completed += 1;
           emit(completed, target.path);
         }
-        return {
-          destination: request.destination,
-          extractedCount: completed,
-          status: 'completed',
-          error: null,
-        } satisfies ExtractResult;
+        return result(request.destination, completed, 'completed');
       } finally {
         cancelled.delete(request.jobId);
       }

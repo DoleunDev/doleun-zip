@@ -3,9 +3,8 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use doleun_zip_lib::commands::run_extract;
 use doleun_zip_lib::error::ErrorCode;
-use doleun_zip_lib::extract::{ExtractRequest, ExtractStatus};
+use doleun_zip_lib::extract::{extract_zip as run_extract, ExtractRequest, ExtractStatus};
 use zip::write::SimpleFileOptions;
 use zip::ZipWriter;
 
@@ -46,7 +45,7 @@ fn crc32(bytes: &[u8]) -> u32 {
     !crc
 }
 
-fn write_raw_zip(path: &PathBuf, name: &[u8], data: &[u8]) {
+fn write_raw_zip_with_method(path: &PathBuf, name: &[u8], data: &[u8], method: u16) {
     let crc = crc32(data);
     let mut out: Vec<u8> = Vec::new();
     let put16 = |out: &mut Vec<u8>, v: u16| out.extend_from_slice(&v.to_le_bytes());
@@ -55,7 +54,7 @@ fn write_raw_zip(path: &PathBuf, name: &[u8], data: &[u8]) {
     put32(&mut out, 0x0403_4b50);
     put16(&mut out, 20);
     put16(&mut out, 0);
-    put16(&mut out, 0);
+    put16(&mut out, method);
     put16(&mut out, 0);
     put16(&mut out, 0);
     put32(&mut out, crc);
@@ -71,7 +70,7 @@ fn write_raw_zip(path: &PathBuf, name: &[u8], data: &[u8]) {
     put16(&mut out, 20);
     put16(&mut out, 20);
     put16(&mut out, 0);
-    put16(&mut out, 0);
+    put16(&mut out, method);
     put16(&mut out, 0);
     put16(&mut out, 0);
     put32(&mut out, crc);
@@ -96,6 +95,10 @@ fn write_raw_zip(path: &PathBuf, name: &[u8], data: &[u8]) {
     put32(&mut out, cd_offset);
     put16(&mut out, 0);
     fs::write(path, out).unwrap();
+}
+
+fn write_raw_zip(path: &PathBuf, name: &[u8], data: &[u8]) {
+    write_raw_zip_with_method(path, name, data, 0);
 }
 
 fn request(job_id: &str, archive: &PathBuf, destination: &PathBuf, entries: Option<Vec<&str>>) -> ExtractRequest {
@@ -273,6 +276,62 @@ fn rejects_absolute_entry_paths() {
 
     assert_eq!(error.code, ErrorCode::UnsafePath);
     assert!(!dest.join("evil.txt").exists());
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn rejects_posix_and_unc_absolute_entry_paths() {
+    let dir = temp_dir("posix-absolute");
+    let cancel = AtomicBool::new(false);
+
+    for (idx, raw_name) in [b"/evil.txt".as_slice(), b"//server/share/evil.txt".as_slice()]
+        .into_iter()
+        .enumerate()
+    {
+        let zip = dir.join(format!("absolute-{idx}.zip"));
+        write_raw_zip(&zip, raw_name, b"bad");
+        let dest = dir.join(format!("dest-{idx}"));
+        let error = run_extract(&request("job-posix", &zip, &dest, None), &cancel, |_| {}).unwrap_err();
+        assert_eq!(error.code, ErrorCode::UnsafePath);
+        assert!(!dest.join("evil.txt").exists());
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn stops_safely_when_a_folder_name_is_blocked_by_an_existing_file() {
+    let dir = temp_dir("ancestor-conflict");
+    let zip = dir.join("sample.zip");
+    write_zip(&zip, &[("folder/a.txt", b"new")]);
+    let dest = dir.join("dest");
+    fs::create_dir_all(&dest).unwrap();
+    fs::write(dest.join("folder"), b"keep").unwrap();
+    let cancel = AtomicBool::new(false);
+
+    let error = run_extract(&request("job-ancestor", &zip, &dest, None), &cancel, |_| {}).unwrap_err();
+
+    assert_eq!(error.code, ErrorCode::NameConflict);
+    assert_eq!(fs::read(dest.join("folder")).unwrap(), b"keep");
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn removes_partially_written_file_and_keeps_completed_count_on_failure() {
+    let dir = temp_dir("partial");
+    let zip = dir.join("broken-entry.zip");
+    write_raw_zip_with_method(&zip, b"broken.bin", &[0xff, 0xff, 0xff, 0xff], 8);
+    let dest = dir.join("dest");
+    let cancel = AtomicBool::new(false);
+
+    let result = run_extract(&request("job-partial", &zip, &dest, None), &cancel, |_| {}).unwrap();
+
+    assert_eq!(result.status, ExtractStatus::Failed);
+    assert_eq!(result.extracted_count, 0);
+    assert_eq!(result.error.unwrap().code, ErrorCode::CorruptArchive);
+    assert!(!dest.join("broken.bin").exists());
 
     let _ = fs::remove_dir_all(&dir);
 }

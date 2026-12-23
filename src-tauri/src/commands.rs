@@ -7,7 +7,7 @@ use tauri::Emitter;
 
 use crate::archive::{list_archive_entries, ArchiveListing};
 use crate::error::AppError;
-use crate::extract::{extract_zip, ExtractProgress, ExtractRequest, ExtractResult};
+use crate::extract::{extract_zip, ExtractRequest, ExtractResult};
 
 #[derive(Clone, Default)]
 pub struct JobRegistry {
@@ -41,17 +41,6 @@ pub fn list_archive(path: String) -> Result<ArchiveListing, AppError> {
     list_archive_entries(Path::new(&path))
 }
 
-pub fn run_extract<F>(
-    request: &ExtractRequest,
-    cancel: &AtomicBool,
-    on_progress: F,
-) -> Result<ExtractResult, AppError>
-where
-    F: FnMut(ExtractProgress),
-{
-    extract_zip(request, cancel, on_progress)
-}
-
 #[tauri::command]
 pub async fn extract_archive(
     app: tauri::AppHandle,
@@ -65,7 +54,7 @@ pub async fn extract_archive(
     let app_handle = app.clone();
 
     let outcome = tauri::async_runtime::spawn_blocking(move || {
-        run_extract(&request, cancel.as_ref(), |progress| {
+        extract_zip(&request, cancel.as_ref(), |progress| {
             let _ = app_handle.emit("extract-progress", progress);
         })
     })

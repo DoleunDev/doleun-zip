@@ -1,5 +1,5 @@
 use std::fs::{self, File};
-use std::io::{self, BufReader};
+use std::io::{self, BufReader, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -45,6 +45,12 @@ pub struct ExtractResult {
     pub error: Option<AppError>,
 }
 
+struct Target {
+    index: usize,
+    entry_path: String,
+    relative: PathBuf,
+}
+
 pub fn extract_zip<F>(
     request: &ExtractRequest,
     cancel: &AtomicBool,
@@ -62,7 +68,90 @@ where
     let mut archive =
         ZipArchive::new(BufReader::new(file)).map_err(|_| AppError::corrupt_archive())?;
 
-    let mut targets: Vec<(usize, String, PathBuf)> = Vec::new();
+    let destinations = plan_targets(&mut archive, request)?;
+    let destination_root = PathBuf::from(&request.destination);
+    ensure_no_conflicts(&destination_root, &destinations)?;
+
+    fs::create_dir_all(&destination_root).map_err(|_| AppError::io_error())?;
+
+    let total = destinations.len() as u32;
+    let mut completed = 0u32;
+    on_progress(ExtractProgress {
+        job_id: request.job_id.clone(),
+        completed,
+        total,
+        current_entry: None,
+    });
+
+    for target in destinations {
+        if cancel.load(Ordering::SeqCst) {
+            return Ok(result_for(request, completed, ExtractStatus::Cancelled, None));
+        }
+
+        let mut zip_file = match archive.by_index(target.index) {
+            Ok(file) => file,
+            Err(_) => {
+                return Ok(failed_result(request, completed, AppError::corrupt_archive()));
+            }
+        };
+
+        let output_path = destination_root.join(&target.relative);
+        if let Some(parent) = output_path.parent() {
+            if fs::create_dir_all(parent).is_err() {
+                return Ok(failed_result(request, completed, AppError::io_error()));
+            }
+        }
+        let mut output = match File::create(&output_path) {
+            Ok(file) => file,
+            Err(_) => return Ok(failed_result(request, completed, AppError::io_error())),
+        };
+
+        let mut buffer = [0u8; 64 * 1024];
+        let copy_result: Result<bool, AppError> = loop {
+            if cancel.load(Ordering::SeqCst) {
+                break Ok(true);
+            }
+            match zip_file.read(&mut buffer) {
+                Ok(0) => break Ok(false),
+                Ok(read) => {
+                    if output.write_all(&buffer[..read]).is_err() {
+                        break Err(AppError::io_error());
+                    }
+                }
+                Err(_) => break Err(AppError::corrupt_archive()),
+            }
+        };
+        drop(output);
+
+        match copy_result {
+            Ok(true) => {
+                let _ = fs::remove_file(&output_path);
+                return Ok(result_for(request, completed, ExtractStatus::Cancelled, None));
+            }
+            Err(error) => {
+                let _ = fs::remove_file(&output_path);
+                return Ok(failed_result(request, completed, error));
+            }
+            Ok(false) => {}
+        }
+
+        completed += 1;
+        on_progress(ExtractProgress {
+            job_id: request.job_id.clone(),
+            completed,
+            total,
+            current_entry: Some(target.entry_path),
+        });
+    }
+
+    Ok(result_for(request, completed, ExtractStatus::Completed, None))
+}
+
+fn plan_targets<R: Read + io::Seek>(
+    archive: &mut ZipArchive<R>,
+    request: &ExtractRequest,
+) -> Result<Vec<Target>, AppError> {
+    let mut targets = Vec::new();
     for index in 0..archive.len() {
         let file = archive
             .by_index_raw(index)
@@ -77,90 +166,48 @@ where
             continue;
         }
         let relative = safe_relative_path(&decoded).ok_or_else(AppError::unsafe_path)?;
-        targets.push((index, decoded, relative));
-    }
-
-    let destination_root = PathBuf::from(&request.destination);
-    for (_, _, relative) in &targets {
-        if destination_root.join(relative).exists() {
-            return Err(AppError::name_conflict());
-        }
-    }
-
-    fs::create_dir_all(&destination_root).map_err(|_| AppError::io_error())?;
-
-    let total = targets.len() as u32;
-    let mut completed = 0u32;
-    on_progress(ExtractProgress {
-        job_id: request.job_id.clone(),
-        completed,
-        total,
-        current_entry: None,
-    });
-
-    for (index, entry_path, relative) in targets {
-        if cancel.load(Ordering::SeqCst) {
-            return Ok(ExtractResult {
-                destination: request.destination.clone(),
-                extracted_count: completed,
-                status: ExtractStatus::Cancelled,
-                error: None,
-            });
-        }
-
-        let mut zip_file = match archive.by_index(index) {
-            Ok(file) => file,
-            Err(_) => {
-                return Ok(failed_result(
-                    request,
-                    completed,
-                    AppError::corrupt_archive(),
-                ))
-            }
-        };
-
-        let output_path = destination_root.join(&relative);
-        if let Some(parent) = output_path.parent() {
-            if fs::create_dir_all(parent).is_err() {
-                return Ok(failed_result(request, completed, AppError::io_error()));
-            }
-        }
-        let mut output = match File::create(&output_path) {
-            Ok(file) => file,
-            Err(_) => return Ok(failed_result(request, completed, AppError::io_error())),
-        };
-        if io::copy(&mut zip_file, &mut output).is_err() {
-            return Ok(failed_result(
-                request,
-                completed,
-                AppError::corrupt_archive(),
-            ));
-        }
-
-        completed += 1;
-        on_progress(ExtractProgress {
-            job_id: request.job_id.clone(),
-            completed,
-            total,
-            current_entry: Some(entry_path),
+        targets.push(Target {
+            index,
+            entry_path: decoded,
+            relative,
         });
     }
-
-    Ok(ExtractResult {
-        destination: request.destination.clone(),
-        extracted_count: completed,
-        status: ExtractStatus::Completed,
-        error: None,
-    })
+    Ok(targets)
 }
 
-fn failed_result(request: &ExtractRequest, completed: u32, error: AppError) -> ExtractResult {
+fn ensure_no_conflicts(destination_root: &Path, targets: &[Target]) -> Result<(), AppError> {
+    for target in targets {
+        let mut current = destination_root.to_path_buf();
+        let mut components = target.relative.components().peekable();
+        while let Some(component) = components.next() {
+            current.push(component.as_os_str());
+            if current.exists() {
+                let is_final = components.peek().is_none();
+                if is_final || !current.is_dir() {
+                    return Err(AppError::name_conflict());
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn result_for(
+    request: &ExtractRequest,
+    completed: u32,
+    status: ExtractStatus,
+    error: Option<AppError>,
+) -> ExtractResult {
     ExtractResult {
         destination: request.destination.clone(),
         extracted_count: completed,
-        status: ExtractStatus::Failed,
-        error: Some(error),
+        status,
+        error,
     }
+}
+
+fn failed_result(request: &ExtractRequest, completed: u32, error: AppError) -> ExtractResult {
+    result_for(request, completed, ExtractStatus::Failed, Some(error))
 }
 
 fn matches_selection(selection: &Option<Vec<String>>, entry_path: &str) -> bool {

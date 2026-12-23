@@ -17,7 +17,6 @@ interface ArchiveView {
 
 interface ActiveJob {
   jobId: string;
-  destination: string;
 }
 
 function createJobId(): string {
@@ -25,6 +24,10 @@ function createJobId(): string {
     return crypto.randomUUID();
   }
   return `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+}
+
+function errorMessage(caught: unknown, fallback: string): string {
+  return caught instanceof Error ? caught.message : fallback;
 }
 
 export function App({ gateway }: AppProps) {
@@ -59,7 +62,7 @@ export function App({ gateway }: AppProps) {
     } catch (caught) {
       setArchive(null);
       setCompletion(null);
-      setError(caught instanceof Error ? caught.message : '파일을 열지 못했습니다.');
+      setError(errorMessage(caught, '파일을 열지 못했습니다.'));
     } finally {
       setBusy(false);
     }
@@ -71,7 +74,7 @@ export function App({ gateway }: AppProps) {
     setCompletion(null);
     setCancelling(false);
     const jobId = createJobId();
-    setJob({ jobId, destination });
+    setJob({ jobId });
     setProgress({ jobId, completed: 0, total: 0, currentEntry: null });
     try {
       const result = await gateway.extractArchive(
@@ -84,7 +87,7 @@ export function App({ gateway }: AppProps) {
     } catch (caught) {
       setJob(null);
       setProgress(null);
-      setError(caught instanceof Error ? caught.message : '풀지 못했습니다.');
+      setError(errorMessage(caught, '풀지 못했습니다.'));
     }
   }
 
@@ -106,7 +109,7 @@ export function App({ gateway }: AppProps) {
       if (folder === null) return;
       await startExtraction(folder, null);
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : '폴더를 선택하지 못했습니다.');
+      setError(errorMessage(caught, '폴더를 선택하지 못했습니다.'));
     }
   }
 
@@ -117,7 +120,7 @@ export function App({ gateway }: AppProps) {
       await gateway.cancelExtract(job.jobId);
     } catch (caught) {
       setCancelling(false);
-      setError(caught instanceof Error ? caught.message : '취소하지 못했습니다.');
+      setError(errorMessage(caught, '취소하지 못했습니다.'));
     }
   }
 
@@ -126,7 +129,7 @@ export function App({ gateway }: AppProps) {
     try {
       await gateway.revealFolder(completion.destination);
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : '폴더를 열지 못했습니다.');
+      setError(errorMessage(caught, '폴더를 열지 못했습니다.'));
     }
   }
 

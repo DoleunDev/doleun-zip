@@ -81,5 +81,5 @@ pub(crate) fn normalize_path(raw: &str) -> String {
     let replaced = raw.replace('\\', "/");
     let trimmed = replaced.trim_end_matches('/');
     let trimmed = trimmed.strip_prefix("./").unwrap_or(trimmed);
-    trimmed.trim_matches('/').to_string()
+    trimmed.to_string()
 }

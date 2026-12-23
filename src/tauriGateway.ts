@@ -3,6 +3,7 @@ import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { open } from '@tauri-apps/plugin-dialog';
 import {
   ArchiveError,
+  ERROR_CODES,
   type ArchiveErrorPayload,
   type ArchiveListing,
   type ErrorCode,
@@ -11,16 +12,6 @@ import {
   type ExtractResult,
   type Gateway,
 } from './contract';
-
-const ERROR_CODES: readonly ErrorCode[] = [
-  'unsupported_format',
-  'corrupt_archive',
-  'io_error',
-  'name_conflict',
-  'unsafe_path',
-  'extraction_failed',
-  'unknown',
-];
 
 function isErrorCode(value: unknown): value is ErrorCode {
   return typeof value === 'string' && (ERROR_CODES as readonly string[]).includes(value);
@@ -39,6 +30,14 @@ function normalizeError(error: unknown): ArchiveError {
   return new ArchiveError({ code: 'unknown', message: '파일을 열지 못했습니다.' });
 }
 
+async function invokeOrThrow<T>(command: string, args: Record<string, unknown>): Promise<T> {
+  try {
+    return await invoke<T>(command, args);
+  } catch (error) {
+    throw normalizeError(error);
+  }
+}
+
 export function createTauriGateway(): Gateway {
   return {
     async pickArchive() {
@@ -54,11 +53,7 @@ export function createTauriGateway(): Gateway {
       return typeof selected === 'string' ? selected : null;
     },
     async listArchive(path: string) {
-      try {
-        return await invoke<ArchiveListing>('list_archive', { path });
-      } catch (error) {
-        throw normalizeError(error);
-      }
+      return invokeOrThrow<ArchiveListing>('list_archive', { path });
     },
     async extractArchive(request: ExtractRequest, onProgress?: (progress: ExtractProgress) => void) {
       let unlisten: UnlistenFn | undefined;
@@ -68,26 +63,16 @@ export function createTauriGateway(): Gateway {
         });
       }
       try {
-        return await invoke<ExtractResult>('extract_archive', { request });
-      } catch (error) {
-        throw normalizeError(error);
+        return await invokeOrThrow<ExtractResult>('extract_archive', { request });
       } finally {
         unlisten?.();
       }
     },
     async cancelExtract(jobId: string) {
-      try {
-        await invoke('cancel_extract', { jobId });
-      } catch (error) {
-        throw normalizeError(error);
-      }
+      await invokeOrThrow<void>('cancel_extract', { jobId });
     },
     async revealFolder(path: string) {
-      try {
-        await invoke('reveal_folder', { path });
-      } catch (error) {
-        throw normalizeError(error);
-      }
+      await invokeOrThrow<void>('reveal_folder', { path });
     },
   };
 }

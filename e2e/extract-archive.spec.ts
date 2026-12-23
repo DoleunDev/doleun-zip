@@ -10,11 +10,21 @@ const entries = [
   { path: 'other.txt', isDir: false, size: 50 },
 ];
 
+type ExtractRequestRecord = { destination: string; entries: string[] | null };
+
 async function setupFake(page: Page, config: unknown) {
   await page.addInitScript((value) => {
     (window as unknown as { __DOLEUN_FAKE__?: unknown }).__DOLEUN_FAKE__ = value;
   }, config);
   await page.goto('/');
+}
+
+async function extractRequests(page: Page): Promise<ExtractRequestRecord[]> {
+  return page.evaluate(
+    () =>
+      (window as unknown as { __DOLEUN_FAKE_EXTRACT_REQUESTS__?: ExtractRequestRecord[] })
+        .__DOLEUN_FAKE_EXTRACT_REQUESTS__ ?? [],
+  );
 }
 
 async function openArchive(page: Page, extract?: unknown) {
@@ -36,23 +46,21 @@ test('전체 풀기 shows a completion screen, opens the folder, and uses the fi
   await expect(page.getByText('4개 항목을 풀었습니다.')).toBeVisible();
   await expect(page.getByText(`위치: ${DEFAULT_DESTINATION}`)).toBeVisible();
 
+  const overflow = await page.evaluate(
+    () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+  );
+  expect(overflow).toBeLessThanOrEqual(0);
+
   await page.getByRole('button', { name: '폴더 열기' }).click();
   const revealed = await page.evaluate(
     () => (window as unknown as { __DOLEUN_FAKE_REVEALED__?: string[] }).__DOLEUN_FAKE_REVEALED__,
   );
   expect(revealed).toEqual([DEFAULT_DESTINATION]);
 
-  const requests = await page.evaluate(
-    () =>
-      (
-        window as unknown as {
-          __DOLEUN_FAKE_EXTRACT_REQUESTS__?: Array<{ destination: string; entries: string[] | null }>;
-        }
-      ).__DOLEUN_FAKE_EXTRACT_REQUESTS__,
-  );
+  const requests = await extractRequests(page);
   expect(requests).toHaveLength(1);
-  expect(requests?.[0].destination).toBe(DEFAULT_DESTINATION);
-  expect(requests?.[0].entries).toBeNull();
+  expect(requests[0].destination).toBe(DEFAULT_DESTINATION);
+  expect(requests[0].entries).toBeNull();
 });
 
 test('선택 항목 풀기 extracts only the checked entries', async ({ page }) => {
@@ -65,15 +73,8 @@ test('선택 항목 풀기 extracts only the checked entries', async ({ page }) 
   await expect(page.getByRole('heading', { name: '풀기 완료' })).toBeVisible();
   await expect(page.getByText('1개 항목을 풀었습니다.')).toBeVisible();
 
-  const requests = await page.evaluate(
-    () =>
-      (
-        window as unknown as {
-          __DOLEUN_FAKE_EXTRACT_REQUESTS__?: Array<{ destination: string; entries: string[] | null }>;
-        }
-      ).__DOLEUN_FAKE_EXTRACT_REQUESTS__,
-  );
-  expect(requests?.[0]).toMatchObject({
+  const requests = await extractRequests(page);
+  expect(requests[0]).toMatchObject({
     destination: DEFAULT_DESTINATION,
     entries: ['folder/001.jpg'],
   });
@@ -94,15 +95,8 @@ test('다른 폴더에 풀기 extracts into the folder chosen by the user', asyn
   await expect(page.getByRole('heading', { name: '풀기 완료' })).toBeVisible();
   await expect(page.getByText(`위치: ${chosen}`)).toBeVisible();
 
-  const requests = await page.evaluate(
-    () =>
-      (
-        window as unknown as {
-          __DOLEUN_FAKE_EXTRACT_REQUESTS__?: Array<{ destination: string; entries: string[] | null }>;
-        }
-      ).__DOLEUN_FAKE_EXTRACT_REQUESTS__,
-  );
-  expect(requests?.[0]).toMatchObject({ destination: chosen, entries: null });
+  const requests = await extractRequests(page);
+  expect(requests[0]).toMatchObject({ destination: chosen, entries: null });
 });
 
 test('shows progress and keeps already extracted files when cancelled', async ({ page }) => {
