@@ -1,5 +1,6 @@
 pub mod archive;
 pub mod commands;
+pub mod conflict;
 pub mod error;
 pub mod extract;
 
@@ -12,6 +13,7 @@ pub fn run() {
             commands::list_archive,
             commands::extract_archive,
             commands::cancel_extract,
+            commands::resolve_conflict,
             commands::reveal_folder
         ])
         .run(tauri::generate_context!())

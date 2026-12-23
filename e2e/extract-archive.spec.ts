@@ -11,6 +11,10 @@ const entries = [
 ];
 
 type ExtractRequestRecord = { destination: string; entries: string[] | null };
+type ConflictDecisionRecord = {
+  file: string;
+  policy: { action: string; applyAll: boolean };
+};
 
 async function setupFake(page: Page, config: unknown) {
   await page.addInitScript((value) => {
@@ -24,6 +28,14 @@ async function extractRequests(page: Page): Promise<ExtractRequestRecord[]> {
     () =>
       (window as unknown as { __DOLEUN_FAKE_EXTRACT_REQUESTS__?: ExtractRequestRecord[] })
         .__DOLEUN_FAKE_EXTRACT_REQUESTS__ ?? [],
+  );
+}
+
+async function conflictDecisions(page: Page): Promise<ConflictDecisionRecord[]> {
+  return page.evaluate(
+    () =>
+      (window as unknown as { __DOLEUN_FAKE_CONFLICT_DECISIONS__?: ConflictDecisionRecord[] })
+        .__DOLEUN_FAKE_CONFLICT_DECISIONS__ ?? [],
   );
 }
 
@@ -115,19 +127,57 @@ test('shows progress and keeps already extracted files when cancelled', async ({
   await expect(page.getByRole('button', { name: '폴더 열기' })).toBeVisible();
 });
 
-test('stops safely and explains when a target name already exists', async ({ page }) => {
-  await openArchive(page, {
-    startError: {
-      code: 'name_conflict',
-      message: '같은 이름의 파일이 이미 있어 풀기를 중단했습니다.',
-    },
-  });
+test('충돌 대화상자에서 모두 적용을 고르면 남은 충돌에 같은 선택이 적용된다', async ({ page }) => {
+  await openArchive(page, { conflicts: ['readme.md', 'other.txt'] });
 
   await page.getByRole('button', { name: '전체 풀기' }).click();
 
-  await expect(page.getByRole('alert')).toHaveText('같은 이름의 파일이 이미 있어 풀기를 중단했습니다.');
-  await expect(page.getByRole('heading', { name: '만화.zip' })).toBeVisible();
-  await expect(page.getByRole('button', { name: '전체 풀기' })).toBeVisible();
+  const dialog = page.getByRole('dialog', { name: '같은 이름의 파일이 있습니다' });
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByText('readme.md')).toBeVisible();
+  await expect(dialog.getByText('남은 충돌 2개')).toBeVisible();
+
+  await dialog.getByRole('checkbox', { name: '모두 적용' }).check();
+  await dialog.getByRole('button', { name: '덮어쓰기' }).click();
+
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByRole('heading', { name: '풀기 완료' })).toBeVisible();
+  await expect(page.getByText('4개 항목을 풀었습니다.')).toBeVisible();
+
+  const decisions = await conflictDecisions(page);
+  expect(decisions).toHaveLength(1);
+  expect(decisions[0]).toMatchObject({
+    file: 'readme.md',
+    policy: { action: 'overwrite', applyAll: true },
+  });
+});
+
+test('충돌 대화상자에서 충돌마다 건너뛰기와 이름 바꿔 저장을 고를 수 있다', async ({ page }) => {
+  await openArchive(page, { conflicts: ['readme.md', 'folder/001.jpg'] });
+
+  await page.getByRole('button', { name: '전체 풀기' }).click();
+
+  const dialog = page.getByRole('dialog', { name: '같은 이름의 파일이 있습니다' });
+  await expect(dialog.getByText('readme.md')).toBeVisible();
+  await dialog.getByRole('button', { name: '건너뛰기' }).click();
+
+  await expect(dialog.getByText('folder/001.jpg')).toBeVisible();
+  await dialog.getByRole('button', { name: '이름 바꿔 저장' }).click();
+
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByRole('heading', { name: '풀기 완료' })).toBeVisible();
+  await expect(page.getByText('3개 항목을 풀었습니다.')).toBeVisible();
+
+  const decisions = await conflictDecisions(page);
+  expect(decisions).toHaveLength(2);
+  expect(decisions[0]).toMatchObject({
+    file: 'readme.md',
+    policy: { action: 'skip', applyAll: false },
+  });
+  expect(decisions[1]).toMatchObject({
+    file: 'folder/001.jpg',
+    policy: { action: 'rename', applyAll: false },
+  });
 });
 
 test('shows partial summary and error when extraction fails midway', async ({ page }) => {

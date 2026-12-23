@@ -6,6 +6,8 @@ import {
   ERROR_CODES,
   type ArchiveErrorPayload,
   type ArchiveListing,
+  type ConflictPolicy,
+  type ConflictPrompt,
   type ErrorCode,
   type ExtractProgress,
   type ExtractRequest,
@@ -55,18 +57,34 @@ export function createTauriGateway(): Gateway {
     async listArchive(path: string) {
       return invokeOrThrow<ArchiveListing>('list_archive', { path });
     },
-    async extractArchive(request: ExtractRequest, onProgress?: (progress: ExtractProgress) => void) {
-      let unlisten: UnlistenFn | undefined;
+    async extractArchive(
+      request: ExtractRequest,
+      onProgress?: (progress: ExtractProgress) => void,
+      onConflict?: (prompt: ConflictPrompt) => void,
+    ) {
+      const unlisteners: UnlistenFn[] = [];
       if (onProgress) {
-        unlisten = await listen<ExtractProgress>('extract-progress', (event) => {
-          if (event.payload.jobId === request.jobId) onProgress(event.payload);
-        });
+        unlisteners.push(
+          await listen<ExtractProgress>('extract-progress', (event) => {
+            if (event.payload.jobId === request.jobId) onProgress(event.payload);
+          }),
+        );
+      }
+      if (onConflict) {
+        unlisteners.push(
+          await listen<ConflictPrompt>('extract-conflict', (event) => {
+            if (event.payload.jobId === request.jobId) onConflict(event.payload);
+          }),
+        );
       }
       try {
         return await invokeOrThrow<ExtractResult>('extract_archive', { request });
       } finally {
-        unlisten?.();
+        for (const unlisten of unlisteners) unlisten();
       }
+    },
+    async resolveConflict(jobId: string, policy: ConflictPolicy) {
+      await invokeOrThrow<void>('resolve_conflict', { jobId, policy });
     },
     async cancelExtract(jobId: string) {
       await invokeOrThrow<void>('cancel_extract', { jobId });

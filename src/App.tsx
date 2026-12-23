@@ -1,5 +1,12 @@
 import { Fragment, useEffect, useMemo, useState } from 'react';
-import type { ArchiveEntry, ExtractProgress, ExtractResult, Gateway } from './contract';
+import type {
+  ArchiveEntry,
+  ConflictAction,
+  ConflictPrompt,
+  ExtractProgress,
+  ExtractResult,
+  Gateway,
+} from './contract';
 import { archiveDisplayName, defaultExtractDestination, formatSize } from './format';
 import { listChildren, type FolderChild } from './folderView';
 import { applyTheme, initialTheme, toggleTheme, type Theme } from './theme';
@@ -39,6 +46,9 @@ export function App({ gateway }: AppProps) {
   const [progress, setProgress] = useState<ExtractProgress | null>(null);
   const [completion, setCompletion] = useState<ExtractResult | null>(null);
   const [cancelling, setCancelling] = useState(false);
+  const [conflictPrompt, setConflictPrompt] = useState<ConflictPrompt | null>(null);
+  const [applyToAll, setApplyToAll] = useState(false);
+  const [resolvingConflict, setResolvingConflict] = useState(false);
 
   useEffect(() => {
     applyTheme(theme);
@@ -73,6 +83,9 @@ export function App({ gateway }: AppProps) {
     setError(null);
     setCompletion(null);
     setCancelling(false);
+    setConflictPrompt(null);
+    setApplyToAll(false);
+    setResolvingConflict(false);
     const jobId = createJobId();
     setJob({ jobId });
     setProgress({ jobId, completed: 0, total: 0, currentEntry: null });
@@ -80,6 +93,11 @@ export function App({ gateway }: AppProps) {
       const result = await gateway.extractArchive(
         { jobId, archivePath: archive.path, destination, entries },
         (update) => setProgress(update),
+        (prompt) => {
+          setConflictPrompt(prompt);
+          setApplyToAll(false);
+          setResolvingConflict(false);
+        },
       );
       setJob(null);
       setProgress(null);
@@ -88,6 +106,21 @@ export function App({ gateway }: AppProps) {
       setJob(null);
       setProgress(null);
       setError(errorMessage(caught, '풀지 못했습니다.'));
+    } finally {
+      setConflictPrompt(null);
+      setApplyToAll(false);
+      setResolvingConflict(false);
+    }
+  }
+
+  async function handleResolveConflict(action: ConflictAction) {
+    if (!job || !conflictPrompt || resolvingConflict) return;
+    setResolvingConflict(true);
+    try {
+      await gateway.resolveConflict(job.jobId, { action, applyAll: applyToAll });
+    } catch (caught) {
+      setResolvingConflict(false);
+      setError(errorMessage(caught, '충돌 처리 방법을 적용하지 못했습니다.'));
     }
   }
 
@@ -179,32 +212,88 @@ export function App({ gateway }: AppProps) {
 
   const archiveContent = archive ? (
     job !== null ? (
-      <section className="status-card" aria-label="풀기 진행">
-        <h1>푸는 중</h1>
-        <p className="progress-count">
-          {progress ? `${progress.completed} / ${progress.total}` : '준비 중…'}
-        </p>
-        {progress && (
-          <div
-            className="progress-bar"
-            role="progressbar"
-            aria-label="풀기 진행률"
-            aria-valuemin={0}
-            aria-valuemax={progress.total}
-            aria-valuenow={progress.completed}
-          >
-            <span
-              style={{
-                width: `${progress.total > 0 ? Math.round((progress.completed / progress.total) * 100) : 0}%`,
-              }}
-            />
+      <>
+        <section className="status-card" aria-label="풀기 진행">
+          <h1>푸는 중</h1>
+          <p className="progress-count">
+            {progress ? `${progress.completed} / ${progress.total}` : '준비 중…'}
+          </p>
+          {progress && (
+            <div
+              className="progress-bar"
+              role="progressbar"
+              aria-label="풀기 진행률"
+              aria-valuemin={0}
+              aria-valuemax={progress.total}
+              aria-valuenow={progress.completed}
+            >
+              <span
+                style={{
+                  width: `${progress.total > 0 ? Math.round((progress.completed / progress.total) * 100) : 0}%`,
+                }}
+              />
+            </div>
+          )}
+          {progress?.currentEntry && <p className="progress-entry">{progress.currentEntry}</p>}
+          <button type="button" className="secondary-button" onClick={handleCancel} disabled={cancelling}>
+            {cancelling ? '취소 중…' : '취소'}
+          </button>
+        </section>
+        {conflictPrompt !== null && (
+          <div className="dialog-backdrop">
+            <section
+              className="conflict-dialog"
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="conflict-title"
+            >
+              <h1 id="conflict-title">같은 이름의 파일이 있습니다</h1>
+              <p>대상 폴더에 같은 이름의 항목이 이미 있습니다. 어떻게 처리할지 선택해 주세요.</p>
+              <p className="conflict-name">{conflictPrompt.conflicts[0]}</p>
+              {conflictPrompt.conflicts.length > 1 && (
+                <p className="conflict-remaining">
+                  남은 충돌 {conflictPrompt.conflicts.length}개
+                </p>
+              )}
+              <label className="conflict-apply-all">
+                <input
+                  type="checkbox"
+                  checked={applyToAll}
+                  onChange={(event) => setApplyToAll(event.target.checked)}
+                  disabled={resolvingConflict}
+                />
+                모두 적용
+              </label>
+              <div className="dialog-actions">
+                <button
+                  type="button"
+                  className="primary-button"
+                  onClick={() => handleResolveConflict('overwrite')}
+                  disabled={resolvingConflict}
+                >
+                  덮어쓰기
+                </button>
+                <button
+                  type="button"
+                  className="secondary-button"
+                  onClick={() => handleResolveConflict('skip')}
+                  disabled={resolvingConflict}
+                >
+                  건너뛰기
+                </button>
+                <button
+                  type="button"
+                  className="secondary-button"
+                  onClick={() => handleResolveConflict('rename')}
+                  disabled={resolvingConflict}
+                >
+                  이름 바꿔 저장
+                </button>
+              </div>
+            </section>
           </div>
         )}
-        {progress?.currentEntry && <p className="progress-entry">{progress.currentEntry}</p>}
-        <button type="button" className="secondary-button" onClick={handleCancel} disabled={cancelling}>
-          {cancelling ? '취소 중…' : '취소'}
-        </button>
-      </section>
+      </>
     ) : completion !== null ? (
       <section className="status-card" aria-label="풀기 결과">
         <h1>{completion.status === 'completed' ? '풀기 완료' : '풀기 중단됨'}</h1>

@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::{self, BufReader, Read, Write};
 use std::path::{Component, Path, PathBuf};
@@ -7,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use zip::{HasZipMetadata, ZipArchive};
 
 use crate::archive::{decode_entry_name, is_zip_extension, normalize_path, UTF8_FLAG};
+use crate::conflict::{apply_conflict_action, ConflictAction, ConflictPolicy, ConflictPrompt};
 use crate::error::AppError;
 
 #[derive(Debug, Clone, Deserialize)]
@@ -51,13 +53,34 @@ struct Target {
     relative: PathBuf,
 }
 
+struct PlannedTarget {
+    index: usize,
+    entry_path: String,
+    output_path: PathBuf,
+}
+
 pub fn extract_zip<F>(
     request: &ExtractRequest,
     cancel: &AtomicBool,
-    mut on_progress: F,
+    on_progress: F,
 ) -> Result<ExtractResult, AppError>
 where
     F: FnMut(ExtractProgress),
+{
+    extract_zip_with_conflict(request, cancel, on_progress, |_| {
+        Err(AppError::name_conflict())
+    })
+}
+
+pub fn extract_zip_with_conflict<F, C>(
+    request: &ExtractRequest,
+    cancel: &AtomicBool,
+    mut on_progress: F,
+    mut on_conflict: C,
+) -> Result<ExtractResult, AppError>
+where
+    F: FnMut(ExtractProgress),
+    C: FnMut(ConflictPrompt) -> Result<ConflictPolicy, AppError>,
 {
     let archive_path = Path::new(&request.archive_path);
     if !is_zip_extension(archive_path) {
@@ -70,11 +93,80 @@ where
 
     let destinations = plan_targets(&mut archive, request)?;
     let destination_root = PathBuf::from(&request.destination);
-    ensure_no_conflicts(&destination_root, &destinations)?;
+    ensure_ancestors_available(&destination_root, &destinations)?;
 
+    let conflicts: Vec<usize> = destinations
+        .iter()
+        .enumerate()
+        .filter(|(_, target)| destination_root.join(&target.relative).exists())
+        .map(|(index, _)| index)
+        .collect();
+
+    let mut reserved: HashSet<PathBuf> = destinations
+        .iter()
+        .filter(|target| !destination_root.join(&target.relative).exists())
+        .map(|target| destination_root.join(&target.relative))
+        .collect();
+
+    let mut planned: Vec<Option<PlannedTarget>> = Vec::with_capacity(destinations.len());
+    let mut sticky_action: Option<ConflictAction> = None;
+    let mut conflict_position = 0usize;
+
+    for target in &destinations {
+        if cancel.load(Ordering::SeqCst) {
+            return Ok(result_for(request, 0, ExtractStatus::Cancelled, None));
+        }
+
+        let default_path = destination_root.join(&target.relative);
+        if !default_path.exists() {
+            planned.push(Some(PlannedTarget {
+                index: target.index,
+                entry_path: target.entry_path.clone(),
+                output_path: default_path,
+            }));
+            continue;
+        }
+
+        let action = if let Some(action) = sticky_action {
+            action
+        } else {
+            let prompt = ConflictPrompt {
+                job_id: request.job_id.clone(),
+                conflicts: conflicts[conflict_position..]
+                    .iter()
+                    .map(|&index| destinations[index].entry_path.clone())
+                    .collect(),
+            };
+            let policy = on_conflict(prompt)?;
+            if cancel.load(Ordering::SeqCst) {
+                return Ok(result_for(request, 0, ExtractStatus::Cancelled, None));
+            }
+            if policy.apply_all {
+                sticky_action = Some(policy.action);
+            }
+            policy.action
+        };
+        conflict_position += 1;
+
+        let resolved = apply_conflict_action(&default_path, action, |candidate| {
+            candidate.exists() || reserved.contains(candidate)
+        });
+        match resolved {
+            Some(output_path) => {
+                reserved.insert(output_path.clone());
+                planned.push(Some(PlannedTarget {
+                    index: target.index,
+                    entry_path: target.entry_path.clone(),
+                    output_path,
+                }));
+            }
+            None => planned.push(None),
+        }
+    }
+
+    let total = planned.iter().filter(|target| target.is_some()).count() as u32;
     fs::create_dir_all(&destination_root).map_err(|_| AppError::io_error())?;
 
-    let total = destinations.len() as u32;
     let mut completed = 0u32;
     on_progress(ExtractProgress {
         job_id: request.job_id.clone(),
@@ -83,19 +175,31 @@ where
         current_entry: None,
     });
 
-    for target in destinations {
+    for target in planned.into_iter().flatten() {
         if cancel.load(Ordering::SeqCst) {
-            return Ok(result_for(request, completed, ExtractStatus::Cancelled, None));
+            return Ok(result_for(
+                request,
+                completed,
+                ExtractStatus::Cancelled,
+                None,
+            ));
         }
 
         let mut zip_file = match archive.by_index(target.index) {
             Ok(file) => file,
             Err(_) => {
-                return Ok(failed_result(request, completed, AppError::corrupt_archive()));
+                return Ok(failed_result(
+                    request,
+                    completed,
+                    AppError::corrupt_archive(),
+                ));
             }
         };
 
-        let output_path = destination_root.join(&target.relative);
+        let output_path = target.output_path;
+        if output_path.is_dir() && fs::remove_dir_all(&output_path).is_err() {
+            return Ok(failed_result(request, completed, AppError::io_error()));
+        }
         if let Some(parent) = output_path.parent() {
             if fs::create_dir_all(parent).is_err() {
                 return Ok(failed_result(request, completed, AppError::io_error()));
@@ -126,7 +230,12 @@ where
         match copy_result {
             Ok(true) => {
                 let _ = fs::remove_file(&output_path);
-                return Ok(result_for(request, completed, ExtractStatus::Cancelled, None));
+                return Ok(result_for(
+                    request,
+                    completed,
+                    ExtractStatus::Cancelled,
+                    None,
+                ));
             }
             Err(error) => {
                 let _ = fs::remove_file(&output_path);
@@ -144,7 +253,12 @@ where
         });
     }
 
-    Ok(result_for(request, completed, ExtractStatus::Completed, None))
+    Ok(result_for(
+        request,
+        completed,
+        ExtractStatus::Completed,
+        None,
+    ))
 }
 
 fn plan_targets<R: Read + io::Seek>(
@@ -175,17 +289,14 @@ fn plan_targets<R: Read + io::Seek>(
     Ok(targets)
 }
 
-fn ensure_no_conflicts(destination_root: &Path, targets: &[Target]) -> Result<(), AppError> {
+fn ensure_ancestors_available(destination_root: &Path, targets: &[Target]) -> Result<(), AppError> {
     for target in targets {
         let mut current = destination_root.to_path_buf();
         let mut components = target.relative.components().peekable();
         while let Some(component) = components.next() {
             current.push(component.as_os_str());
-            if current.exists() {
-                let is_final = components.peek().is_none();
-                if is_final || !current.is_dir() {
-                    return Err(AppError::name_conflict());
-                }
+            if components.peek().is_some() && current.exists() && !current.is_dir() {
+                return Err(AppError::name_conflict());
             }
         }
     }

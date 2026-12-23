@@ -3,6 +3,8 @@ import {
   type ArchiveEntry,
   type ArchiveErrorPayload,
   type ArchiveListing,
+  type ConflictPolicy,
+  type ConflictPrompt,
   type ExtractProgress,
   type ExtractRequest,
   type ExtractResult,
@@ -20,6 +22,13 @@ export interface FakeExtractConfig {
   failAfter?: number;
   failure?: ArchiveErrorPayload;
   delayMs?: number;
+  conflicts?: string[];
+}
+
+export interface FakeConflictDecision {
+  jobId: string;
+  file: string;
+  policy: ConflictPolicy;
 }
 
 export interface FakeConfig {
@@ -34,6 +43,7 @@ declare global {
     __DOLEUN_FAKE__?: FakeConfig;
     __DOLEUN_FAKE_REVEALED__?: string[];
     __DOLEUN_FAKE_EXTRACT_REQUESTS__?: ExtractRequest[];
+    __DOLEUN_FAKE_CONFLICT_DECISIONS__?: FakeConflictDecision[];
   }
 }
 
@@ -67,6 +77,7 @@ function sleep(ms: number): Promise<void> {
 export function createFakeGateway(config: FakeConfig = {}): Gateway {
   const archives = config.archives ?? {};
   const cancelled = new Set<string>();
+  const pendingConflicts = new Map<string, (policy: ConflictPolicy) => void>();
 
   async function sleepUnlessCancelled(ms: number, jobId: string): Promise<boolean> {
     let elapsed = 0;
@@ -97,7 +108,11 @@ export function createFakeGateway(config: FakeConfig = {}): Gateway {
       }
       return { entries: archive.entries.map((entry: ArchiveEntry) => ({ ...entry })) };
     },
-    async extractArchive(request: ExtractRequest, onProgress?: (progress: ExtractProgress) => void) {
+    async extractArchive(
+      request: ExtractRequest,
+      onProgress?: (progress: ExtractProgress) => void,
+      onConflict?: (prompt: ConflictPrompt) => void,
+    ) {
       window.__DOLEUN_FAKE_EXTRACT_REQUESTS__ = window.__DOLEUN_FAKE_EXTRACT_REQUESTS__ ?? [];
       window.__DOLEUN_FAKE_EXTRACT_REQUESTS__.push({
         ...request,
@@ -121,6 +136,8 @@ export function createFakeGateway(config: FakeConfig = {}): Gateway {
         (entry) => !entry.isDir && matchesSelection(request.entries, entry.path),
       );
       const total = targets.length;
+      const conflictSet = new Set(behavior.conflicts ?? []);
+      let stickyPolicy: ConflictPolicy | null = null;
       const emit = (completed: number, currentEntry: string | null) => {
         onProgress?.({ jobId: request.jobId, completed, total, currentEntry });
       };
@@ -128,7 +145,8 @@ export function createFakeGateway(config: FakeConfig = {}): Gateway {
       try {
         emit(0, null);
         let completed = 0;
-        for (const target of targets) {
+        for (let index = 0; index < targets.length; index += 1) {
+          const target = targets[index];
           const delay = behavior.delayMs ?? 10;
           const wasCancelled = await sleepUnlessCancelled(delay, request.jobId);
           if (wasCancelled) {
@@ -145,16 +163,69 @@ export function createFakeGateway(config: FakeConfig = {}): Gateway {
               },
             );
           }
+
+          if (conflictSet.has(target.path)) {
+            let policy: ConflictPolicy | null = stickyPolicy;
+            if (policy === null) {
+              if (onConflict) {
+                const remaining = targets
+                  .slice(index)
+                  .filter((entry) => conflictSet.has(entry.path))
+                  .map((entry) => entry.path);
+                const prompt: ConflictPrompt = { jobId: request.jobId, conflicts: remaining };
+                policy = await new Promise<ConflictPolicy>((resolve) => {
+                  pendingConflicts.set(request.jobId, resolve);
+                  onConflict(prompt);
+                });
+                if (cancelled.has(request.jobId)) {
+                  return result(request.destination, completed, 'cancelled');
+                }
+                window.__DOLEUN_FAKE_CONFLICT_DECISIONS__ =
+                  window.__DOLEUN_FAKE_CONFLICT_DECISIONS__ ?? [];
+                window.__DOLEUN_FAKE_CONFLICT_DECISIONS__.push({
+                  jobId: request.jobId,
+                  file: target.path,
+                  policy,
+                });
+              } else {
+                policy = { action: 'overwrite', applyAll: false };
+              }
+              if (policy.applyAll) {
+                stickyPolicy = policy;
+              }
+            }
+            if (policy.action === 'skip') {
+              continue;
+            }
+          }
+
           completed += 1;
           emit(completed, target.path);
         }
         return result(request.destination, completed, 'completed');
       } finally {
+        pendingConflicts.delete(request.jobId);
         cancelled.delete(request.jobId);
       }
     },
+    async resolveConflict(jobId: string, policy: ConflictPolicy) {
+      const resolve = pendingConflicts.get(jobId);
+      if (!resolve) {
+        throw new ArchiveError({
+          code: 'extraction_failed',
+          message: '진행 중인 충돌이 없습니다.',
+        });
+      }
+      pendingConflicts.delete(jobId);
+      resolve({ ...policy });
+    },
     async cancelExtract(jobId: string) {
       cancelled.add(jobId);
+      const resolve = pendingConflicts.get(jobId);
+      if (resolve) {
+        pendingConflicts.delete(jobId);
+        resolve({ action: 'skip', applyAll: true });
+      }
     },
     async revealFolder(path: string) {
       window.__DOLEUN_FAKE_REVEALED__ = window.__DOLEUN_FAKE_REVEALED__ ?? [];

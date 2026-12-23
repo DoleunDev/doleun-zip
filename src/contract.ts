@@ -58,11 +58,28 @@ export interface ExtractResult {
   error?: ArchiveErrorPayload | null;
 }
 
+export type ConflictAction = 'overwrite' | 'skip' | 'rename';
+
+export interface ConflictPolicy {
+  action: ConflictAction;
+  applyAll: boolean;
+}
+
+export interface ConflictPrompt {
+  jobId: string;
+  conflicts: string[];
+}
+
 export interface Gateway {
   pickArchive(): Promise<string | null>;
   pickFolder(): Promise<string | null>;
   listArchive(path: string): Promise<ArchiveListing>;
-  extractArchive(request: ExtractRequest, onProgress?: (progress: ExtractProgress) => void): Promise<ExtractResult>;
+  extractArchive(
+    request: ExtractRequest,
+    onProgress?: (progress: ExtractProgress) => void,
+    onConflict?: (prompt: ConflictPrompt) => void,
+  ): Promise<ExtractResult>;
+  resolveConflict(jobId: string, policy: ConflictPolicy): Promise<void>;
   cancelExtract(jobId: string): Promise<void>;
   revealFolder(path: string): Promise<void>;
 }

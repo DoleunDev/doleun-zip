@@ -9,6 +9,7 @@
 - 테스트: `npm run check` (typecheck + 프론트 단위 테스트 + 빌드 + Playwright UI 테스트 + Rust 테스트)
 - 빌드: `npm run tauri build`
 - Node/TS 프로젝트는 typecheck + test + build를 한 번에 돌리는 npm run check 스크립트를 두고, 완료 전 1회 실행한다.
+- 앱 실행·E2E 테스트 후에는 잔존 프로세스(`doleun-zip`, 5173 포트) 종료 여부를 확인한다.
 
 ## 주요 폴더
 - `./src/` — React/TypeScript 화면, Tauri 계약(게이트웨이)과 가짜 백엔드

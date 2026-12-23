@@ -1,10 +1,13 @@
 use std::fs;
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use doleun_zip_lib::conflict::{ConflictAction, ConflictPolicy, ConflictPrompt};
 use doleun_zip_lib::error::ErrorCode;
-use doleun_zip_lib::extract::{extract_zip as run_extract, ExtractRequest, ExtractStatus};
+use doleun_zip_lib::extract::{
+    extract_zip as run_extract, extract_zip_with_conflict, ExtractRequest, ExtractStatus,
+};
 use zip::write::SimpleFileOptions;
 use zip::ZipWriter;
 
@@ -101,7 +104,12 @@ fn write_raw_zip(path: &PathBuf, name: &[u8], data: &[u8]) {
     write_raw_zip_with_method(path, name, data, 0);
 }
 
-fn request(job_id: &str, archive: &PathBuf, destination: &PathBuf, entries: Option<Vec<&str>>) -> ExtractRequest {
+fn request(
+    job_id: &str,
+    archive: &Path,
+    destination: &Path,
+    entries: Option<Vec<&str>>,
+) -> ExtractRequest {
     ExtractRequest {
         job_id: job_id.to_string(),
         archive_path: archive.to_string_lossy().to_string(),
@@ -126,11 +134,9 @@ fn extracts_all_entries_into_destination_and_reports_progress() {
     let cancel = AtomicBool::new(false);
     let mut progress = Vec::new();
 
-    let result = run_extract(
-        &request("job-1", &zip, &dest, None),
-        &cancel,
-        |update| progress.push(update),
-    )
+    let result = run_extract(&request("job-1", &zip, &dest, None), &cancel, |update| {
+        progress.push(update)
+    })
     .unwrap();
 
     assert_eq!(result.status, ExtractStatus::Completed);
@@ -138,8 +144,14 @@ fn extracts_all_entries_into_destination_and_reports_progress() {
     assert_eq!(result.destination, dest.to_string_lossy());
     assert!(result.error.is_none());
     assert_eq!(fs::read(dest.join("readme.md")).unwrap(), b"hello");
-    assert_eq!(fs::read(dest.join("folder/note.txt")).unwrap(), "안녕하세요".as_bytes());
-    assert_eq!(fs::read(dest.join("folder/deep/data.bin")).unwrap(), vec![1, 2, 3]);
+    assert_eq!(
+        fs::read(dest.join("folder/note.txt")).unwrap(),
+        "안녕하세요".as_bytes()
+    );
+    assert_eq!(
+        fs::read(dest.join("folder/deep/data.bin")).unwrap(),
+        vec![1, 2, 3]
+    );
 
     let completed: Vec<u32> = progress.iter().map(|p| p.completed).collect();
     assert_eq!(completed, vec![0, 1, 2, 3]);
@@ -165,7 +177,12 @@ fn extracts_only_selected_entries_or_a_selected_folder() {
     let dest1 = dir.join("dest1");
     let cancel = AtomicBool::new(false);
     let result1 = run_extract(
-        &request("job-sel", &zip, &dest1, Some(vec!["folder/a.txt", "other.txt"])),
+        &request(
+            "job-sel",
+            &zip,
+            &dest1,
+            Some(vec!["folder/a.txt", "other.txt"]),
+        ),
         &cancel,
         |_| {},
     )
@@ -201,17 +218,203 @@ fn stops_safely_before_writing_when_a_target_name_already_exists() {
     fs::write(dest.join("a.txt"), b"keep").unwrap();
     let cancel = AtomicBool::new(false);
 
-    let error = run_extract(
-        &request("job-conflict", &zip, &dest, None),
-        &cancel,
-        |_| {},
-    )
-    .unwrap_err();
+    let error =
+        run_extract(&request("job-conflict", &zip, &dest, None), &cancel, |_| {}).unwrap_err();
 
     assert_eq!(error.code, ErrorCode::NameConflict);
-    assert_eq!(error.message, "같은 이름의 파일이 이미 있어 풀기를 중단했습니다.");
+    assert_eq!(
+        error.message,
+        "같은 이름의 파일이 이미 있어 풀기를 중단했습니다."
+    );
     assert_eq!(fs::read(dest.join("a.txt")).unwrap(), b"keep");
     assert!(!dest.join("b.txt").exists());
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn overwrites_conflicting_files_when_the_user_chooses_overwrite() {
+    let dir = temp_dir("conflict-overwrite");
+    let zip = dir.join("sample.zip");
+    write_zip(&zip, &[("a.txt", b"new"), ("b.txt", b"fresh")]);
+    let dest = dir.join("dest");
+    fs::create_dir_all(&dest).unwrap();
+    fs::write(dest.join("a.txt"), b"keep").unwrap();
+    let cancel = AtomicBool::new(false);
+    let mut prompts = Vec::new();
+
+    let result = extract_zip_with_conflict(
+        &request("job-overwrite", &zip, &dest, None),
+        &cancel,
+        |_| {},
+        |prompt| {
+            prompts.push(prompt);
+            Ok(ConflictPolicy {
+                action: ConflictAction::Overwrite,
+                apply_all: false,
+            })
+        },
+    )
+    .unwrap();
+
+    assert_eq!(result.status, ExtractStatus::Completed);
+    assert_eq!(result.extracted_count, 2);
+    assert_eq!(fs::read(dest.join("a.txt")).unwrap(), b"new");
+    assert_eq!(fs::read(dest.join("b.txt")).unwrap(), b"fresh");
+    assert_eq!(prompts.len(), 1);
+    assert_eq!(prompts[0].job_id, "job-overwrite");
+    assert_eq!(prompts[0].conflicts, vec!["a.txt".to_string()]);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn skips_conflicting_files_when_the_user_chooses_skip() {
+    let dir = temp_dir("conflict-skip");
+    let zip = dir.join("sample.zip");
+    write_zip(&zip, &[("a.txt", b"new"), ("b.txt", b"fresh")]);
+    let dest = dir.join("dest");
+    fs::create_dir_all(&dest).unwrap();
+    fs::write(dest.join("a.txt"), b"keep").unwrap();
+    let cancel = AtomicBool::new(false);
+    let mut progress = Vec::new();
+
+    let result = extract_zip_with_conflict(
+        &request("job-skip", &zip, &dest, None),
+        &cancel,
+        |update| progress.push(update),
+        |_| {
+            Ok(ConflictPolicy {
+                action: ConflictAction::Skip,
+                apply_all: false,
+            })
+        },
+    )
+    .unwrap();
+
+    assert_eq!(result.status, ExtractStatus::Completed);
+    assert_eq!(result.extracted_count, 1);
+    assert_eq!(fs::read(dest.join("a.txt")).unwrap(), b"keep");
+    assert_eq!(fs::read(dest.join("b.txt")).unwrap(), b"fresh");
+    assert_eq!(progress.first().unwrap().total, 1);
+    assert_eq!(progress.last().unwrap().completed, 1);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn renames_conflicting_files_with_a_unique_name_in_the_same_folder() {
+    let dir = temp_dir("conflict-rename");
+    let zip = dir.join("sample.zip");
+    write_zip(
+        &zip,
+        &[("note.txt", b"new"), ("folder/img.png", b"new-image")],
+    );
+    let dest = dir.join("dest");
+    fs::create_dir_all(dest.join("folder")).unwrap();
+    fs::write(dest.join("note.txt"), b"keep").unwrap();
+    fs::write(dest.join("note (1).txt"), b"keep-1").unwrap();
+    fs::write(dest.join("folder/img.png"), b"keep-image").unwrap();
+    let cancel = AtomicBool::new(false);
+
+    let result = extract_zip_with_conflict(
+        &request("job-rename", &zip, &dest, None),
+        &cancel,
+        |_| {},
+        |_| {
+            Ok(ConflictPolicy {
+                action: ConflictAction::Rename,
+                apply_all: false,
+            })
+        },
+    )
+    .unwrap();
+
+    assert_eq!(result.status, ExtractStatus::Completed);
+    assert_eq!(result.extracted_count, 2);
+    assert_eq!(fs::read(dest.join("note.txt")).unwrap(), b"keep");
+    assert_eq!(fs::read(dest.join("note (1).txt")).unwrap(), b"keep-1");
+    assert_eq!(fs::read(dest.join("note (2).txt")).unwrap(), b"new");
+    assert_eq!(
+        fs::read(dest.join("folder/img (1).png")).unwrap(),
+        b"new-image"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn applies_the_same_policy_to_remaining_conflicts_when_apply_all_is_chosen() {
+    let dir = temp_dir("conflict-apply-all");
+    let zip = dir.join("sample.zip");
+    write_zip(&zip, &[("a.txt", b"new-a"), ("b.txt", b"new-b")]);
+    let dest = dir.join("dest");
+    fs::create_dir_all(&dest).unwrap();
+    fs::write(dest.join("a.txt"), b"old-a").unwrap();
+    fs::write(dest.join("b.txt"), b"old-b").unwrap();
+    let cancel = AtomicBool::new(false);
+    let mut prompts = Vec::new();
+
+    let result = extract_zip_with_conflict(
+        &request("job-apply-all", &zip, &dest, None),
+        &cancel,
+        |_| {},
+        |prompt| {
+            prompts.push(prompt);
+            Ok(ConflictPolicy {
+                action: ConflictAction::Overwrite,
+                apply_all: true,
+            })
+        },
+    )
+    .unwrap();
+
+    assert_eq!(result.status, ExtractStatus::Completed);
+    assert_eq!(result.extracted_count, 2);
+    assert_eq!(fs::read(dest.join("a.txt")).unwrap(), b"new-a");
+    assert_eq!(fs::read(dest.join("b.txt")).unwrap(), b"new-b");
+    assert_eq!(prompts.len(), 1);
+    assert_eq!(
+        prompts[0].conflicts,
+        vec!["a.txt".to_string(), "b.txt".to_string()]
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn apply_all_rename_renames_every_remaining_conflict_without_prompting_again() {
+    let dir = temp_dir("conflict-apply-all-rename");
+    let zip = dir.join("sample.zip");
+    write_zip(&zip, &[("a.txt", b"new-a"), ("b.txt", b"new-b")]);
+    let dest = dir.join("dest");
+    fs::create_dir_all(&dest).unwrap();
+    fs::write(dest.join("a.txt"), b"old-a").unwrap();
+    fs::write(dest.join("b.txt"), b"old-b").unwrap();
+    let cancel = AtomicBool::new(false);
+    let mut prompts: Vec<ConflictPrompt> = Vec::new();
+
+    let result = extract_zip_with_conflict(
+        &request("job-apply-all-rename", &zip, &dest, None),
+        &cancel,
+        |_| {},
+        |prompt| {
+            prompts.push(prompt);
+            Ok(ConflictPolicy {
+                action: ConflictAction::Rename,
+                apply_all: true,
+            })
+        },
+    )
+    .unwrap();
+
+    assert_eq!(result.status, ExtractStatus::Completed);
+    assert_eq!(result.extracted_count, 2);
+    assert_eq!(prompts.len(), 1);
+    assert_eq!(fs::read(dest.join("a.txt")).unwrap(), b"old-a");
+    assert_eq!(fs::read(dest.join("b.txt")).unwrap(), b"old-b");
+    assert_eq!(fs::read(dest.join("a (1).txt")).unwrap(), b"new-a");
+    assert_eq!(fs::read(dest.join("b (1).txt")).unwrap(), b"new-b");
 
     let _ = fs::remove_dir_all(&dir);
 }
@@ -220,10 +423,7 @@ fn stops_safely_before_writing_when_a_target_name_already_exists() {
 fn keeps_extracted_files_when_cancelled_midway() {
     let dir = temp_dir("cancel");
     let zip = dir.join("sample.zip");
-    write_zip(
-        &zip,
-        &[("a.txt", b"a"), ("b.txt", b"b"), ("c.txt", b"c")],
-    );
+    write_zip(&zip, &[("a.txt", b"a"), ("b.txt", b"b"), ("c.txt", b"c")]);
     let dest = dir.join("dest");
     let cancel = AtomicBool::new(false);
 
@@ -285,14 +485,18 @@ fn rejects_posix_and_unc_absolute_entry_paths() {
     let dir = temp_dir("posix-absolute");
     let cancel = AtomicBool::new(false);
 
-    for (idx, raw_name) in [b"/evil.txt".as_slice(), b"//server/share/evil.txt".as_slice()]
-        .into_iter()
-        .enumerate()
+    for (idx, raw_name) in [
+        b"/evil.txt".as_slice(),
+        b"//server/share/evil.txt".as_slice(),
+    ]
+    .into_iter()
+    .enumerate()
     {
         let zip = dir.join(format!("absolute-{idx}.zip"));
         write_raw_zip(&zip, raw_name, b"bad");
         let dest = dir.join(format!("dest-{idx}"));
-        let error = run_extract(&request("job-posix", &zip, &dest, None), &cancel, |_| {}).unwrap_err();
+        let error =
+            run_extract(&request("job-posix", &zip, &dest, None), &cancel, |_| {}).unwrap_err();
         assert_eq!(error.code, ErrorCode::UnsafePath);
         assert!(!dest.join("evil.txt").exists());
     }
@@ -310,7 +514,8 @@ fn stops_safely_when_a_folder_name_is_blocked_by_an_existing_file() {
     fs::write(dest.join("folder"), b"keep").unwrap();
     let cancel = AtomicBool::new(false);
 
-    let error = run_extract(&request("job-ancestor", &zip, &dest, None), &cancel, |_| {}).unwrap_err();
+    let error =
+        run_extract(&request("job-ancestor", &zip, &dest, None), &cancel, |_| {}).unwrap_err();
 
     assert_eq!(error.code, ErrorCode::NameConflict);
     assert_eq!(fs::read(dest.join("folder")).unwrap(), b"keep");
@@ -375,15 +580,11 @@ fn serializes_extract_contract_payloads_in_camel_case_json() {
     let cancel = AtomicBool::new(false);
     let mut first_progress = None;
 
-    let result = run_extract(
-        &request("job-json", &zip, &dest, None),
-        &cancel,
-        |update| {
-            if first_progress.is_none() {
-                first_progress = Some(update);
-            }
-        },
-    )
+    let result = run_extract(&request("job-json", &zip, &dest, None), &cancel, |update| {
+        if first_progress.is_none() {
+            first_progress = Some(update);
+        }
+    })
     .unwrap();
 
     let result_value = serde_json::to_value(&result).unwrap();
@@ -397,6 +598,34 @@ fn serializes_extract_contract_payloads_in_camel_case_json() {
     assert_eq!(progress_value["completed"], 0);
     assert_eq!(progress_value["total"], 1);
     assert!(progress_value["currentEntry"].is_null());
+
+    let policy_value = serde_json::to_value(ConflictPolicy {
+        action: ConflictAction::Rename,
+        apply_all: true,
+    })
+    .unwrap();
+    assert_eq!(policy_value["action"], "rename");
+    assert_eq!(policy_value["applyAll"], true);
+    let parsed_policy: ConflictPolicy = serde_json::from_value(serde_json::json!({
+        "action": "overwrite",
+        "applyAll": true
+    }))
+    .unwrap();
+    assert_eq!(
+        parsed_policy,
+        ConflictPolicy {
+            action: ConflictAction::Overwrite,
+            apply_all: true
+        }
+    );
+
+    let prompt_value = serde_json::to_value(ConflictPrompt {
+        job_id: "job-json".to_string(),
+        conflicts: vec!["a.txt".to_string()],
+    })
+    .unwrap();
+    assert_eq!(prompt_value["jobId"], "job-json");
+    assert_eq!(prompt_value["conflicts"][0], "a.txt");
 
     let _ = fs::remove_dir_all(&dir);
 }

@@ -13,7 +13,9 @@
     "test:unit": "vitest run",
     "test:e2e": "playwright test",
     "test:rust": "cargo test --manifest-path src-tauri/Cargo.toml",
-    "check": "npm run typecheck && npm run test:unit && npm run build && npm run test:e2e && npm run test:rust"
+    "fmt:rust": "cargo fmt --manifest-path src-tauri/Cargo.toml --check",
+    "clippy:rust": "cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings",
+    "check": "npm run typecheck && npm run test:unit && npm run build && npm run test:e2e && npm run test:rust && npm run fmt:rust && npm run clippy:rust"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.13.0",
