@@ -1,12 +1,19 @@
 pub mod archive;
 pub mod commands;
 pub mod error;
+pub mod extract;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .invoke_handler(tauri::generate_handler![commands::list_archive])
+        .manage(commands::JobRegistry::default())
+        .invoke_handler(tauri::generate_handler![
+            commands::list_archive,
+            commands::extract_archive,
+            commands::cancel_extract,
+            commands::reveal_folder
+        ])
         .run(tauri::generate_context!())
         .expect("error while running Doleun_Zip");
 }

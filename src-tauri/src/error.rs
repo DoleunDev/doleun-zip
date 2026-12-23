@@ -6,6 +6,9 @@ pub enum ErrorCode {
     UnsupportedFormat,
     CorruptArchive,
     IoError,
+    NameConflict,
+    UnsafePath,
+    ExtractionFailed,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -33,6 +36,27 @@ impl AppError {
         Self {
             code: ErrorCode::IoError,
             message: "파일을 읽을 수 없습니다.".to_string(),
+        }
+    }
+
+    pub fn name_conflict() -> Self {
+        Self {
+            code: ErrorCode::NameConflict,
+            message: "같은 이름의 파일이 이미 있어 풀기를 중단했습니다.".to_string(),
+        }
+    }
+
+    pub fn unsafe_path() -> Self {
+        Self {
+            code: ErrorCode::UnsafePath,
+            message: "압축 파일 안에 안전하지 않은 경로가 있어 풀기를 중단했습니다.".to_string(),
+        }
+    }
+
+    pub fn extraction_failed() -> Self {
+        Self {
+            code: ErrorCode::ExtractionFailed,
+            message: "압축을 푸는 중 오류가 발생했습니다.".to_string(),
         }
     }
 }

@@ -1,4 +1,11 @@
-export type ErrorCode = 'unsupported_format' | 'corrupt_archive' | 'io_error' | 'unknown';
+export type ErrorCode =
+  | 'unsupported_format'
+  | 'corrupt_archive'
+  | 'io_error'
+  | 'name_conflict'
+  | 'unsafe_path'
+  | 'extraction_failed'
+  | 'unknown';
 
 export interface ArchiveEntry {
   path: string;
@@ -25,7 +32,34 @@ export class ArchiveError extends Error {
   }
 }
 
+export interface ExtractRequest {
+  jobId: string;
+  archivePath: string;
+  destination: string;
+  entries: string[] | null;
+}
+
+export interface ExtractProgress {
+  jobId: string;
+  completed: number;
+  total: number;
+  currentEntry: string | null;
+}
+
+export type ExtractStatus = 'completed' | 'cancelled' | 'failed';
+
+export interface ExtractResult {
+  destination: string;
+  extractedCount: number;
+  status: ExtractStatus;
+  error?: ArchiveErrorPayload | null;
+}
+
 export interface Gateway {
   pickArchive(): Promise<string | null>;
+  pickFolder(): Promise<string | null>;
   listArchive(path: string): Promise<ArchiveListing>;
+  extractArchive(request: ExtractRequest, onProgress?: (progress: ExtractProgress) => void): Promise<ExtractResult>;
+  cancelExtract(jobId: string): Promise<void>;
+  revealFolder(path: string): Promise<void>;
 }

@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useMemo, useState } from 'react';
-import type { ArchiveEntry, Gateway } from './contract';
-import { archiveDisplayName, formatSize } from './format';
+import type { ArchiveEntry, ExtractProgress, ExtractResult, Gateway } from './contract';
+import { archiveDisplayName, defaultExtractDestination, formatSize } from './format';
 import { listChildren, type FolderChild } from './folderView';
 import { applyTheme, initialTheme, toggleTheme, type Theme } from './theme';
 
@@ -12,7 +12,19 @@ interface ArchiveView {
   path: string;
   entries: ArchiveEntry[];
   currentDir: string[];
-  selectedPath: string | null;
+  selectedPaths: string[];
+}
+
+interface ActiveJob {
+  jobId: string;
+  destination: string;
+}
+
+function createJobId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 }
 
 export function App({ gateway }: AppProps) {
@@ -20,6 +32,10 @@ export function App({ gateway }: AppProps) {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [theme, setTheme] = useState<Theme>(() => initialTheme());
+  const [job, setJob] = useState<ActiveJob | null>(null);
+  const [progress, setProgress] = useState<ExtractProgress | null>(null);
+  const [completion, setCompletion] = useState<ExtractResult | null>(null);
+  const [cancelling, setCancelling] = useState(false);
 
   useEffect(() => {
     applyTheme(theme);
@@ -38,12 +54,79 @@ export function App({ gateway }: AppProps) {
       const picked = await gateway.pickArchive();
       if (picked === null) return;
       const listing = await gateway.listArchive(picked);
-      setArchive({ path: picked, entries: listing.entries, currentDir: [], selectedPath: null });
+      setArchive({ path: picked, entries: listing.entries, currentDir: [], selectedPaths: [] });
+      setCompletion(null);
     } catch (caught) {
       setArchive(null);
+      setCompletion(null);
       setError(caught instanceof Error ? caught.message : '파일을 열지 못했습니다.');
     } finally {
       setBusy(false);
+    }
+  }
+
+  async function startExtraction(destination: string, entries: string[] | null) {
+    if (!archive || job !== null) return;
+    setError(null);
+    setCompletion(null);
+    setCancelling(false);
+    const jobId = createJobId();
+    setJob({ jobId, destination });
+    setProgress({ jobId, completed: 0, total: 0, currentEntry: null });
+    try {
+      const result = await gateway.extractArchive(
+        { jobId, archivePath: archive.path, destination, entries },
+        (update) => setProgress(update),
+      );
+      setJob(null);
+      setProgress(null);
+      setCompletion(result);
+    } catch (caught) {
+      setJob(null);
+      setProgress(null);
+      setError(caught instanceof Error ? caught.message : '풀지 못했습니다.');
+    }
+  }
+
+  async function handleExtractAll() {
+    if (!archive) return;
+    await startExtraction(defaultExtractDestination(archive.path), null);
+  }
+
+  async function handleExtractSelected() {
+    if (!archive || archive.selectedPaths.length === 0) return;
+    await startExtraction(defaultExtractDestination(archive.path), [...archive.selectedPaths]);
+  }
+
+  async function handleExtractToFolder() {
+    if (!archive || job !== null) return;
+    setError(null);
+    try {
+      const folder = await gateway.pickFolder();
+      if (folder === null) return;
+      await startExtraction(folder, null);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : '폴더를 선택하지 못했습니다.');
+    }
+  }
+
+  async function handleCancel() {
+    if (!job || cancelling) return;
+    setCancelling(true);
+    try {
+      await gateway.cancelExtract(job.jobId);
+    } catch (caught) {
+      setCancelling(false);
+      setError(caught instanceof Error ? caught.message : '취소하지 못했습니다.');
+    }
+  }
+
+  async function handleReveal() {
+    if (!completion) return;
+    try {
+      await gateway.revealFolder(completion.destination);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : '폴더를 열지 못했습니다.');
     }
   }
 
@@ -52,21 +135,13 @@ export function App({ gateway }: AppProps) {
     setArchive({
       ...archive,
       currentDir: [...archive.currentDir, child.name],
-      selectedPath: null,
     });
-  }
-
-  function handleEntryClick(child: FolderChild) {
-    if (!archive) return;
-    setArchive({ ...archive, selectedPath: child.path });
   }
 
   function handleEntryDoubleClick(child: FolderChild) {
     if (!archive) return;
     if (child.isDir) {
       enterFolder(child);
-    } else {
-      setArchive({ ...archive, selectedPath: child.path });
     }
   }
 
@@ -77,18 +152,174 @@ export function App({ gateway }: AppProps) {
     }
   }
 
+  function toggleSelected(path: string) {
+    setArchive((current) => {
+      if (!current) return current;
+      const selectedPaths = current.selectedPaths.includes(path)
+        ? current.selectedPaths.filter((item) => item !== path)
+        : [...current.selectedPaths, path];
+      return { ...current, selectedPaths };
+    });
+  }
+
   function goToDir(depth: number) {
     if (!archive) return;
     setArchive({
       ...archive,
       currentDir: archive.currentDir.slice(0, depth),
-      selectedPath: null,
     });
   }
 
   function handleToggleTheme() {
     setTheme((current) => toggleTheme(current));
   }
+
+  const archiveContent = archive ? (
+    job !== null ? (
+      <section className="status-card" aria-label="풀기 진행">
+        <h1>푸는 중</h1>
+        <p className="progress-count">
+          {progress ? `${progress.completed} / ${progress.total}` : '준비 중…'}
+        </p>
+        {progress && (
+          <div
+            className="progress-bar"
+            role="progressbar"
+            aria-label="풀기 진행률"
+            aria-valuemin={0}
+            aria-valuemax={progress.total}
+            aria-valuenow={progress.completed}
+          >
+            <span
+              style={{
+                width: `${progress.total > 0 ? Math.round((progress.completed / progress.total) * 100) : 0}%`,
+              }}
+            />
+          </div>
+        )}
+        {progress?.currentEntry && <p className="progress-entry">{progress.currentEntry}</p>}
+        <button type="button" className="secondary-button" onClick={handleCancel} disabled={cancelling}>
+          {cancelling ? '취소 중…' : '취소'}
+        </button>
+      </section>
+    ) : completion !== null ? (
+      <section className="status-card" aria-label="풀기 결과">
+        <h1>{completion.status === 'completed' ? '풀기 완료' : '풀기 중단됨'}</h1>
+        {completion.status === 'completed' ? (
+          <p>{completion.extractedCount}개 항목을 풀었습니다.</p>
+        ) : (
+          <p>중단됨: 이미 {completion.extractedCount}개 풀림</p>
+        )}
+        {completion.status === 'failed' && completion.error && (
+          <p className="completion-error" role="alert">
+            {completion.error.message}
+          </p>
+        )}
+        <p className="completion-destination">위치: {completion.destination}</p>
+        <div className="status-actions">
+          <button type="button" className="primary-button" onClick={handleReveal}>
+            폴더 열기
+          </button>
+          <button type="button" className="secondary-button" onClick={() => setCompletion(null)}>
+            목록으로
+          </button>
+        </div>
+      </section>
+    ) : (
+      <section aria-label="압축 파일 목록">
+        <div className="archive-header">
+          <h1>{archiveName}</h1>
+          <span className="entry-count">{archive.entries.length}개 항목</span>
+        </div>
+
+        <nav className="breadcrumb" aria-label="현재 경로">
+          <button
+            type="button"
+            onClick={() => goToDir(0)}
+            aria-current={archive.currentDir.length === 0 ? 'page' : undefined}
+          >
+            {archiveName}
+          </button>
+          {archive.currentDir.map((segment, index) => (
+            <Fragment key={`${segment}-${index}`}>
+              <span className="breadcrumb-sep" aria-hidden="true">
+                ›
+              </span>
+              <button
+                type="button"
+                onClick={() => goToDir(index + 1)}
+                aria-current={index === archive.currentDir.length - 1 ? 'page' : undefined}
+              >
+                {segment}
+              </button>
+            </Fragment>
+          ))}
+        </nav>
+
+        <div className="archive-actions">
+          <button type="button" className="primary-button" onClick={handleExtractAll}>
+            전체 풀기
+          </button>
+          <button
+            type="button"
+            className="secondary-button"
+            onClick={handleExtractSelected}
+            disabled={archive.selectedPaths.length === 0}
+          >
+            선택 항목 풀기
+          </button>
+          <button type="button" className="secondary-button" onClick={handleExtractToFolder}>
+            다른 폴더에 풀기
+          </button>
+          {archive.selectedPaths.length > 0 && (
+            <span className="selection-count">{archive.selectedPaths.length}개 선택됨</span>
+          )}
+        </div>
+
+        <div className="panel">
+          {children.length === 0 ? (
+            <div className="empty-state">이 폴더는 비어 있습니다.</div>
+          ) : (
+            <ul className="entry-list" aria-label="압축 파일 항목">
+              {children.map((child) => (
+                <li key={child.path} className="entry-item">
+                  <input
+                    type="checkbox"
+                    className="entry-check"
+                    aria-label={`${child.name} 선택`}
+                    checked={archive.selectedPaths.includes(child.path)}
+                    onChange={() => toggleSelected(child.path)}
+                  />
+                  <button
+                    type="button"
+                    className="entry-row"
+                    data-dir={child.isDir}
+                    aria-label={child.name}
+                    onDoubleClick={() => handleEntryDoubleClick(child)}
+                    onKeyDown={(event) => handleEntryKeyDown(event, child)}
+                  >
+                    <span className="entry-icon" aria-hidden="true">
+                      {child.isDir ? '▸' : '·'}
+                    </span>
+                    <span className="entry-name">{child.name}</span>
+                    {!child.isDir && <span className="entry-meta">{formatSize(child.size)}</span>}
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      </section>
+    )
+  ) : (
+    <section className="home-card" aria-label="시작">
+      <h1>ZIP 압축 파일 열기</h1>
+      <p>컴퓨터에서 ZIP 압축 파일을 골라 안에 든 항목을 확인하세요.</p>
+      <button type="button" className="primary-button" onClick={handleOpen} disabled={busy}>
+        {busy ? '여는 중…' : 'ZIP 열기'}
+      </button>
+    </section>
+  );
 
   return (
     <div className="app">
@@ -104,7 +335,7 @@ export function App({ gateway }: AppProps) {
             {theme === 'dark' ? '라이트' : '다크'}
           </button>
           {archive !== null && (
-            <button type="button" className="topbar-action" onClick={handleOpen} disabled={busy}>
+            <button type="button" className="topbar-action" onClick={handleOpen} disabled={busy || job !== null}>
               다른 파일 열기
             </button>
           )}
@@ -116,76 +347,7 @@ export function App({ gateway }: AppProps) {
             {error}
           </div>
         )}
-
-        {archive === null ? (
-          <section className="home-card" aria-label="시작">
-            <h1>ZIP 압축 파일 열기</h1>
-            <p>컴퓨터에서 ZIP 압축 파일을 골라 안에 든 항목을 확인하세요.</p>
-            <button type="button" className="primary-button" onClick={handleOpen} disabled={busy}>
-              {busy ? '여는 중…' : 'ZIP 열기'}
-            </button>
-          </section>
-        ) : (
-          <section aria-label="압축 파일 목록">
-            <div className="archive-header">
-              <h1>{archiveName}</h1>
-              <span className="entry-count">{archive.entries.length}개 항목</span>
-            </div>
-
-            <nav className="breadcrumb" aria-label="현재 경로">
-              <button
-                type="button"
-                onClick={() => goToDir(0)}
-                aria-current={archive.currentDir.length === 0 ? 'page' : undefined}
-              >
-                {archiveName}
-              </button>
-              {archive.currentDir.map((segment, index) => (
-                <Fragment key={`${segment}-${index}`}>
-                  <span className="breadcrumb-sep" aria-hidden="true">
-                    ›
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => goToDir(index + 1)}
-                    aria-current={index === archive.currentDir.length - 1 ? 'page' : undefined}
-                  >
-                    {segment}
-                  </button>
-                </Fragment>
-              ))}
-            </nav>
-
-            <div className="panel">
-              {children.length === 0 ? (
-                <div className="empty-state">이 폴더는 비어 있습니다.</div>
-              ) : (
-                <ul className="entry-list" aria-label="압축 파일 항목">
-                  {children.map((child) => (
-                    <li key={child.path}>
-                      <button
-                        type="button"
-                        className="entry-row"
-                        data-dir={child.isDir}
-                        aria-label={child.name}
-                        aria-selected={archive.selectedPath === child.path}
-                        onClick={() => handleEntryClick(child)}
-                        onDoubleClick={() => handleEntryDoubleClick(child)}
-                        onKeyDown={(event) => handleEntryKeyDown(event, child)}
-                      >
-                        <span className="entry-icon" aria-hidden="true">
-                          {child.isDir ? '▸' : '·'}
-                        </span>
-                        <span className="entry-name">{child.name}</span>
-                        {!child.isDir && <span className="entry-meta">{formatSize(child.size)}</span>}
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </div>
-          </section>
-        )}
+        {archiveContent}
       </main>
     </div>
   );

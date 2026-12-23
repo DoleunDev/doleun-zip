@@ -6,7 +6,14 @@ use encoding_rs::EUC_KR;
 use serde::Serialize;
 use zip::{HasZipMetadata, ZipArchive};
 
-const UTF8_FLAG: u16 = 0x0800;
+pub(crate) const UTF8_FLAG: u16 = 0x0800;
+
+pub(crate) fn is_zip_extension(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .map(|ext| ext.eq_ignore_ascii_case("zip"))
+        .unwrap_or(false)
+}
 
 use crate::error::AppError;
 
@@ -25,13 +32,7 @@ pub struct ArchiveListing {
 }
 
 pub fn list_archive_entries(path: &Path) -> Result<ArchiveListing, AppError> {
-    let is_zip = path
-        .extension()
-        .and_then(|ext| ext.to_str())
-        .map(|ext| ext.eq_ignore_ascii_case("zip"))
-        .unwrap_or(false);
-
-    if !is_zip {
+    if !is_zip_extension(path) {
         return Err(AppError::unsupported_format());
     }
 
@@ -63,7 +64,7 @@ pub fn list_archive_entries(path: &Path) -> Result<ArchiveListing, AppError> {
     Ok(ArchiveListing { entries })
 }
 
-fn decode_entry_name(raw: &[u8], has_utf8_flag: bool) -> String {
+pub(crate) fn decode_entry_name(raw: &[u8], has_utf8_flag: bool) -> String {
     if has_utf8_flag {
         return String::from_utf8_lossy(raw).into_owned();
     }
@@ -76,7 +77,7 @@ fn decode_entry_name(raw: &[u8], has_utf8_flag: bool) -> String {
     }
 }
 
-fn normalize_path(raw: &str) -> String {
+pub(crate) fn normalize_path(raw: &str) -> String {
     let replaced = raw.replace('\\', "/");
     let trimmed = replaced.trim_end_matches('/');
     let trimmed = trimmed.strip_prefix("./").unwrap_or(trimmed);

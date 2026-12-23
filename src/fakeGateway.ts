@@ -1,4 +1,13 @@
-import { ArchiveError, type ArchiveEntry, type ArchiveErrorPayload, type ArchiveListing, type Gateway } from './contract';
+import {
+  ArchiveError,
+  type ArchiveEntry,
+  type ArchiveErrorPayload,
+  type ArchiveListing,
+  type ExtractProgress,
+  type ExtractRequest,
+  type ExtractResult,
+  type Gateway,
+} from './contract';
 
 export interface FakeArchiveFailure {
   error: ArchiveErrorPayload;
@@ -6,16 +15,62 @@ export interface FakeArchiveFailure {
 
 export type FakeArchive = ArchiveListing | FakeArchiveFailure;
 
+export interface FakeExtractConfig {
+  startError?: ArchiveErrorPayload;
+  failAfter?: number;
+  failure?: ArchiveErrorPayload;
+  delayMs?: number;
+}
+
 export interface FakeConfig {
   pick?: string | null;
+  pickFolder?: string | null;
   archives?: Record<string, FakeArchive>;
+  extract?: Record<string, FakeExtractConfig>;
+}
+
+declare global {
+  interface Window {
+    __DOLEUN_FAKE__?: FakeConfig;
+    __DOLEUN_FAKE_REVEALED__?: string[];
+    __DOLEUN_FAKE_EXTRACT_REQUESTS__?: ExtractRequest[];
+  }
+}
+
+function matchesSelection(entries: string[] | null, path: string): boolean {
+  if (entries === null) return true;
+  return entries.some((wanted) => {
+    const normalized = wanted.replace(/^\.\//, '').replace(/\/+$/, '');
+    return normalized.length > 0 && (path === normalized || path.startsWith(`${normalized}/`));
+  });
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 export function createFakeGateway(config: FakeConfig = {}): Gateway {
   const archives = config.archives ?? {};
+  const cancelled = new Set<string>();
+
+  async function sleepUnlessCancelled(ms: number, jobId: string): Promise<boolean> {
+    let elapsed = 0;
+    const step = 10;
+    while (elapsed < ms) {
+      if (cancelled.has(jobId)) return true;
+      const chunk = Math.min(step, ms - elapsed);
+      await sleep(chunk);
+      elapsed += chunk;
+    }
+    return cancelled.has(jobId);
+  }
+
   return {
     async pickArchive() {
       return config.pick ?? null;
+    },
+    async pickFolder() {
+      return config.pickFolder ?? null;
     },
     async listArchive(path: string) {
       const archive = archives[path];
@@ -27,11 +82,78 @@ export function createFakeGateway(config: FakeConfig = {}): Gateway {
       }
       return { entries: archive.entries.map((entry: ArchiveEntry) => ({ ...entry })) };
     },
-  };
-}
+    async extractArchive(request: ExtractRequest, onProgress?: (progress: ExtractProgress) => void) {
+      window.__DOLEUN_FAKE_EXTRACT_REQUESTS__ = window.__DOLEUN_FAKE_EXTRACT_REQUESTS__ ?? [];
+      window.__DOLEUN_FAKE_EXTRACT_REQUESTS__.push({
+        ...request,
+        entries: request.entries === null ? null : [...request.entries],
+      });
 
-declare global {
-  interface Window {
-    __DOLEUN_FAKE__?: FakeConfig;
-  }
+      const archive = archives[request.archivePath];
+      if (!archive) {
+        throw new ArchiveError({ code: 'io_error', message: '파일을 읽을 수 없습니다.' });
+      }
+      if ('error' in archive) {
+        throw new ArchiveError(archive.error);
+      }
+
+      const behavior = config.extract?.[request.archivePath] ?? {};
+      if (behavior.startError) {
+        throw new ArchiveError(behavior.startError);
+      }
+
+      const targets = archive.entries.filter(
+        (entry) => !entry.isDir && matchesSelection(request.entries, entry.path),
+      );
+      const total = targets.length;
+      const emit = (completed: number, currentEntry: string | null) => {
+        onProgress?.({ jobId: request.jobId, completed, total, currentEntry });
+      };
+
+      try {
+        emit(0, null);
+        let completed = 0;
+        for (const target of targets) {
+          const delay = behavior.delayMs ?? 10;
+          const wasCancelled = await sleepUnlessCancelled(delay, request.jobId);
+          if (wasCancelled) {
+            return {
+              destination: request.destination,
+              extractedCount: completed,
+              status: 'cancelled',
+              error: null,
+            };
+          }
+          if (behavior.failAfter !== undefined && completed === behavior.failAfter) {
+            return {
+              destination: request.destination,
+              extractedCount: completed,
+              status: 'failed',
+              error: behavior.failure ?? {
+                code: 'extraction_failed',
+                message: '압축을 푸는 중 오류가 발생했습니다.',
+              },
+            };
+          }
+          completed += 1;
+          emit(completed, target.path);
+        }
+        return {
+          destination: request.destination,
+          extractedCount: completed,
+          status: 'completed',
+          error: null,
+        } satisfies ExtractResult;
+      } finally {
+        cancelled.delete(request.jobId);
+      }
+    },
+    async cancelExtract(jobId: string) {
+      cancelled.add(jobId);
+    },
+    async revealFolder(path: string) {
+      window.__DOLEUN_FAKE_REVEALED__ = window.__DOLEUN_FAKE_REVEALED__ ?? [];
+      window.__DOLEUN_FAKE_REVEALED__.push(path);
+    },
+  };
 }

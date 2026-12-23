@@ -1,0 +1,343 @@
+use std::fs;
+use std::io::Write;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use doleun_zip_lib::commands::run_extract;
+use doleun_zip_lib::error::ErrorCode;
+use doleun_zip_lib::extract::{ExtractRequest, ExtractStatus};
+use zip::write::SimpleFileOptions;
+use zip::ZipWriter;
+
+fn temp_dir(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "doleun_zip_extract_{}_{}",
+        name,
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn write_zip(path: &PathBuf, files: &[(&str, &[u8])]) {
+    let file = fs::File::create(path).unwrap();
+    let mut zip = ZipWriter::new(file);
+    let stored = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    for (name, data) in files {
+        zip.start_file(*name, stored).unwrap();
+        zip.write_all(data).unwrap();
+    }
+    zip.finish().unwrap();
+}
+
+fn crc32(bytes: &[u8]) -> u32 {
+    let mut crc = 0xffff_ffffu32;
+    for &b in bytes {
+        crc ^= b as u32;
+        for _ in 0..8 {
+            if crc & 1 != 0 {
+                crc = (crc >> 1) ^ 0xedb8_8320;
+            } else {
+                crc >>= 1;
+            }
+        }
+    }
+    !crc
+}
+
+fn write_raw_zip(path: &PathBuf, name: &[u8], data: &[u8]) {
+    let crc = crc32(data);
+    let mut out: Vec<u8> = Vec::new();
+    let put16 = |out: &mut Vec<u8>, v: u16| out.extend_from_slice(&v.to_le_bytes());
+    let put32 = |out: &mut Vec<u8>, v: u32| out.extend_from_slice(&v.to_le_bytes());
+
+    put32(&mut out, 0x0403_4b50);
+    put16(&mut out, 20);
+    put16(&mut out, 0);
+    put16(&mut out, 0);
+    put16(&mut out, 0);
+    put16(&mut out, 0);
+    put32(&mut out, crc);
+    put32(&mut out, data.len() as u32);
+    put32(&mut out, data.len() as u32);
+    put16(&mut out, name.len() as u16);
+    put16(&mut out, 0);
+    out.extend_from_slice(name);
+    out.extend_from_slice(data);
+    let cd_offset = out.len() as u32;
+
+    put32(&mut out, 0x0201_4b50);
+    put16(&mut out, 20);
+    put16(&mut out, 20);
+    put16(&mut out, 0);
+    put16(&mut out, 0);
+    put16(&mut out, 0);
+    put16(&mut out, 0);
+    put32(&mut out, crc);
+    put32(&mut out, data.len() as u32);
+    put32(&mut out, data.len() as u32);
+    put16(&mut out, name.len() as u16);
+    put16(&mut out, 0);
+    put16(&mut out, 0);
+    put16(&mut out, 0);
+    put16(&mut out, 0);
+    put32(&mut out, 0);
+    put32(&mut out, 0);
+    out.extend_from_slice(name);
+    let cd_size = out.len() as u32 - cd_offset;
+
+    put32(&mut out, 0x0605_4b50);
+    put16(&mut out, 0);
+    put16(&mut out, 0);
+    put16(&mut out, 1);
+    put16(&mut out, 1);
+    put32(&mut out, cd_size);
+    put32(&mut out, cd_offset);
+    put16(&mut out, 0);
+    fs::write(path, out).unwrap();
+}
+
+fn request(job_id: &str, archive: &PathBuf, destination: &PathBuf, entries: Option<Vec<&str>>) -> ExtractRequest {
+    ExtractRequest {
+        job_id: job_id.to_string(),
+        archive_path: archive.to_string_lossy().to_string(),
+        destination: destination.to_string_lossy().to_string(),
+        entries: entries.map(|items| items.into_iter().map(str::to_string).collect()),
+    }
+}
+
+#[test]
+fn extracts_all_entries_into_destination_and_reports_progress() {
+    let dir = temp_dir("all");
+    let zip = dir.join("sample.zip");
+    write_zip(
+        &zip,
+        &[
+            ("readme.md", b"hello"),
+            ("folder/note.txt", "안녕하세요".as_bytes()),
+            ("folder/deep/data.bin", &[1, 2, 3]),
+        ],
+    );
+    let dest = dir.join("sample");
+    let cancel = AtomicBool::new(false);
+    let mut progress = Vec::new();
+
+    let result = run_extract(
+        &request("job-1", &zip, &dest, None),
+        &cancel,
+        |update| progress.push(update),
+    )
+    .unwrap();
+
+    assert_eq!(result.status, ExtractStatus::Completed);
+    assert_eq!(result.extracted_count, 3);
+    assert_eq!(result.destination, dest.to_string_lossy());
+    assert!(result.error.is_none());
+    assert_eq!(fs::read(dest.join("readme.md")).unwrap(), b"hello");
+    assert_eq!(fs::read(dest.join("folder/note.txt")).unwrap(), "안녕하세요".as_bytes());
+    assert_eq!(fs::read(dest.join("folder/deep/data.bin")).unwrap(), vec![1, 2, 3]);
+
+    let completed: Vec<u32> = progress.iter().map(|p| p.completed).collect();
+    assert_eq!(completed, vec![0, 1, 2, 3]);
+    assert!(progress.iter().all(|p| p.total == 3));
+    assert!(progress.iter().all(|p| p.job_id == "job-1"));
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn extracts_only_selected_entries_or_a_selected_folder() {
+    let dir = temp_dir("selected");
+    let zip = dir.join("sample.zip");
+    write_zip(
+        &zip,
+        &[
+            ("folder/a.txt", b"a"),
+            ("folder/b.txt", b"b"),
+            ("other.txt", b"o"),
+        ],
+    );
+
+    let dest1 = dir.join("dest1");
+    let cancel = AtomicBool::new(false);
+    let result1 = run_extract(
+        &request("job-sel", &zip, &dest1, Some(vec!["folder/a.txt", "other.txt"])),
+        &cancel,
+        |_| {},
+    )
+    .unwrap();
+    assert_eq!(result1.status, ExtractStatus::Completed);
+    assert_eq!(result1.extracted_count, 2);
+    assert!(dest1.join("folder/a.txt").exists());
+    assert!(dest1.join("other.txt").exists());
+    assert!(!dest1.join("folder/b.txt").exists());
+
+    let dest2 = dir.join("dest2");
+    let result2 = run_extract(
+        &request("job-folder", &zip, &dest2, Some(vec!["folder"])),
+        &cancel,
+        |_| {},
+    )
+    .unwrap();
+    assert_eq!(result2.extracted_count, 2);
+    assert!(dest2.join("folder/a.txt").exists());
+    assert!(dest2.join("folder/b.txt").exists());
+    assert!(!dest2.join("other.txt").exists());
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn stops_safely_before_writing_when_a_target_name_already_exists() {
+    let dir = temp_dir("conflict");
+    let zip = dir.join("sample.zip");
+    write_zip(&zip, &[("a.txt", b"new"), ("b.txt", b"fresh")]);
+    let dest = dir.join("dest");
+    fs::create_dir_all(&dest).unwrap();
+    fs::write(dest.join("a.txt"), b"keep").unwrap();
+    let cancel = AtomicBool::new(false);
+
+    let error = run_extract(
+        &request("job-conflict", &zip, &dest, None),
+        &cancel,
+        |_| {},
+    )
+    .unwrap_err();
+
+    assert_eq!(error.code, ErrorCode::NameConflict);
+    assert_eq!(error.message, "같은 이름의 파일이 이미 있어 풀기를 중단했습니다.");
+    assert_eq!(fs::read(dest.join("a.txt")).unwrap(), b"keep");
+    assert!(!dest.join("b.txt").exists());
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn keeps_extracted_files_when_cancelled_midway() {
+    let dir = temp_dir("cancel");
+    let zip = dir.join("sample.zip");
+    write_zip(
+        &zip,
+        &[("a.txt", b"a"), ("b.txt", b"b"), ("c.txt", b"c")],
+    );
+    let dest = dir.join("dest");
+    let cancel = AtomicBool::new(false);
+
+    let result = run_extract(
+        &request("job-cancel", &zip, &dest, None),
+        &cancel,
+        |update| {
+            if update.completed == 1 {
+                cancel.store(true, Ordering::SeqCst);
+            }
+        },
+    )
+    .unwrap();
+
+    assert_eq!(result.status, ExtractStatus::Cancelled);
+    assert_eq!(result.extracted_count, 1);
+    assert!(dest.join("a.txt").exists());
+    assert!(!dest.join("b.txt").exists());
+    assert!(!dest.join("c.txt").exists());
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn rejects_entries_that_escape_the_destination_folder() {
+    let dir = temp_dir("escape");
+    let zip = dir.join("evil.zip");
+    write_raw_zip(&zip, b"../evil.txt", b"bad");
+    let dest = dir.join("outer").join("dest");
+    let cancel = AtomicBool::new(false);
+
+    let error = run_extract(&request("job-evil", &zip, &dest, None), &cancel, |_| {}).unwrap_err();
+
+    assert_eq!(error.code, ErrorCode::UnsafePath);
+    assert!(!dir.join("outer").join("evil.txt").exists());
+    assert!(!dest.join("evil.txt").exists());
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn rejects_absolute_entry_paths() {
+    let dir = temp_dir("absolute");
+    let zip = dir.join("absolute.zip");
+    write_raw_zip(&zip, b"C:/evil.txt", b"bad");
+    let dest = dir.join("dest");
+    let cancel = AtomicBool::new(false);
+
+    let error = run_extract(&request("job-abs", &zip, &dest, None), &cancel, |_| {}).unwrap_err();
+
+    assert_eq!(error.code, ErrorCode::UnsafePath);
+    assert!(!dest.join("evil.txt").exists());
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn rejects_corrupt_and_unsupported_archives_with_distinct_errors() {
+    let dir = temp_dir("errors");
+    let corrupt = dir.join("broken.zip");
+    fs::write(&corrupt, b"not a zip").unwrap();
+    let unsupported = dir.join("book.rar");
+    fs::write(&unsupported, b"Rar!").unwrap();
+    let dest = dir.join("dest");
+    let cancel = AtomicBool::new(false);
+
+    let corrupt_error = run_extract(
+        &request("job-corrupt", &corrupt, &dest, None),
+        &cancel,
+        |_| {},
+    )
+    .unwrap_err();
+    let unsupported_error = run_extract(
+        &request("job-unsupported", &unsupported, &dest, None),
+        &cancel,
+        |_| {},
+    )
+    .unwrap_err();
+
+    assert_eq!(corrupt_error.code, ErrorCode::CorruptArchive);
+    assert_eq!(unsupported_error.code, ErrorCode::UnsupportedFormat);
+    assert_ne!(corrupt_error.message, unsupported_error.message);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn serializes_extract_contract_payloads_in_camel_case_json() {
+    let dir = temp_dir("contract");
+    let zip = dir.join("sample.zip");
+    write_zip(&zip, &[("a.txt", b"a")]);
+    let dest = dir.join("dest");
+    let cancel = AtomicBool::new(false);
+    let mut first_progress = None;
+
+    let result = run_extract(
+        &request("job-json", &zip, &dest, None),
+        &cancel,
+        |update| {
+            if first_progress.is_none() {
+                first_progress = Some(update);
+            }
+        },
+    )
+    .unwrap();
+
+    let result_value = serde_json::to_value(&result).unwrap();
+    assert_eq!(result_value["status"], "completed");
+    assert_eq!(result_value["extractedCount"], 1);
+    assert_eq!(result_value["destination"], dest.to_string_lossy().as_ref());
+    assert!(result_value["error"].is_null());
+
+    let progress_value = serde_json::to_value(first_progress.unwrap()).unwrap();
+    assert_eq!(progress_value["jobId"], "job-json");
+    assert_eq!(progress_value["completed"], 0);
+    assert_eq!(progress_value["total"], 1);
+    assert!(progress_value["currentEntry"].is_null());
+
+    let _ = fs::remove_dir_all(&dir);
+}
