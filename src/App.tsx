@@ -203,6 +203,8 @@ export function App({ gateway, initialSettings }: AppProps) {
   const [eachConflictPrompt, setEachConflictPrompt] = useState<ConflictPrompt | null>(null);
   const [eachApplyToAll, setEachApplyToAll] = useState(false);
   const [resolvingEachConflict, setResolvingEachConflict] = useState(false);
+  const [associationIssue, setAssociationIssue] = useState<string | null>(null);
+  const [openingAssociation, setOpeningAssociation] = useState(false);
 
   const archivePathRef = useRef<string | null>(null);
   const readingPositionTokenRef = useRef(0);
@@ -284,6 +286,30 @@ export function App({ gateway, initialSettings }: AppProps) {
     };
   }, [gateway]);
 
+  useEffect(() => {
+    if (!settings.fileAssociation) {
+      setAssociationIssue(null);
+      return undefined;
+    }
+    let cancelled = false;
+    const refresh = () => {
+      gateway
+        .getFileAssociationIssue()
+        .then((issue) => {
+          if (!cancelled) setAssociationIssue(issue);
+        })
+        .catch(() => undefined);
+    };
+    refresh();
+    const timer = window.setInterval(refresh, 1500);
+    window.addEventListener('focus', refresh);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+      window.removeEventListener('focus', refresh);
+    };
+  }, [gateway, settings.fileAssociation]);
+
   const eachInProgress = eachView !== null && !eachView.done;
 
   const archiveName = archive ? archiveDisplayName(archive.path) : null;
@@ -342,6 +368,18 @@ export function App({ gateway, initialSettings }: AppProps) {
       await gateway.openDefaultAppsSettings();
     } catch (caught) {
       setError(errorMessage(caught, 'Windows 기본 앱 설정을 열지 못했습니다.'));
+    }
+  }
+
+  async function handleAssociationBannerClick() {
+    if (!associationIssue || openingAssociation) return;
+    setOpeningAssociation(true);
+    try {
+      await gateway.openWithForExtension(associationIssue);
+    } catch (caught) {
+      setError(errorMessage(caught, 'Windows 연결 앱 선택 창을 열지 못했습니다.'));
+    } finally {
+      setOpeningAssociation(false);
     }
   }
 
@@ -1185,8 +1223,6 @@ export function App({ gateway, initialSettings }: AppProps) {
         void handleLaunchOpen(request.paths);
       } else if (request.action === 'extract_here' && request.paths[0]) {
         void handleLaunchExtract(request.paths[0], extractHereDestination(request.paths[0]));
-      } else if (request.action === 'extract_to_name_folder' && request.paths[0]) {
-        void handleLaunchExtract(request.paths[0], defaultExtractDestination(request.paths[0]));
       }
     }
   };
@@ -1376,16 +1412,16 @@ export function App({ gateway, initialSettings }: AppProps) {
           const cancelledCount = eachView.items.filter((item) => item.status === 'cancelled').length;
           const completedCount = eachView.items.filter((item) => item.status === 'completed').length;
           return (
-            <section className="status-card" aria-label="각자 풀기 결과">
+            <section className="status-card" aria-label="파일명 폴더에 풀기 결과">
               <h1>
-                {failedCount > 0 || cancelledCount > 0 ? '각자 풀기 결과' : '각자 풀기 완료'}
+                {failedCount > 0 || cancelledCount > 0 ? '파일명 폴더에 풀기 결과' : '파일명 폴더에 풀기 완료'}
               </h1>
               <p>
                 성공 {completedCount}개
                 {failedCount > 0 ? ` · 실패 ${failedCount}개` : ''}
                 {cancelledCount > 0 ? ` · 취소 ${cancelledCount}개` : ''}
               </p>
-              <ul className="each-result-list" aria-label="각자 풀기 항목">
+              <ul className="each-result-list" aria-label="파일명 폴더에 풀기 항목">
                 {eachView.items.map((item) => (
                   <li
                     key={item.archivePath}
@@ -1428,8 +1464,8 @@ export function App({ gateway, initialSettings }: AppProps) {
           );
         })()
       ) : (
-        <section className="status-card" aria-label="각자 풀기 진행">
-          <h1>각자 풀기 중</h1>
+        <section className="status-card" aria-label="파일명 폴더에 풀기 진행">
+          <h1>파일명 폴더에 풀기 중</h1>
           <p className="progress-count">
             {eachView.activeIndex !== null
               ? `${eachView.activeIndex + 1} / ${eachView.items.length}`
@@ -1444,7 +1480,7 @@ export function App({ gateway, initialSettings }: AppProps) {
             <div
               className="progress-bar"
               role="progressbar"
-              aria-label="각자 풀기 진행률"
+              aria-label="파일명 폴더에 풀기 진행률"
               aria-valuemin={0}
               aria-valuemax={eachView.progress.total}
               aria-valuenow={eachView.progress.completed}
@@ -1883,6 +1919,16 @@ export function App({ gateway, initialSettings }: AppProps) {
           )}
         </div>
       </header>
+      {screen !== 'settings' && settings.fileAssociation && associationIssue !== null && (
+        <button
+          type="button"
+          className="association-banner"
+          onClick={() => void handleAssociationBannerClick()}
+          disabled={openingAssociation}
+        >
+          이 .{associationIssue} 파일을 열 기본 앱이 Doleun_Zip으로 설정되어 있지 않습니다. 연결하시겠습니까?
+        </button>
+      )}
       <main className="main">
         {error !== null && (
           <div className="alert" role="alert">

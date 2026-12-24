@@ -81,6 +81,32 @@ button {
   letter-spacing: -0.01em;
 }
 
+.association-banner {
+  position: sticky;
+  top: var(--topbar-h);
+  z-index: 9;
+  width: 100%;
+  padding: 8px 16px;
+  border: none;
+  border-bottom: 1px solid var(--line);
+  border-radius: 0;
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 13px;
+  line-height: 1.45;
+  text-align: center;
+  cursor: pointer;
+}
+
+.association-banner:hover:not(:disabled) {
+  color: var(--accent);
+}
+
+.association-banner:disabled {
+  cursor: wait;
+  opacity: 0.7;
+}
+
 .topbar-actions {
   display: flex;
   align-items: center;

@@ -12,14 +12,10 @@ Var DoleunZipExistingAssoc
   WriteRegStr SHCTX "Software\Classes\SystemFileAssociations\.${EXT}\shell\DoleunZipExtractHere\command" "" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\" --extract-here $\"%1$\""
 
   WriteRegStr SHCTX "Software\Classes\SystemFileAssociations\.${EXT}\shell\DoleunZipExtractToNameFolder" "" "파일명 폴더에 풀기"
-  WriteRegStr SHCTX "Software\Classes\SystemFileAssociations\.${EXT}\shell\DoleunZipExtractToNameFolder" "MultiSelectModel" "Single"
+  WriteRegStr SHCTX "Software\Classes\SystemFileAssociations\.${EXT}\shell\DoleunZipExtractToNameFolder" "MultiSelectModel" "Player"
   WriteRegStr SHCTX "Software\Classes\SystemFileAssociations\.${EXT}\shell\DoleunZipExtractToNameFolder" "Icon" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\",0"
-  WriteRegStr SHCTX "Software\Classes\SystemFileAssociations\.${EXT}\shell\DoleunZipExtractToNameFolder\command" "" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\" --extract-to-name-folder $\"%1$\""
-
-  WriteRegStr SHCTX "Software\Classes\SystemFileAssociations\.${EXT}\shell\DoleunZipExtractEach" "" "각자 파일명 폴더에 풀기"
-  WriteRegStr SHCTX "Software\Classes\SystemFileAssociations\.${EXT}\shell\DoleunZipExtractEach" "MultiSelectModel" "Player"
-  WriteRegStr SHCTX "Software\Classes\SystemFileAssociations\.${EXT}\shell\DoleunZipExtractEach" "Icon" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\",0"
-  WriteRegStr SHCTX "Software\Classes\SystemFileAssociations\.${EXT}\shell\DoleunZipExtractEach\command" "" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\" --extract-each $\"%1$\""
+  WriteRegStr SHCTX "Software\Classes\SystemFileAssociations\.${EXT}\shell\DoleunZipExtractToNameFolder\command" "" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\" --extract-each $\"%1$\""
+  DeleteRegKey SHCTX "Software\Classes\SystemFileAssociations\.${EXT}\shell\DoleunZipExtractEach"
 !macroend
 
 !macro DoleunZipRemoveArchiveMenus EXT

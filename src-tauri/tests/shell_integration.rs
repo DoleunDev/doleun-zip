@@ -4,8 +4,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use doleun_zip_lib::launch::{parse_launch_args, LaunchAction, LaunchRequest};
 use doleun_zip_lib::windows_integration::{
-    file_associations_enabled_at, register_context_menus_at, register_file_associations_at,
-    unregister_context_menus_at, unregister_file_associations_at, CREATE_ZIP_APPLIES_TO,
+    file_associations_enabled_at, first_missing_association_extension_at,
+    register_context_menus_at, register_file_associations_at, unregister_context_menus_at,
+    unregister_file_associations_at, CREATE_ZIP_APPLIES_TO,
 };
 use winreg::enums::HKEY_CURRENT_USER;
 use winreg::RegKey;
@@ -83,7 +84,7 @@ fn parses_extract_here_argument() {
 }
 
 #[test]
-fn parses_extract_to_name_folder_argument() {
+fn parses_extract_to_name_folder_argument_for_single_or_multiple_files() {
     let args = vec![
         "Doleun_Zip.exe".to_string(),
         "--extract-to-name-folder".to_string(),
@@ -92,7 +93,7 @@ fn parses_extract_to_name_folder_argument() {
     assert_eq!(
         parse_launch_args(&args),
         Some(request(
-            LaunchAction::ExtractToNameFolder,
+            LaunchAction::ExtractEach,
             &[r"C:\Users\tester\Downloads\만화.zip"]
         ))
     );
@@ -173,7 +174,6 @@ fn tauri_config_and_installer_hooks_stay_in_sync_with_registry_specs() {
     for label in [
         "여기에 풀기",
         "파일명 폴더에 풀기",
-        "각자 파일명 폴더에 풀기",
         "ZIP으로 압축하기",
         "Doleun_Zip으로 열기",
     ] {
@@ -182,6 +182,7 @@ fn tauri_config_and_installer_hooks_stay_in_sync_with_registry_specs() {
             "installer hooks missing label: {label}"
         );
     }
+    assert!(!hooks.contains("각자 파일명 폴더에 풀기"));
     for ext in ARCHIVE_EXTS {
         assert!(hooks.contains(&format!("DoleunZipInstallArchiveMenus \"{ext}\"")));
         assert!(hooks.contains(&format!("DoleunZipRemoveArchiveMenus \"{ext}\"")));
@@ -229,7 +230,7 @@ fn registers_all_explorer_context_menus_and_cleans_them_up() {
         );
         assert_eq!(
             folder.get_value::<String, _>("MultiSelectModel").unwrap(),
-            "Single"
+            "Player"
         );
         assert_eq!(
             folder
@@ -237,25 +238,9 @@ fn registers_all_explorer_context_menus_and_cleans_them_up() {
                 .unwrap()
                 .get_value::<String, _>("")
                 .unwrap(),
-            format!("\"{exe}\" --extract-to-name-folder \"%1\"")
-        );
-
-        let each = shell.open_subkey("DoleunZipExtractEach").unwrap();
-        assert_eq!(
-            each.get_value::<String, _>("").unwrap(),
-            "각자 파일명 폴더에 풀기"
-        );
-        assert_eq!(
-            each.get_value::<String, _>("MultiSelectModel").unwrap(),
-            "Player"
-        );
-        assert_eq!(
-            each.open_subkey("command")
-                .unwrap()
-                .get_value::<String, _>("")
-                .unwrap(),
             format!("\"{exe}\" --extract-each \"%1\"")
         );
+        assert!(shell.open_subkey("DoleunZipExtractEach").is_err());
     }
 
     let create = root
@@ -375,6 +360,19 @@ fn registers_file_associations_and_restores_the_previous_default_on_unregister()
             .unwrap(),
         "Software\\Doleun_Zip\\Capabilities"
     );
+    assert_eq!(first_missing_association_extension_at(&root.key), None);
+
+    let (user_choice, _) = root
+        .key
+        .create_subkey("Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts\\.zip\\UserChoice")
+        .unwrap();
+    user_choice.set_value("ProgId", &"Bandizip.zip").unwrap();
+    assert_eq!(
+        first_missing_association_extension_at(&root.key),
+        Some("zip".to_string())
+    );
+    user_choice.set_value("ProgId", &"DoleunZip.zip").unwrap();
+    assert_eq!(first_missing_association_extension_at(&root.key), None);
 
     // 이미 우리 앱으로 연결된 상태에서 다시 등록해도 원래 백업은 유지한다.
     register_file_associations_at(&root.key, exe).unwrap();

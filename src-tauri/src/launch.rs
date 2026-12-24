@@ -9,7 +9,6 @@ use tauri::Manager;
 pub enum LaunchAction {
     Open,
     ExtractHere,
-    ExtractToNameFolder,
     ExtractEach,
     CreateZip,
 }
@@ -29,8 +28,9 @@ pub fn parse_launch_args(args: &[String]) -> Option<LaunchRequest> {
     for arg in args.iter().skip(1) {
         match arg.as_str() {
             "--extract-here" => action = Some(LaunchAction::ExtractHere),
-            "--extract-to-name-folder" => action = Some(LaunchAction::ExtractToNameFolder),
-            "--extract-each" => action = Some(LaunchAction::ExtractEach),
+            "--extract-to-name-folder" | "--extract-each" => {
+                action = Some(LaunchAction::ExtractEach)
+            }
             "--create-zip" => action = Some(LaunchAction::CreateZip),
             value if value.starts_with('-') => continue,
             value => paths.push(value.to_string()),

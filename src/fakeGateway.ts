@@ -80,6 +80,7 @@ export interface FakeConfig {
   existingPaths?: string[];
   readDelays?: Record<string, number>;
   launch?: LaunchRequest[];
+  unassociatedExtension?: string | null;
 }
 
 declare global {
@@ -94,6 +95,7 @@ declare global {
     __DOLEUN_FAKE_CLOSED__?: boolean;
     __DOLEUN_FAKE_LAUNCH__?: (request: LaunchRequest) => void;
     __DOLEUN_FAKE_DEFAULT_APPS_OPENED__?: boolean;
+    __DOLEUN_FAKE_OPEN_WITH__?: string;
   }
 }
 
@@ -224,6 +226,7 @@ export function createFakeGateway(config: FakeConfig = {}): Gateway {
     (config.existingPaths ?? []).map((path) => path.toLowerCase()),
   );
   const launchListeners = new Set<(requests: LaunchRequest[]) => void>();
+  let associationIssue = config.unassociatedExtension ?? null;
   const pendingLaunch = (config.launch ?? []).map((request) => ({
     ...request,
     paths: [...request.paths],
@@ -636,6 +639,14 @@ export function createFakeGateway(config: FakeConfig = {}): Gateway {
     },
     async openDefaultAppsSettings() {
       window.__DOLEUN_FAKE_DEFAULT_APPS_OPENED__ = true;
+    },
+    async getFileAssociationIssue() {
+      return associationIssue;
+    },
+    async openWithForExtension(extension: string) {
+      window.__DOLEUN_FAKE_OPEN_WITH__ = extension;
+      associationIssue = null;
+      window.dispatchEvent(new Event('focus'));
     },
     async closeWindow() {
       window.__DOLEUN_FAKE_CLOSED__ = true;

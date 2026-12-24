@@ -54,7 +54,7 @@ const CREATE_ZIP_VERB: &str = "Classes\\AllFilesystemObjects\\shell\\DoleunZipCr
 pub const CREATE_ZIP_APPLIES_TO: &str = "NOT System.FileExtension:=.zip AND NOT System.FileExtension:=.7z AND NOT System.FileExtension:=.rar AND NOT System.FileExtension:=.tar AND NOT System.FileExtension:=.gz AND NOT System.FileExtension:=.z01 AND NOT System.FileExtension:=.001";
 const EXTRACT_HERE_VERB: &str = "DoleunZipExtractHere";
 const EXTRACT_TO_NAME_FOLDER_VERB: &str = "DoleunZipExtractToNameFolder";
-const EXTRACT_EACH_VERB: &str = "DoleunZipExtractEach";
+const LEGACY_EXTRACT_EACH_VERB: &str = "DoleunZipExtractEach";
 const APP_REGISTRY_KEY: &str = "Doleun_Zip";
 const CAPABILITIES_KEY: &str = "Doleun_Zip\\Capabilities";
 const REGISTERED_APPLICATION_NAME: &str = "Doleun_Zip";
@@ -131,14 +131,6 @@ pub fn register_context_menus_at(software: &RegKey, exe_path: &str) -> Result<()
             software,
             &format!("{shell}\\{EXTRACT_TO_NAME_FOLDER_VERB}"),
             "파일명 폴더에 풀기",
-            "Single",
-            &icon,
-            &format!("\"{exe_path}\" --extract-to-name-folder \"%1\""),
-        )?;
-        write_context_verb(
-            software,
-            &format!("{shell}\\{EXTRACT_EACH_VERB}"),
-            "각자 파일명 폴더에 풀기",
             "Player",
             &icon,
             &format!("\"{exe_path}\" --extract-each \"%1\""),
@@ -154,7 +146,7 @@ pub fn unregister_context_menus_at(software: &RegKey) -> Result<(), AppError> {
         let shell = format!("Classes\\SystemFileAssociations\\.{}\\shell", spec.ext);
         delete_key_if_present(software, &format!("{shell}\\{EXTRACT_HERE_VERB}"));
         delete_key_if_present(software, &format!("{shell}\\{EXTRACT_TO_NAME_FOLDER_VERB}"));
-        delete_key_if_present(software, &format!("{shell}\\{EXTRACT_EACH_VERB}"));
+        delete_key_if_present(software, &format!("{shell}\\{LEGACY_EXTRACT_EACH_VERB}"));
         delete_empty_key(software, &shell);
         delete_empty_key(
             software,
@@ -254,6 +246,55 @@ pub fn file_associations_enabled_at(software: &RegKey) -> bool {
     })
 }
 
+fn read_non_empty_value(key: &RegKey, name: &str) -> Option<String> {
+    key.get_value::<String, _>(name)
+        .ok()
+        .filter(|value| !value.is_empty())
+}
+
+fn user_choice_prog_id(software: &RegKey, ext: &str) -> Option<String> {
+    let base = format!("Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts\\.{ext}");
+    for (path, value_names) in [
+        (
+            format!("{base}\\UserChoiceLatest\\ProgId"),
+            &["ProgId", ""][..],
+        ),
+        (format!("{base}\\UserChoiceLatest"), &["ProgId"][..]),
+        (format!("{base}\\UserChoice"), &["ProgId"][..]),
+    ] {
+        if let Ok(key) = software.open_subkey(path) {
+            for name in value_names {
+                if let Some(prog_id) = read_non_empty_value(&key, name) {
+                    return Some(prog_id);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn effective_prog_id(software: &RegKey, ext: &str) -> Option<String> {
+    user_choice_prog_id(software, ext).or_else(|| {
+        software
+            .open_subkey(format!("Classes\\.{ext}"))
+            .ok()
+            .and_then(|key| read_non_empty_value(&key, ""))
+    })
+}
+
+pub fn first_missing_association_extension_at(software: &RegKey) -> Option<String> {
+    ARCHIVE_ASSOCIATIONS
+        .iter()
+        .find(|spec| effective_prog_id(software, spec.ext).as_deref() != Some(spec.prog_id))
+        .map(|spec| spec.ext.to_string())
+}
+
+pub fn first_missing_association_extension() -> Option<String> {
+    user_software_root()
+        .ok()
+        .and_then(|software| first_missing_association_extension_at(&software))
+}
+
 pub fn register_context_menus(exe_path: &Path) -> Result<(), AppError> {
     let software = user_software_root()?;
     register_context_menus_at(&software, &exe_path.to_string_lossy())
@@ -309,6 +350,41 @@ pub fn open_default_apps_settings() -> Result<(), AppError> {
         } else {
             Err(integration_error())
         }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        Err(integration_error())
+    }
+}
+
+pub fn open_with_for_extension(extension: &str) -> Result<(), AppError> {
+    let spec = ARCHIVE_ASSOCIATIONS
+        .iter()
+        .find(|spec| spec.ext.eq_ignore_ascii_case(extension))
+        .ok_or_else(integration_error)?;
+    let path = std::env::temp_dir().join(format!("doleun-zip-association.{}", spec.ext));
+    let contents: &[u8] = if spec.ext == "zip" {
+        // 빈 ZIP 파일도 열 앱 선택 대화상자에서 선택 후 정상 처리되도록 최소 ZIP을 넣는다.
+        &[
+            0x50, 0x4b, 0x05, 0x06, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        ]
+    } else {
+        &[]
+    };
+    std::fs::write(&path, contents).map_err(|_| integration_error())?;
+
+    #[cfg(target_os = "windows")]
+    {
+        let system_root = std::env::var_os("SystemRoot")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| std::path::PathBuf::from("C:\\Windows"));
+        let open_with = system_root.join("System32").join("OpenWith.exe");
+        std::process::Command::new(open_with)
+            .arg(&path)
+            .spawn()
+            .map_err(|_| integration_error())?;
+        Ok(())
     }
     #[cfg(not(target_os = "windows"))]
     {

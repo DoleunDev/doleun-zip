@@ -158,6 +158,16 @@ pub fn open_default_apps_settings() -> Result<(), AppError> {
     crate::windows_integration::open_default_apps_settings()
 }
 
+#[tauri::command]
+pub fn get_file_association_issue() -> Option<String> {
+    crate::windows_integration::first_missing_association_extension()
+}
+
+#[tauri::command]
+pub fn open_with_for_extension(extension: String) -> Result<(), AppError> {
+    crate::windows_integration::open_with_for_extension(&extension)
+}
+
 fn reading_positions_path(app: &tauri::AppHandle) -> Result<PathBuf, AppError> {
     let dir = app
         .path()

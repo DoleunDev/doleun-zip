@@ -47,6 +47,8 @@ pub fn run() {
             commands::save_settings,
             commands::take_launch_requests,
             commands::open_default_apps_settings,
+            commands::get_file_association_issue,
+            commands::open_with_for_extension,
             commands::get_reading_position,
             commands::save_reading_position,
             commands::inspect_paths,

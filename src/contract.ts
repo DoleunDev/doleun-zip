@@ -93,7 +93,6 @@ export interface AppSettings {
 export type LaunchAction =
   | 'open'
   | 'extract_here'
-  | 'extract_to_name_folder'
   | 'extract_each'
   | 'create_zip';
 
@@ -164,5 +163,7 @@ export interface Gateway {
   getSettings(): Promise<AppSettings>;
   saveSettings(settings: AppSettings): Promise<AppSettings>;
   openDefaultAppsSettings(): Promise<void>;
+  getFileAssociationIssue(): Promise<string | null>;
+  openWithForExtension(extension: string): Promise<void>;
   closeWindow(): Promise<void>;
 }

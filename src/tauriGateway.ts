@@ -202,6 +202,12 @@ export function createTauriGateway(): Gateway {
     async openDefaultAppsSettings() {
       await invokeOrThrow<void>('open_default_apps_settings', {});
     },
+    async getFileAssociationIssue() {
+      return invokeOrThrow<string | null>('get_file_association_issue', {});
+    },
+    async openWithForExtension(extension: string) {
+      await invokeOrThrow<void>('open_with_for_extension', { extension });
+    },
     async closeWindow() {
       await getCurrentWindow().close();
     },
