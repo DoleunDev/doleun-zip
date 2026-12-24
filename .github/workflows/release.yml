@@ -1,0 +1,113 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: '릴리스 태그 (비우면 현재 버전으로 v<version> 생성, 예: v0.1.0)'
+        required: false
+        default: ''
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+          cache: npm
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: './src-tauri -> target'
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Verify release tag and version
+        id: meta
+        shell: pwsh
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          $config = Get-Content -Raw -Encoding UTF8 'src-tauri/tauri.conf.json' | ConvertFrom-Json
+          $version = $config.version
+          if ([string]::IsNullOrWhiteSpace($version)) {
+            throw 'src-tauri/tauri.conf.json에 version이 없습니다.'
+          }
+          $tag = if ($env:EVENT_NAME -eq 'push') {
+            $env:REF_NAME
+          } elseif (-not [string]::IsNullOrWhiteSpace($env:INPUT_TAG)) {
+            $env:INPUT_TAG
+          } else {
+            "v$version"
+          }
+          if ($tag -ne "v$version") {
+            throw "태그($tag)가 앱 버전(v$version)과 다릅니다. 버전 파일을 올린 뒤 태그를 푸시하세요."
+          }
+          "version=$version" >> $env:GITHUB_OUTPUT
+          "tag=$tag" >> $env:GITHUB_OUTPUT
+
+      - name: Check signing key
+        shell: pwsh
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:TAURI_SIGNING_PRIVATE_KEY)) {
+            throw 'GitHub 저장소 비밀값 TAURI_SIGNING_PRIVATE_KEY가 없습니다. 릴리스 서명 키를 등록한 뒤 다시 실행하세요.'
+          }
+
+      - name: Run checks
+        run: npm run check
+
+      - name: Build, sign, and publish release
+        id: tauri
+        uses: tauri-apps/tauri-action@v1
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          tagName: ${{ steps.meta.outputs.tag }}
+          releaseName: 'Doleun_Zip ${{ steps.meta.outputs.tag }}'
+          releaseBody: |
+            Windows 10/11 x64용 Doleun_Zip ${{ steps.meta.outputs.version }} 설치 파일입니다.
+            `latest.json`은 앱 자동 업데이트가 읽는 서명된 업데이트 정보입니다.
+          releaseDraft: false
+          prerelease: false
+          uploadUpdaterJson: true
+          updaterJsonPreferNsis: true
+          uploadUpdaterSignatures: true
+
+      - name: Verify release artifacts and latest.json
+        shell: pwsh
+        run: |
+          node scripts/verify-release.mjs `
+            --latest latest.json `
+            --bundle-dir src-tauri/target/release/bundle/nsis `
+            --version "${{ steps.meta.outputs.version }}" `
+            --tag "${{ steps.meta.outputs.tag }}" `
+            --repo "${{ github.repository }}"

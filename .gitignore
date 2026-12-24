@@ -8,3 +8,6 @@ playwright-report/
 .env
 .env.*
 !.env.e2e
+# 서명 개인키는 커밋하지 않는다 (GitHub Secrets 또는 Doppler에만 보관)
+*.key
+*.pem
