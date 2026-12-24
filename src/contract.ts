@@ -87,6 +87,19 @@ export interface AppSettings {
   theme: ThemePreference;
   completionAction: CompletionAction;
   doublePageDirection: DoublePageDirection;
+  fileAssociation: boolean;
+}
+
+export type LaunchAction =
+  | 'open'
+  | 'extract_here'
+  | 'extract_to_name_folder'
+  | 'extract_each'
+  | 'create_zip';
+
+export interface LaunchRequest {
+  action: LaunchAction;
+  paths: string[];
 }
 
 export interface ReadingPosition {
@@ -143,6 +156,8 @@ export interface Gateway {
   cancelCreate(jobId: string): Promise<void>;
   inspectPaths(paths: string[]): Promise<PathInfo[]>;
   onFileDrop(listener: (paths: string[]) => void): Promise<() => void>;
+  onLaunchRequest(listener: (requests: LaunchRequest[]) => void): Promise<() => void>;
+  takeLaunchRequests(): Promise<LaunchRequest[]>;
   getReadingPosition(archivePath: string): Promise<ReadingPosition | null>;
   saveReadingPosition(archivePath: string, position: ReadingPosition): Promise<void>;
   revealFolder(path: string): Promise<void>;

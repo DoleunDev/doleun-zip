@@ -13,6 +13,16 @@ export function defaultExtractDestination(archivePath: string): string {
   return `${directoryName(archivePath)}${fileStem(archiveDisplayName(archivePath))}`;
 }
 
+export function extractHereDestination(archivePath: string): string {
+  const dir = directoryName(archivePath);
+  if (dir.length <= 1) return dir || '.';
+  const trimmed = dir.replace(/[\\/]+$/, '');
+  if (/^[A-Za-z]:$/.test(trimmed)) {
+    return `${trimmed}${archivePath.includes('\\') ? '\\' : '/'}`;
+  }
+  return trimmed;
+}
+
 export function directoryName(path: string): string {
   const separator = Math.max(path.lastIndexOf('\\'), path.lastIndexOf('/'));
   return separator >= 0 ? path.slice(0, separator + 1) : '';

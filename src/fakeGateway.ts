@@ -12,6 +12,7 @@ import {
   type ExtractRequest,
   type ExtractResult,
   type Gateway,
+  type LaunchRequest,
   type PathInfo,
   type ReadingPosition,
 } from './contract';
@@ -78,6 +79,7 @@ export interface FakeConfig {
   files?: string[];
   existingPaths?: string[];
   readDelays?: Record<string, number>;
+  launch?: LaunchRequest[];
 }
 
 declare global {
@@ -90,6 +92,7 @@ declare global {
     __DOLEUN_FAKE_CREATE_REQUESTS__?: CreateZipRequest[];
     __DOLEUN_FAKE_CREATE_RESULTS__?: CreateResult[];
     __DOLEUN_FAKE_CLOSED__?: boolean;
+    __DOLEUN_FAKE_LAUNCH__?: (request: LaunchRequest) => void;
   }
 }
 
@@ -219,6 +222,17 @@ export function createFakeGateway(config: FakeConfig = {}): Gateway {
   const existingOutputs = new Set(
     (config.existingPaths ?? []).map((path) => path.toLowerCase()),
   );
+  const launchListeners = new Set<(requests: LaunchRequest[]) => void>();
+  const pendingLaunch = (config.launch ?? []).map((request) => ({
+    ...request,
+    paths: [...request.paths],
+  }));
+  window.__DOLEUN_FAKE_LAUNCH__ = (request: LaunchRequest) => {
+    const snapshot: LaunchRequest = { ...request, paths: [...request.paths] };
+    for (const listener of Array.from(launchListeners)) {
+      listener([snapshot]);
+    }
+  };
 
   function recordCreateResult(value: CreateResult) {
     window.__DOLEUN_FAKE_CREATE_RESULTS__ = window.__DOLEUN_FAKE_CREATE_RESULTS__ ?? [];
@@ -564,6 +578,15 @@ export function createFakeGateway(config: FakeConfig = {}): Gateway {
         window.removeEventListener('drop', handleDrop);
         window.removeEventListener('dragover', preventDefault);
       };
+    },
+    async onLaunchRequest(listener: (requests: LaunchRequest[]) => void) {
+      launchListeners.add(listener);
+      return () => {
+        launchListeners.delete(listener);
+      };
+    },
+    async takeLaunchRequests() {
+      return pendingLaunch.splice(0, pendingLaunch.length);
     },
     async getReadingPosition(archivePath: string) {
       const record = loadStoredPositions()[archivePath.toLowerCase()];

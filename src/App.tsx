@@ -3,6 +3,7 @@ import {
   ArchiveError,
   type AppSettings,
   type ArchiveEntry,
+  type ArchiveErrorPayload,
   type ConflictAction,
   type ConflictPrompt,
   type CreateProgress,
@@ -11,12 +12,15 @@ import {
   type ExtractProgress,
   type ExtractResult,
   type Gateway,
+  type LaunchRequest,
+  type PathInfo,
   type ReadingPosition,
 } from './contract';
 import {
   archiveDisplayName,
   defaultExtractDestination,
   directoryName,
+  extractHereDestination,
   fileStem,
   formatSize,
   isArchiveName,
@@ -70,7 +74,24 @@ interface ContinueTarget {
 
 type PasswordPrompt =
   | { kind: 'open'; path: string }
-  | { kind: 'extract'; destination: string; entries: string[] | null };
+  | { kind: 'extract'; destination: string; entries: string[] | null }
+  | { kind: 'each' };
+
+interface EachExtractItem {
+  archivePath: string;
+  destination: string;
+  status: 'pending' | 'completed' | 'failed' | 'cancelled';
+  extractedCount: number;
+  error: ArchiveErrorPayload | null;
+}
+
+interface EachExtractState {
+  items: EachExtractItem[];
+  activeIndex: number | null;
+  progress: ExtractProgress | null;
+  cancelling: boolean;
+  done: boolean;
+}
 
 function createJobId(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -175,10 +196,24 @@ export function App({ gateway, initialSettings }: AppProps) {
   const [createCancelling, setCreateCancelling] = useState(false);
   const [createConflictPrompt, setCreateConflictPrompt] = useState<ConflictPrompt | null>(null);
   const [resolvingCreateConflict, setResolvingCreateConflict] = useState(false);
+  const [eachView, setEachView] = useState<EachExtractState | null>(null);
+  const [eachConflictPrompt, setEachConflictPrompt] = useState<ConflictPrompt | null>(null);
+  const [eachApplyToAll, setEachApplyToAll] = useState(false);
+  const [resolvingEachConflict, setResolvingEachConflict] = useState(false);
 
   const archivePathRef = useRef<string | null>(null);
   const readingPositionTokenRef = useRef(0);
   const dropHandlerRef = useRef<(paths: string[]) => void>(() => undefined);
+  const launchHandlerRef = useRef<(requests: LaunchRequest[]) => void>(() => undefined);
+  const launchFlushRef = useRef<() => void>(() => undefined);
+  const createZipBufferRef = useRef<string[]>([]);
+  const extractEachBufferRef = useRef<string[]>([]);
+  const launchBufferTimerRef = useRef<number | null>(null);
+  const eachRunningRef = useRef(false);
+  const eachInboxRef = useRef<string[]>([]);
+  const eachJobIdRef = useRef<string | null>(null);
+  const eachCancelRequestedRef = useRef(false);
+  const eachPasswordResolverRef = useRef<((value: string | null) => void) | null>(null);
 
   useEffect(() => {
     setTheme(applyThemePreference(settings.theme));
@@ -213,6 +248,40 @@ export function App({ gateway, initialSettings }: AppProps) {
     };
   }, [gateway]);
 
+  useEffect(() => {
+    let cancelled = false;
+    let unsubscribe: (() => void) | null = null;
+    gateway
+      .onLaunchRequest((requests) => launchHandlerRef.current(requests))
+      .then((off) => {
+        if (cancelled) {
+          off();
+          return undefined;
+        }
+        unsubscribe = off;
+        return gateway.takeLaunchRequests().then((requests) => {
+          if (!cancelled && requests.length > 0) launchHandlerRef.current(requests);
+        });
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+      unsubscribe?.();
+      if (launchBufferTimerRef.current !== null) {
+        window.clearTimeout(launchBufferTimerRef.current);
+        launchBufferTimerRef.current = null;
+      }
+      createZipBufferRef.current = [];
+      extractEachBufferRef.current = [];
+      eachInboxRef.current = [];
+      const resolver = eachPasswordResolverRef.current;
+      eachPasswordResolverRef.current = null;
+      resolver?.(null);
+    };
+  }, [gateway]);
+
+  const eachInProgress = eachView !== null && !eachView.done;
+
   const archiveName = archive ? archiveDisplayName(archive.path) : null;
   const children = useMemo(
     () => (archive ? listChildren(archive.entries, archive.currentDir) : []),
@@ -235,6 +304,20 @@ export function App({ gateway, initialSettings }: AppProps) {
     setPasswordInput('');
     setPasswordError(null);
     setPasswordBusy(false);
+  }
+
+  function handlePasswordCancel() {
+    const resolver = eachPasswordResolverRef.current;
+    eachPasswordResolverRef.current = null;
+    closePasswordPrompt();
+    resolver?.(null);
+  }
+
+  function promptForEachPassword(errorText: string | null): Promise<string | null> {
+    return new Promise((resolve) => {
+      eachPasswordResolverRef.current = resolve;
+      showPasswordPrompt({ kind: 'each' }, errorText);
+    });
   }
 
   async function updateSettings(next: AppSettings) {
@@ -292,6 +375,7 @@ export function App({ gateway, initialSettings }: AppProps) {
     setViewer(null);
     setScreen('main');
     setDroppedArchives(null);
+    setEachView(null);
     try {
       const listing = await gateway.listArchive(path);
       if (listing.passwordRequired) {
@@ -339,6 +423,13 @@ export function App({ gateway, initialSettings }: AppProps) {
     }
     const password = passwordInput;
     const prompt = passwordPrompt;
+    if (prompt.kind === 'each') {
+      const resolver = eachPasswordResolverRef.current;
+      eachPasswordResolverRef.current = null;
+      closePasswordPrompt();
+      resolver?.(password);
+      return;
+    }
     setPasswordBusy(true);
     setPasswordError(null);
     try {
@@ -421,24 +512,25 @@ export function App({ gateway, initialSettings }: AppProps) {
     }
   }
 
-  async function startExtraction(
+  async function startExtractionFor(
+    archivePath: string,
     destination: string,
     entries: string[] | null,
-    passwordOverride?: string,
+    passwordOverride?: string | null,
   ) {
-    if (!archive || job !== null) return;
+    if (job !== null) return;
     setError(null);
     setNotice(null);
     setCompletion(null);
     setCancelling(false);
     showConflictPrompt(null);
-    const password = passwordOverride ?? archivePassword;
+    const password = passwordOverride === undefined ? archivePassword : passwordOverride;
     const jobId = createJobId();
     setJob({ jobId });
     setProgress({ jobId, completed: 0, total: 0, currentEntry: null });
     try {
       const result = await gateway.extractArchive(
-        { jobId, archivePath: archive.path, destination, entries, password },
+        { jobId, archivePath, destination, entries, password },
         (update) => setProgress(update),
         (prompt) => showConflictPrompt(prompt),
       );
@@ -460,6 +552,15 @@ export function App({ gateway, initialSettings }: AppProps) {
     } finally {
       showConflictPrompt(null);
     }
+  }
+
+  async function startExtraction(
+    destination: string,
+    entries: string[] | null,
+    passwordOverride?: string | null,
+  ) {
+    if (!archive || job !== null) return;
+    await startExtractionFor(archive.path, destination, entries, passwordOverride);
   }
 
   async function handleResolveConflict(action: ConflictAction) {
@@ -587,11 +688,57 @@ export function App({ gateway, initialSettings }: AppProps) {
     setViewer(null);
     setScreen('main');
     setDroppedArchives(null);
+    setEachView(null);
+  }
+
+  function openZipDialogForInfos(infos: PathInfo[]) {
+    if (infos.length === 0) return;
+    const first = infos[0];
+    let stem: string;
+    if (infos.length === 1 && first.isDir) {
+      stem = safeZipStem(first.name, 'archive');
+    } else if (infos.length > 1) {
+      stem = safeZipStem(parentFolderName(first.path), 'archive');
+    } else {
+      stem = safeZipStem(fileStem(first.name), 'archive');
+    }
+    openZipDialog(
+      infos.map((info) => info.path),
+      directoryName(first.path),
+      `${stem}.zip`,
+    );
+  }
+
+  function dedupePaths(paths: string[]): string[] {
+    const seen = new Set<string>();
+    return paths.filter((path) => {
+      const key = path.toLowerCase();
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+  }
+
+  async function openZipDialogForSources(paths: string[]) {
+    if (job !== null || createJob !== null || eachRunningRef.current) {
+      setError('다른 작업이 진행 중입니다.');
+      return;
+    }
+    setError(null);
+    setNotice(null);
+    try {
+      const combined =
+        zipDraft !== null ? dedupePaths([...zipDraft.sources, ...paths]) : dedupePaths(paths);
+      const infos = await gateway.inspectPaths(combined);
+      openZipDialogForInfos(infos);
+    } catch (caught) {
+      setError(errorMessage(caught, '항목을 읽지 못했습니다.'));
+    }
   }
 
   async function handleDroppedPaths(paths: string[]) {
     if (paths.length === 0) return;
-    if (job !== null || createJob !== null) {
+    if (job !== null || createJob !== null || eachRunningRef.current) {
       setError('다른 작업이 진행 중입니다.');
       return;
     }
@@ -608,35 +755,18 @@ export function App({ gateway, initialSettings }: AppProps) {
           setViewer(null);
           setScreen('main');
           setDroppedArchives(infos.map((info) => info.path));
+          setEachView(null);
         }
         return;
       }
-      const first = infos[0];
-      let stem: string;
-      if (infos.length === 1 && first.isDir) {
-        stem = safeZipStem(first.name, 'archive');
-      } else if (infos.length > 1) {
-        stem = safeZipStem(parentFolderName(first.path), 'archive');
-      } else {
-        stem = safeZipStem(fileStem(first.name), 'archive');
-      }
-      const defaultName = `${stem}.zip`;
-      openZipDialog(
-        infos.map((info) => info.path),
-        directoryName(first.path),
-        defaultName,
-      );
+      openZipDialogForInfos(infos);
     } catch (caught) {
       setError(errorMessage(caught, '끌어다 놓은 항목을 읽지 못했습니다.'));
     }
   }
 
-  dropHandlerRef.current = (paths) => {
-    void handleDroppedPaths(paths);
-  };
-
   async function handlePickFolderForZip() {
-    if (job !== null || createJob !== null) return;
+    if (job !== null || createJob !== null || eachRunningRef.current) return;
     setError(null);
     setNotice(null);
     try {
@@ -647,6 +777,359 @@ export function App({ gateway, initialSettings }: AppProps) {
       setError(errorMessage(caught, '폴더를 선택하지 못했습니다.'));
     }
   }
+
+  async function handleLaunchOpen(paths: string[]) {
+    if (paths.length === 0) return;
+    if (job !== null || createJob !== null || eachRunningRef.current) {
+      setError('다른 작업이 진행 중입니다.');
+      return;
+    }
+    if (paths.length === 1) {
+      await openArchivePath(paths[0]);
+      return;
+    }
+    setError(null);
+    setNotice(null);
+    setViewer(null);
+    setScreen('main');
+    setEachView(null);
+    setDroppedArchives(paths);
+  }
+
+  async function handleLaunchExtract(path: string, destination: string) {
+    if (job !== null || createJob !== null || eachRunningRef.current) {
+      setError('다른 작업이 진행 중입니다.');
+      return;
+    }
+    setError(null);
+    setNotice(null);
+    setViewer(null);
+    setScreen('main');
+    setDroppedArchives(null);
+    setEachView(null);
+    setCreateCompletion(null);
+    let entries: ArchiveEntry[] = [];
+    try {
+      const listing = await gateway.listArchive(path);
+      if (!listing.passwordRequired) entries = listing.entries;
+    } catch {
+      // 풀기에서 구체적인 오류를 보여 준다.
+    }
+    archivePathRef.current = path;
+    readingPositionTokenRef.current += 1;
+    setArchive(createArchiveView(path, entries));
+    setArchivePassword(null);
+    setCompletion(null);
+    setReadingPosition(null);
+    await startExtractionFor(path, destination, null, null);
+  }
+
+  async function runEachExtraction(paths: string[]) {
+    if (job !== null || createJob !== null) {
+      setError('다른 작업이 진행 중입니다.');
+      return;
+    }
+    if (eachRunningRef.current) {
+      eachInboxRef.current.push(...paths);
+      return;
+    }
+    const unique = dedupePaths(paths);
+    if (unique.length === 0) return;
+
+    eachRunningRef.current = true;
+    eachInboxRef.current = [];
+    eachCancelRequestedRef.current = false;
+    setError(null);
+    setNotice(null);
+    setViewer(null);
+    setScreen('main');
+    setDroppedArchives(null);
+    setCompletion(null);
+    setCreateCompletion(null);
+    archivePathRef.current = null;
+    readingPositionTokenRef.current += 1;
+    setArchive(null);
+    setArchivePassword(null);
+    setReadingPosition(null);
+
+    const results: EachExtractItem[] = unique.map((path) => ({
+      archivePath: path,
+      destination: defaultExtractDestination(path),
+      status: 'pending',
+      extractedCount: 0,
+      error: null,
+    }));
+    setEachView({
+      items: results.map((item) => ({ ...item })),
+      activeIndex: 0,
+      progress: null,
+      cancelling: false,
+      done: false,
+    });
+
+    let stopRemaining = false;
+    const appendInboxItems = () => {
+      if (eachInboxRef.current.length === 0) return;
+      const incoming = dedupePaths(eachInboxRef.current);
+      eachInboxRef.current = [];
+      const known = new Set(results.map((entry) => entry.archivePath.toLowerCase()));
+      let added = false;
+      for (const path of incoming) {
+        const key = path.toLowerCase();
+        if (known.has(key)) continue;
+        known.add(key);
+        results.push({
+          archivePath: path,
+          destination: defaultExtractDestination(path),
+          status: 'pending',
+          extractedCount: 0,
+          error: null,
+        });
+        added = true;
+      }
+      if (added) {
+        setEachView((current) =>
+          current && !current.done
+            ? { ...current, items: results.map((entry) => ({ ...entry })) }
+            : current,
+        );
+      }
+    };
+    try {
+      let index = 0;
+      while (true) {
+        appendInboxItems();
+        if (index >= results.length) break;
+        if (stopRemaining || eachCancelRequestedRef.current) {
+          for (let rest = index; rest < results.length; rest += 1) {
+            if (results[rest].status === 'pending') results[rest].status = 'cancelled';
+          }
+          break;
+        }
+        const item = results[index];
+        const jobId = createJobId();
+        eachJobIdRef.current = jobId;
+        setEachView({
+          items: results.map((entry) => ({ ...entry })),
+          activeIndex: index,
+          progress: { jobId, completed: 0, total: 0, currentEntry: null },
+          cancelling: false,
+          done: false,
+        });
+
+        let password: string | null = null;
+        let outcome: EachExtractItem | null = null;
+        while (outcome === null) {
+          try {
+            const result = await gateway.extractArchive(
+              {
+                jobId,
+                archivePath: item.archivePath,
+                destination: item.destination,
+                entries: null,
+                password,
+              },
+              (update) => {
+                if (update.jobId === jobId) {
+                  setEachView((current) =>
+                    current && !current.done ? { ...current, progress: update } : current,
+                  );
+                }
+              },
+              (prompt) => {
+                setEachApplyToAll(false);
+                setResolvingEachConflict(false);
+                setEachConflictPrompt(prompt);
+              },
+            );
+            setEachConflictPrompt(null);
+            if (result.status === 'completed') {
+              outcome = {
+                ...item,
+                status: 'completed',
+                extractedCount: result.extractedCount,
+                error: null,
+              };
+            } else if (result.status === 'cancelled') {
+              outcome = {
+                ...item,
+                status: 'cancelled',
+                extractedCount: result.extractedCount,
+                error: null,
+              };
+              stopRemaining = true;
+            } else {
+              outcome = {
+                ...item,
+                status: 'failed',
+                extractedCount: result.extractedCount,
+                error: result.error ?? { code: 'unknown', message: '풀지 못했습니다.' },
+              };
+            }
+          } catch (caught) {
+            setEachConflictPrompt(null);
+            if (isPasswordError(caught)) {
+              const entered = await promptForEachPassword(
+                errorMessage(caught, '비밀번호를 입력해 주세요.'),
+              );
+              if (entered === null) {
+                outcome = { ...item, status: 'cancelled', extractedCount: 0, error: null };
+                stopRemaining = true;
+                break;
+              }
+              password = entered;
+              continue;
+            }
+            outcome = {
+              ...item,
+              status: 'failed',
+              extractedCount: 0,
+              error:
+                caught instanceof ArchiveError
+                  ? { code: caught.code, message: caught.message }
+                  : { code: 'unknown', message: errorMessage(caught, '풀지 못했습니다.') },
+            };
+          }
+        }
+        results[index] = outcome ?? {
+          ...item,
+          status: 'failed',
+          extractedCount: 0,
+          error: { code: 'unknown', message: '풀지 못했습니다.' },
+        };
+        eachJobIdRef.current = null;
+        setEachConflictPrompt(null);
+        setEachView({
+          items: results.map((entry) => ({ ...entry })),
+          activeIndex: index,
+          progress: null,
+          cancelling: false,
+          done: false,
+        });
+        index += 1;
+      }
+    } finally {
+      eachRunningRef.current = false;
+      eachInboxRef.current = [];
+      eachJobIdRef.current = null;
+      setEachConflictPrompt(null);
+      setResolvingEachConflict(false);
+      for (const entry of results) {
+        if (entry.status === 'pending') entry.status = 'cancelled';
+      }
+      setEachView({
+        items: results.map((entry) => ({ ...entry })),
+        activeIndex: null,
+        progress: null,
+        cancelling: false,
+        done: true,
+      });
+    }
+
+    const hasProblem = results.some(
+      (item) => item.status === 'failed' || item.status === 'cancelled',
+    );
+    if (!hasProblem) {
+      if (settings.completionAction === 'open_folder') {
+        setEachView(null);
+        try {
+          await gateway.revealFolder(extractHereDestination(unique[0]));
+        } catch (caught) {
+          setError(errorMessage(caught, '폴더를 열지 못했습니다.'));
+        }
+        return;
+      }
+      if (settings.completionAction === 'close_silently') {
+        setEachView(null);
+        try {
+          await gateway.closeWindow();
+        } catch (caught) {
+          setError(errorMessage(caught, '창을 닫지 못했습니다.'));
+        }
+      }
+    }
+  }
+
+  async function handleCancelEach() {
+    if (!eachView || eachView.done) return;
+    eachCancelRequestedRef.current = true;
+    setEachView((current) => (current ? { ...current, cancelling: true } : current));
+    const jobId = eachJobIdRef.current;
+    if (jobId === null) return;
+    try {
+      await gateway.cancelExtract(jobId);
+    } catch (caught) {
+      setEachView((current) => (current ? { ...current, cancelling: false } : current));
+      setError(errorMessage(caught, '취소하지 못했습니다.'));
+    }
+  }
+
+  async function handleResolveEachConflict(action: ConflictAction) {
+    const jobId = eachJobIdRef.current;
+    if (jobId === null || !eachConflictPrompt || resolvingEachConflict) return;
+    setResolvingEachConflict(true);
+    try {
+      await gateway.resolveConflict(jobId, { action, applyAll: eachApplyToAll });
+      setResolvingEachConflict(false);
+      setEachConflictPrompt(null);
+      setEachApplyToAll(false);
+    } catch (caught) {
+      setResolvingEachConflict(false);
+      setError(errorMessage(caught, '충돌 처리 방법을 적용하지 못했습니다.'));
+    }
+  }
+
+  async function handleEachReveal() {
+    if (!eachView || eachView.items.length === 0) return;
+    try {
+      await gateway.revealFolder(extractHereDestination(eachView.items[0].archivePath));
+    } catch (caught) {
+      setError(errorMessage(caught, '폴더를 열지 못했습니다.'));
+    }
+  }
+
+  dropHandlerRef.current = (paths) => {
+    void handleDroppedPaths(paths);
+  };
+
+  launchFlushRef.current = () => {
+    const createPaths = dedupePaths(createZipBufferRef.current);
+    createZipBufferRef.current = [];
+    const eachPaths = dedupePaths(extractEachBufferRef.current);
+    extractEachBufferRef.current = [];
+    if (createPaths.length > 0) void openZipDialogForSources(createPaths);
+    if (eachPaths.length > 0) void runEachExtraction(eachPaths);
+  };
+
+  launchHandlerRef.current = (requests) => {
+    for (const request of requests) {
+      if (request.action === 'create_zip') {
+        createZipBufferRef.current.push(...request.paths);
+        if (launchBufferTimerRef.current !== null) {
+          window.clearTimeout(launchBufferTimerRef.current);
+        }
+        launchBufferTimerRef.current = window.setTimeout(() => {
+          launchBufferTimerRef.current = null;
+          launchFlushRef.current();
+        }, 250);
+      } else if (request.action === 'extract_each') {
+        extractEachBufferRef.current.push(...request.paths);
+        if (launchBufferTimerRef.current !== null) {
+          window.clearTimeout(launchBufferTimerRef.current);
+        }
+        launchBufferTimerRef.current = window.setTimeout(() => {
+          launchBufferTimerRef.current = null;
+          launchFlushRef.current();
+        }, 250);
+      } else if (request.action === 'open') {
+        void handleLaunchOpen(request.paths);
+      } else if (request.action === 'extract_here' && request.paths[0]) {
+        void handleLaunchExtract(request.paths[0], extractHereDestination(request.paths[0]));
+      } else if (request.action === 'extract_to_name_folder' && request.paths[0]) {
+        void handleLaunchExtract(request.paths[0], defaultExtractDestination(request.paths[0]));
+      }
+    }
+  };
 
   function closeZipDialog() {
     setZipDraft(null);
@@ -823,6 +1306,103 @@ export function App({ gateway, initialSettings }: AppProps) {
           </button>
         </div>
       </section>
+    ) : null;
+
+  const eachContent =
+    eachView !== null ? (
+      eachView.done ? (
+        (() => {
+          const failedCount = eachView.items.filter((item) => item.status === 'failed').length;
+          const cancelledCount = eachView.items.filter((item) => item.status === 'cancelled').length;
+          const completedCount = eachView.items.filter((item) => item.status === 'completed').length;
+          return (
+            <section className="status-card" aria-label="각자 풀기 결과">
+              <h1>
+                {failedCount > 0 || cancelledCount > 0 ? '각자 풀기 결과' : '각자 풀기 완료'}
+              </h1>
+              <p>
+                성공 {completedCount}개
+                {failedCount > 0 ? ` · 실패 ${failedCount}개` : ''}
+                {cancelledCount > 0 ? ` · 취소 ${cancelledCount}개` : ''}
+              </p>
+              <ul className="each-result-list" aria-label="각자 풀기 항목">
+                {eachView.items.map((item) => (
+                  <li
+                    key={item.archivePath}
+                    className="each-result-item"
+                    data-status={item.status}
+                  >
+                    <span className="each-result-name">
+                      {archiveDisplayName(item.archivePath)}
+                    </span>
+                    <span className="each-result-status">
+                      {item.status === 'completed'
+                        ? `완료: ${item.extractedCount}개 항목`
+                        : item.status === 'failed'
+                          ? `실패: ${item.error?.message ?? '풀지 못했습니다.'}`
+                          : item.status === 'cancelled'
+                            ? item.extractedCount > 0
+                              ? `취소됨: 이미 ${item.extractedCount}개 풀림`
+                              : '취소됨'
+                            : '대기 중'}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+              <div className="status-actions">
+                <button type="button" className="primary-button" onClick={handleEachReveal}>
+                  폴더 열기
+                </button>
+                <button
+                  type="button"
+                  className="secondary-button"
+                  onClick={() => setEachView(null)}
+                >
+                  목록으로
+                </button>
+              </div>
+            </section>
+          );
+        })()
+      ) : (
+        <section className="status-card" aria-label="각자 풀기 진행">
+          <h1>각자 풀기 중</h1>
+          <p className="progress-count">
+            {eachView.activeIndex !== null
+              ? `${eachView.activeIndex + 1} / ${eachView.items.length}`
+              : '준비 중…'}
+          </p>
+          {eachView.activeIndex !== null && eachView.items[eachView.activeIndex] && (
+            <p className="progress-entry">
+              {archiveDisplayName(eachView.items[eachView.activeIndex].archivePath)}
+            </p>
+          )}
+          {eachView.progress && (
+            <div
+              className="progress-bar"
+              role="progressbar"
+              aria-label="각자 풀기 진행률"
+              aria-valuemin={0}
+              aria-valuemax={eachView.progress.total}
+              aria-valuenow={eachView.progress.completed}
+            >
+              <span
+                style={{
+                  width: `${eachView.progress.total > 0 ? Math.round((eachView.progress.completed / eachView.progress.total) * 100) : 0}%`,
+                }}
+              />
+            </div>
+          )}
+          <button
+            type="button"
+            className="secondary-button"
+            onClick={() => void handleCancelEach()}
+            disabled={eachView.cancelling}
+          >
+            {eachView.cancelling ? '취소 중…' : '취소'}
+          </button>
+        </section>
+      )
     ) : null;
 
   const droppedArchivesContent =
@@ -1076,7 +1656,7 @@ export function App({ gateway, initialSettings }: AppProps) {
           type="button"
           className="secondary-button"
           onClick={() => void handlePickFolderForZip()}
-          disabled={busy || createJob !== null}
+          disabled={busy || createJob !== null || eachInProgress}
         >
           ZIP으로 압축하기
         </button>
@@ -1085,11 +1665,13 @@ export function App({ gateway, initialSettings }: AppProps) {
   );
 
   const mainContent =
-    droppedArchivesContent !== null
-      ? droppedArchivesContent
-      : createJob !== null || createCompletion !== null
-        ? createProgressContent
-        : archiveContent;
+    eachView !== null
+      ? eachContent
+      : droppedArchivesContent !== null
+        ? droppedArchivesContent
+        : createJob !== null || createCompletion !== null
+          ? createProgressContent
+          : archiveContent;
 
   const settingsContent = (
     <section className="settings-card" aria-label="설정">
@@ -1154,6 +1736,21 @@ export function App({ gateway, initialSettings }: AppProps) {
           ))}
         </div>
       </fieldset>
+      <fieldset className="settings-group">
+        <legend>파일 연결</legend>
+        <div className="settings-options">
+          <label className="settings-option">
+            <input
+              type="checkbox"
+              checked={settings.fileAssociation}
+              onChange={(event) =>
+                void updateSettings({ ...settings, fileAssociation: event.target.checked })
+              }
+            />
+            <span>지원하는 압축 파일을 Doleun_Zip과 연결</span>
+          </label>
+        </div>
+      </fieldset>
     </section>
   );
 
@@ -1195,7 +1792,7 @@ export function App({ gateway, initialSettings }: AppProps) {
                 setScreen('settings');
                 setNotice(null);
               }}
-              disabled={job !== null || createJob !== null}
+              disabled={job !== null || createJob !== null || eachInProgress}
             >
               설정
             </button>
@@ -1205,7 +1802,7 @@ export function App({ gateway, initialSettings }: AppProps) {
               type="button"
               className="topbar-action"
               onClick={handleOpen}
-              disabled={busy || job !== null || createJob !== null}
+              disabled={busy || job !== null || createJob !== null || eachInProgress}
             >
               다른 파일 열기
             </button>
@@ -1268,6 +1865,62 @@ export function App({ gateway, initialSettings }: AppProps) {
                 disabled={resolvingCreateConflict || createCancelling}
               >
                 취소
+              </button>
+            </div>
+          </section>
+        </div>
+      )}
+      {eachView !== null && !eachView.done && eachConflictPrompt !== null && (
+        <div className="dialog-backdrop">
+          <section
+            className="conflict-dialog"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="each-conflict-title"
+          >
+            <h1 id="each-conflict-title">같은 이름의 파일이 있습니다</h1>
+            <p>이미 같은 이름의 항목이 있습니다. 어떻게 처리할지 선택해 주세요.</p>
+            <p className="conflict-name">{eachConflictPrompt.conflicts[0]}</p>
+            {eachConflictPrompt.conflicts.length > 1 && (
+              <p className="conflict-remaining">
+                남은 충돌 {eachConflictPrompt.conflicts.length - 1}개
+              </p>
+            )}
+            {eachConflictPrompt.conflicts.length > 1 && (
+              <label className="conflict-apply-all">
+                <input
+                  type="checkbox"
+                  checked={eachApplyToAll}
+                  onChange={(event) => setEachApplyToAll(event.target.checked)}
+                  disabled={resolvingEachConflict}
+                />
+                모두 적용
+              </label>
+            )}
+            <div className="dialog-actions">
+              <button
+                type="button"
+                className="primary-button"
+                onClick={() => void handleResolveEachConflict('overwrite')}
+                disabled={resolvingEachConflict}
+              >
+                덮어쓰기
+              </button>
+              <button
+                type="button"
+                className="secondary-button"
+                onClick={() => void handleResolveEachConflict('skip')}
+                disabled={resolvingEachConflict}
+              >
+                건너뛰기
+              </button>
+              <button
+                type="button"
+                className="secondary-button"
+                onClick={() => void handleResolveEachConflict('rename')}
+                disabled={resolvingEachConflict}
+              >
+                이름 바꿔 저장
               </button>
             </div>
           </section>
@@ -1368,7 +2021,7 @@ export function App({ gateway, initialSettings }: AppProps) {
                 <button
                   type="button"
                   className="secondary-button"
-                  onClick={closePasswordPrompt}
+                  onClick={handlePasswordCancel}
                   disabled={passwordBusy}
                 >
                   취소

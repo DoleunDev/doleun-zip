@@ -19,6 +19,7 @@ import {
   type ExtractRequest,
   type ExtractResult,
   type Gateway,
+  type LaunchRequest,
   type PathInfo,
   type ReadingPosition,
 } from './contract';
@@ -146,6 +147,40 @@ export function createTauriGateway(): Gateway {
       return getCurrentWebviewWindow().onDragDropEvent((event) => {
         if (event.payload.type === 'drop') listener(event.payload.paths);
       });
+    },
+    async onLaunchRequest(listener: (requests: LaunchRequest[]) => void) {
+      let disposed = false;
+      let running = false;
+      let rerun = false;
+      const deliver = async () => {
+        if (disposed) return;
+        if (running) {
+          rerun = true;
+          return;
+        }
+        running = true;
+        try {
+          do {
+            rerun = false;
+            const requests = await invokeOrThrow<LaunchRequest[]>('take_launch_requests', {});
+            if (!disposed && requests.length > 0) listener(requests);
+          } while (rerun && !disposed);
+        } catch {
+          // 실행 인자를 읽지 못해도 앱은 계속 연다.
+        } finally {
+          running = false;
+        }
+      };
+      const unlisten = await listen('launch-request', () => {
+        void deliver();
+      });
+      return () => {
+        disposed = true;
+        unlisten();
+      };
+    },
+    async takeLaunchRequests() {
+      return invokeOrThrow<LaunchRequest[]>('take_launch_requests', {});
     },
     async getReadingPosition(archivePath: string) {
       return invokeOrThrow<ReadingPosition | null>('get_reading_position', {

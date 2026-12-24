@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { defaultExtractDestination, extractHereDestination } from './format';
 import { imageMimeType, isImageName } from './images';
 import { DEFAULT_SETTINGS, normalizeSettings } from './settings';
 
@@ -55,11 +56,29 @@ describe('settings normalization', () => {
       theme: 'dark',
       completionAction: 'open_folder',
       doublePageDirection: 'right_to_left',
+      fileAssociation: true,
     });
     expect(normalizeSettings({ theme: 'dark', completionAction: 'open_folder' })).toEqual({
       theme: 'dark',
       completionAction: 'open_folder',
       doublePageDirection: 'left_to_right',
+      fileAssociation: true,
     });
+    expect(normalizeSettings({ fileAssociation: false })).toEqual({
+      ...DEFAULT_SETTINGS,
+      fileAssociation: false,
+    });
+  });
+});
+
+describe('extract destinations', () => {
+  it('extracts to the archive folder or to a folder named after the archive', () => {
+    expect(extractHereDestination('C:\\Users\\tester\\Downloads\\만화.zip')).toBe(
+      'C:\\Users\\tester\\Downloads',
+    );
+    expect(extractHereDestination('C:\\만화.zip')).toBe('C:\\');
+    expect(defaultExtractDestination('C:\\Users\\tester\\Downloads\\만화.zip')).toBe(
+      'C:\\Users\\tester\\Downloads\\만화',
+    );
   });
 });

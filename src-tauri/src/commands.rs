@@ -128,14 +128,29 @@ fn settings_path(app: &tauri::AppHandle) -> Result<PathBuf, AppError> {
 
 #[tauri::command]
 pub fn get_settings(app: tauri::AppHandle) -> Result<Settings, AppError> {
-    Ok(load_settings_from(&settings_path(&app)?))
+    let path = settings_path(&app)?;
+    let mut settings = load_settings_from(&path);
+    settings.file_association = crate::windows_integration::file_associations_enabled();
+    Ok(settings)
 }
 
 #[tauri::command]
 pub fn save_settings(app: tauri::AppHandle, settings: Settings) -> Result<Settings, AppError> {
     let path = settings_path(&app)?;
+    if crate::windows_integration::file_associations_enabled() != settings.file_association {
+        crate::windows_integration::apply_file_association_setting(settings.file_association)?;
+    }
     save_settings_to(&path, &settings)?;
-    Ok(load_settings_from(&path))
+    let mut saved = load_settings_from(&path);
+    saved.file_association = crate::windows_integration::file_associations_enabled();
+    Ok(saved)
+}
+
+#[tauri::command]
+pub fn take_launch_requests(
+    queue: tauri::State<'_, crate::launch::LaunchQueue>,
+) -> Vec<crate::launch::LaunchRequest> {
+    queue.take_all()
 }
 
 fn reading_positions_path(app: &tauri::AppHandle) -> Result<PathBuf, AppError> {

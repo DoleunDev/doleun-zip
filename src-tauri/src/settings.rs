@@ -31,12 +31,24 @@ pub enum DoublePageDirection {
     RightToLeft,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Settings {
     pub theme: ThemePreference,
     pub completion_action: CompletionAction,
     pub double_page_direction: DoublePageDirection,
+    pub file_association: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            theme: ThemePreference::System,
+            completion_action: CompletionAction::ShowCompletion,
+            double_page_direction: DoublePageDirection::LeftToRight,
+            file_association: true,
+        }
+    }
 }
 
 pub fn settings_file(app_data_dir: &Path) -> PathBuf {
@@ -46,6 +58,7 @@ pub fn settings_file(app_data_dir: &Path) -> PathBuf {
 const THEME_KEY: &str = "theme";
 const COMPLETION_ACTION_KEY: &str = "completionAction";
 const DOUBLE_PAGE_DIRECTION_KEY: &str = "doublePageDirection";
+const FILE_ASSOCIATION_KEY: &str = "fileAssociation";
 
 /// 저장 파일이 없거나 일부 설정 값이 없거나 손상되어도 기본값으로 안전하게 읽는다.
 /// 이후 추가되는 설정 키는 같은 JSON 객체에 늘려 간다.
@@ -75,6 +88,11 @@ pub fn load_settings_from(path: &Path) -> Settings {
             settings.double_page_direction = parsed;
         }
     }
+    if let Some(enabled) = object.get(FILE_ASSOCIATION_KEY) {
+        if let Some(parsed) = enabled.as_bool() {
+            settings.file_association = parsed;
+        }
+    }
     settings
 }
 
@@ -97,6 +115,10 @@ pub fn save_settings_to(path: &Path, settings: &Settings) -> Result<(), AppError
         DOUBLE_PAGE_DIRECTION_KEY.to_string(),
         serde_json::to_value(settings.double_page_direction).map_err(|_| AppError::io_error())?,
     );
+    object.insert(
+        FILE_ASSOCIATION_KEY.to_string(),
+        serde_json::Value::Bool(settings.file_association),
+    );
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|_| AppError::io_error())?;
     }
@@ -118,5 +140,6 @@ mod tests {
             settings.double_page_direction,
             DoublePageDirection::LeftToRight
         );
+        assert!(settings.file_association);
     }
 }

@@ -9,6 +9,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   theme: 'system',
   completionAction: 'show_completion',
   doublePageDirection: 'left_to_right',
+  fileAssociation: true,
 };
 
 export const THEME_OPTIONS: { value: ThemePreference; label: string }[] = [
@@ -49,6 +50,7 @@ export function normalizeSettings(value: unknown): AppSettings {
     theme?: unknown;
     completionAction?: unknown;
     doublePageDirection?: unknown;
+    fileAssociation?: unknown;
   };
   return {
     theme: isThemePreference(candidate.theme) ? candidate.theme : DEFAULT_SETTINGS.theme,
@@ -58,5 +60,9 @@ export function normalizeSettings(value: unknown): AppSettings {
     doublePageDirection: isDoublePageDirection(candidate.doublePageDirection)
       ? candidate.doublePageDirection
       : DEFAULT_SETTINGS.doublePageDirection,
+    fileAssociation:
+      typeof candidate.fileAssociation === 'boolean'
+        ? candidate.fileAssociation
+        : DEFAULT_SETTINGS.fileAssociation,
   };
 }
