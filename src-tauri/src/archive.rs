@@ -1,5 +1,5 @@
 use std::fs::File;
-use std::io::{BufReader, Read, Seek, SeekFrom};
+use std::io::{BufReader, Read};
 use std::path::Path;
 
 use encoding_rs::EUC_KR;
@@ -31,7 +31,7 @@ pub(crate) struct RawArchiveEntry {
 
 pub(crate) fn detect_format(path: &Path) -> Option<ArchiveFormat> {
     let file_name = path.file_name()?.to_str()?.to_ascii_lowercase();
-    if file_name.ends_with(".tar.gz") || file_name.ends_with(".tgz") {
+    if file_name.ends_with(".tar.gz") {
         return Some(ArchiveFormat::TarGz);
     }
     let extension = path.extension()?.to_str()?.to_ascii_lowercase();
@@ -191,25 +191,17 @@ fn list_tar_entries(path: &Path, gzip: bool) -> Result<Vec<RawArchiveEntry>, App
 }
 
 fn list_gzip_entries(path: &Path) -> Result<Vec<RawArchiveEntry>, AppError> {
-    let mut file = File::open(path).map_err(|_| AppError::io_error())?;
-    let length = file.metadata().map_err(|_| AppError::io_error())?.len();
-    if length < 18 {
-        return Err(AppError::corrupt_archive());
+    let file = File::open(path).map_err(|_| AppError::io_error())?;
+    let mut decoder = GzDecoder::new(BufReader::new(file));
+    let mut size = 0u64;
+    let mut buffer = [0u8; 64 * 1024];
+    loop {
+        match decoder.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(read) => size += read as u64,
+            Err(_) => return Err(AppError::corrupt_archive()),
+        }
     }
-
-    let mut magic = [0u8; 2];
-    file.read_exact(&mut magic)
-        .map_err(|_| AppError::io_error())?;
-    if magic != [0x1f, 0x8b] {
-        return Err(AppError::corrupt_archive());
-    }
-
-    file.seek(SeekFrom::End(-4))
-        .map_err(|_| AppError::io_error())?;
-    let mut size_bytes = [0u8; 4];
-    file.read_exact(&mut size_bytes)
-        .map_err(|_| AppError::io_error())?;
-    let size = u32::from_le_bytes(size_bytes) as u64;
 
     let file_name = path
         .file_name()

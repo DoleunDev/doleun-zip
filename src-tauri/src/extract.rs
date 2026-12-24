@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::{self, File};
 use std::io::{self, BufReader, Read, Write};
 use std::path::{Component, Path, PathBuf};
@@ -293,20 +293,28 @@ where
         Ok(reader) => reader,
         Err(_) => return RunOutcome::Failed(AppError::corrupt_archive()),
     };
-    let mut targets_by_name: HashMap<String, PlannedTarget> = planned
-        .into_iter()
-        .flatten()
-        .map(|target| (target.entry_path.clone(), target))
-        .collect();
+    let mut targets_by_name: HashMap<String, VecDeque<PlannedTarget>> = HashMap::new();
+    for target in planned.into_iter().flatten() {
+        targets_by_name
+            .entry(target.entry_path.clone())
+            .or_default()
+            .push_back(target);
+    }
     let mut failure: Option<AppError> = None;
     let result = reader.for_each_entries(|entry, data| {
         if cancel.load(Ordering::SeqCst) {
             return Err(sevenz_rust2::Error::Other("cancelled".into()));
         }
         let name = normalize_path(&entry.name);
-        let Some(target) = targets_by_name.remove(&name) else {
+        let Some(mut queued) = targets_by_name.remove(&name) else {
             return Ok(true);
         };
+        let target = queued
+            .pop_front()
+            .expect("a queued target always has one entry");
+        if !queued.is_empty() {
+            targets_by_name.insert(name, queued);
+        }
         match write_entry(data, &target.output_path, cancel) {
             EntryOutcome::Completed => {
                 run.complete_entry(target.entry_path);

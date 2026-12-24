@@ -284,8 +284,29 @@ fn keeps_completed_entries_when_cancelled_in_non_zip_archives() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+#[cfg(windows)]
 #[test]
-fn rejects_path_escape_in_tar_and_7z_archives() {
+fn keeps_completed_entries_when_a_later_entry_fails_in_a_tar_archive() {
+    let dir = temp_dir("partial-tar");
+    let archive = dir.join("partial.tar");
+    write_tar(&archive, &[("a.txt", b"a"), ("bad?name.txt", b"bad")]);
+    let dest = dir.join("dest");
+    let cancel = AtomicBool::new(false);
+
+    let result =
+        extract_archive(&request("job-partial", &archive, &dest), &cancel, |_| {}).unwrap();
+
+    assert_eq!(result.status, ExtractStatus::Failed);
+    assert_eq!(result.extracted_count, 1);
+    assert_eq!(result.error.unwrap().code, ErrorCode::IoError);
+    assert_eq!(fs::read(dest.join("a.txt")).unwrap(), b"a");
+    assert!(!dest.join("bad?name.txt").exists());
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn rejects_path_escape_in_tar_7z_and_rar_archives() {
     let dir = temp_dir("escape");
     let tar_path = dir.join("evil.tar");
     let mut builder = tar::Builder::new(File::create(&tar_path).unwrap());
@@ -327,6 +348,60 @@ fn rejects_path_escape_in_tar_and_7z_archives() {
     assert_eq!(error.code, ErrorCode::UnsafePath);
     assert!(!dir.join("evil7z.txt").exists());
 
+    let rar_path = dir.join("evil.rar");
+    let mut writer = rar_rs::ArchiveWriter::create(&rar_path).unwrap();
+    writer.add_bytes("../evil_rar.txt", b"bad").unwrap();
+    writer.finish().unwrap();
+    let dest_rar = dir.join("dest-rar");
+    let result = extract_archive(
+        &request("job-evil-rar", &rar_path, &dest_rar),
+        &cancel,
+        |_| {},
+    );
+    match result {
+        Err(error) => {
+            assert_eq!(error.code, ErrorCode::UnsafePath);
+        }
+        Ok(result) => {
+            // If RAR stores a sanitized name, it must stay inside the destination folder.
+            assert_eq!(result.status, ExtractStatus::Completed);
+            assert!(dest_rar.join("evil_rar.txt").exists());
+        }
+    }
+    assert!(!dir.join("evil_rar.txt").exists());
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn extracts_duplicate_named_entries_in_a_7z_archive() {
+    let dir = temp_dir("duplicate-7z");
+    let archive = dir.join("duplicate.7z");
+    let mut writer = sevenz_rust2::ArchiveWriter::create(&archive).unwrap();
+    for (name, data) in [("a.txt", &b"first"[..]), ("a.txt", &b"second"[..])] {
+        writer
+            .push_archive_entry(
+                sevenz_rust2::ArchiveEntry::new_file(name),
+                Some(Cursor::new(data)),
+            )
+            .unwrap();
+    }
+    writer.finish().unwrap();
+
+    let dest = dir.join("dest");
+    let cancel = AtomicBool::new(false);
+    let mut progress = Vec::new();
+    let result = extract_archive(
+        &request("job-duplicate", &archive, &dest),
+        &cancel,
+        |update| progress.push(update.completed),
+    )
+    .unwrap();
+    assert_eq!(result.status, ExtractStatus::Completed);
+    assert_eq!(result.extracted_count, 2);
+    assert_eq!(progress, vec![0, 1, 2]);
+    assert_eq!(fs::read(dest.join("a.txt")).unwrap(), b"second");
+
     let _ = fs::remove_dir_all(&dir);
 }
 
@@ -352,6 +427,15 @@ fn reports_distinct_korean_errors_for_corrupt_and_unsupported_archives() {
             error.message
         );
     }
+
+    let corrupt_gzip_body = dir.join("broken-body.gz");
+    let mut gzip_bytes = vec![0x1f, 0x8b, 0x08, 0, 0, 0, 0, 0, 0, 0xff];
+    gzip_bytes.extend_from_slice(&[0u8; 32]);
+    fs::write(&corrupt_gzip_body, gzip_bytes).unwrap();
+    let error =
+        doleun_zip_lib::commands::list_archive(corrupt_gzip_body.to_string_lossy().to_string())
+            .unwrap_err();
+    assert_eq!(error.code, ErrorCode::CorruptArchive);
 
     let unsupported = dir.join("book.alz");
     fs::write(&unsupported, b"ALZ").unwrap();
