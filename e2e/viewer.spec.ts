@@ -93,16 +93,17 @@ for (const extension of ['zip', '7z', 'rar'] as const) {
     await expect(viewer.getByRole('img', { name: '1.png' })).toBeVisible();
     await expect(viewer.getByRole('button', { name: '이전 이미지' })).toBeDisabled();
 
-    await expect(viewer.getByRole('button', { name: '폭 맞춤' })).toHaveAttribute(
-      'aria-pressed',
-      'true',
-    );
-    await viewer.getByRole('button', { name: '높이 맞춤' }).click();
     await expect(viewer.getByRole('button', { name: '높이 맞춤' })).toHaveAttribute(
       'aria-pressed',
       'true',
     );
     await expect(viewer.getByRole('img', { name: '1.png' })).toHaveAttribute('data-fit', 'height');
+    await viewer.getByRole('button', { name: '폭 맞춤' }).click();
+    await expect(viewer.getByRole('button', { name: '폭 맞춤' })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+    await expect(viewer.getByRole('img', { name: '1.png' })).toHaveAttribute('data-fit', 'width');
 
     await viewer.getByRole('button', { name: '전체화면' }).click();
     await expect(viewer.getByRole('button', { name: '전체화면 종료' })).toBeVisible();

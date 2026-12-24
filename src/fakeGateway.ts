@@ -77,6 +77,7 @@ export interface FakeConfig {
   folders?: string[];
   files?: string[];
   existingPaths?: string[];
+  readDelays?: Record<string, number>;
 }
 
 declare global {
@@ -293,6 +294,8 @@ export function createFakeGateway(config: FakeConfig = {}): Gateway {
       if (!dataUrl) {
         throw new ArchiveError({ code: 'corrupt_archive', message: '항목을 읽을 수 없습니다.' });
       }
+      const delayMs = config.readDelays?.[entryPath];
+      if (delayMs && delayMs > 0) await sleep(delayMs);
       return decodeDataUrl(dataUrl);
     },
     async extractArchive(

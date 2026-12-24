@@ -78,7 +78,6 @@ function ViewerPage({
         objectUrl = URL.createObjectURL(blob);
         setImageUrl(objectUrl);
         setLoading(false);
-        mediaReadyRef.current?.();
       })
       .catch((caught: unknown) => {
         if (cancelled) return;
@@ -87,13 +86,18 @@ function ViewerPage({
         }
         setLoadError(caught instanceof Error ? caught.message : '이미지를 읽지 못했습니다.');
         setLoading(false);
-        mediaReadyRef.current?.();
       });
     return () => {
       cancelled = true;
       if (objectUrl !== null) URL.revokeObjectURL(objectUrl);
     };
   }, [archivePath, cacheRef, gateway, image.name, image.path, password]);
+
+  useEffect(() => {
+    if (!loading && (loadError !== null || imageUrl === null)) {
+      mediaReadyRef.current?.();
+    }
+  }, [imageUrl, loadError, loading]);
 
   return (
     <>
@@ -132,7 +136,7 @@ export function Viewer({
 }: ViewerProps) {
   const [index, setIndex] = useState(() => clampIndex(startIndex, images.length));
   const [mode, setMode] = useState<ViewMode>('single');
-  const [fitMode, setFitMode] = useState<FitMode>('width');
+  const [fitMode, setFitMode] = useState<FitMode>('height');
   const [fullscreen, setFullscreen] = useState(false);
   const containerRef = useRef<HTMLElement | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
@@ -140,7 +144,7 @@ export function Viewer({
   const positionCallbackRef = useRef(onPositionChange);
   positionCallbackRef.current = onPositionChange;
   const verticalTargetRef = useRef<number | null>(null);
-  const programmaticScrollTopRef = useRef<number | null>(null);
+  const loadedPagesRef = useRef<Set<number>>(new Set());
 
   const current = images[index];
   const spreadStart = mode === 'double' ? index - (index % 2) : index;
@@ -164,22 +168,38 @@ export function Viewer({
     if (!target) return;
     const delta = target.getBoundingClientRect().top - container.getBoundingClientRect().top;
     container.scrollTop += delta;
-    programmaticScrollTopRef.current = container.scrollTop;
   }
 
   useEffect(() => {
     if (mode !== 'vertical') {
       verticalTargetRef.current = null;
-      programmaticScrollTopRef.current = null;
+      loadedPagesRef.current = new Set();
       return;
     }
     verticalTargetRef.current = index;
+    loadedPagesRef.current = new Set();
     scrollVerticalTo(index);
+    if (images.length === 0) {
+      verticalTargetRef.current = null;
+    }
   }, [mode]);
 
-  function handleVerticalMediaReady() {
-    if (mode !== 'vertical' || verticalTargetRef.current === null) return;
-    scrollVerticalTo(verticalTargetRef.current);
+  function handleVerticalPageReady(pageIndex: number) {
+    if (mode !== 'vertical') return;
+    loadedPagesRef.current.add(pageIndex);
+    const target = verticalTargetRef.current;
+    if (target === null) return;
+    scrollVerticalTo(target);
+    if (loadedPagesRef.current.size >= images.length) {
+      verticalTargetRef.current = null;
+    }
+  }
+
+  function clearVerticalTarget() {
+    if (verticalTargetRef.current !== null) {
+      verticalTargetRef.current = null;
+      loadedPagesRef.current = new Set();
+    }
   }
 
   function changeMode(next: ViewMode) {
@@ -212,8 +232,11 @@ export function Viewer({
 
   useEffect(() => {
     function handleKeyDown(event: KeyboardEvent) {
+      if (mode === 'vertical') {
+        clearVerticalTarget();
+        return;
+      }
       if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
-      if (mode === 'vertical') return;
       event.preventDefault();
       if (mode === 'double' && doublePageDirection === 'right_to_left') {
         if (event.key === 'ArrowLeft') goNext();
@@ -232,15 +255,7 @@ export function Viewer({
     if (mode !== 'vertical') return;
     const container = scrollRef.current;
     if (!container) return;
-    if (
-      verticalTargetRef.current !== null &&
-      programmaticScrollTopRef.current !== null &&
-      Math.abs(container.scrollTop - programmaticScrollTopRef.current) <= 2
-    ) {
-      return;
-    }
-    verticalTargetRef.current = null;
-    programmaticScrollTopRef.current = null;
+    if (verticalTargetRef.current !== null) return;
     const pages = container.querySelectorAll<HTMLElement>('[data-page-index]');
     if (pages.length === 0) return;
     const anchor = container.getBoundingClientRect().top + 1;
@@ -379,6 +394,9 @@ export function Viewer({
             className="viewer-scroll"
             aria-label="세로 연속 스크롤"
             onScroll={handleScroll}
+            onWheel={clearVerticalTarget}
+            onTouchStart={clearVerticalTarget}
+            onPointerDown={clearVerticalTarget}
           >
             {images.map((image, pageIndex) => (
               <div key={image.path} className="viewer-scroll-page" data-page-index={pageIndex}>
@@ -389,7 +407,7 @@ export function Viewer({
                   image={image}
                   fitMode={fitMode}
                   cacheRef={cacheRef}
-                  onMediaReady={handleVerticalMediaReady}
+                  onMediaReady={() => handleVerticalPageReady(pageIndex)}
                 />
               </div>
             ))}
