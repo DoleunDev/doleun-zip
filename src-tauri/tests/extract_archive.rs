@@ -117,6 +117,7 @@ fn request(
         archive_path: archive.to_string_lossy().to_string(),
         destination: destination.to_string_lossy().to_string(),
         entries: entries.map(|items| items.into_iter().map(str::to_string).collect()),
+        password: None,
     }
 }
 

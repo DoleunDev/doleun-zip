@@ -1,10 +1,12 @@
+use std::collections::HashSet;
 use std::fs::File;
-use std::io::{BufReader, Read};
+use std::io::{self, BufReader, Read};
 use std::path::Path;
 
 use encoding_rs::EUC_KR;
 use flate2::read::GzDecoder;
 use serde::Serialize;
+use zip::result::ZipError;
 use zip::{HasZipMetadata, ZipArchive};
 
 use crate::error::AppError;
@@ -27,6 +29,11 @@ pub(crate) struct RawArchiveEntry {
     pub name: String,
     pub is_dir: bool,
     pub size: u64,
+}
+
+pub(crate) struct RawListing {
+    pub entries: Vec<RawArchiveEntry>,
+    pub password_required: bool,
 }
 
 pub(crate) fn detect_format(path: &Path) -> Option<ArchiveFormat> {
@@ -57,12 +64,17 @@ pub struct ArchiveEntry {
 #[serde(rename_all = "camelCase")]
 pub struct ArchiveListing {
     pub entries: Vec<ArchiveEntry>,
+    pub password_required: bool,
 }
 
-pub fn list_archive_entries(path: &Path) -> Result<ArchiveListing, AppError> {
+pub fn list_archive_entries(
+    path: &Path,
+    password: Option<&str>,
+) -> Result<ArchiveListing, AppError> {
     let format = detect_format(path).ok_or_else(AppError::unsupported_format)?;
-    let raw_entries = list_raw_entries(path, format)?;
-    let mut entries: Vec<ArchiveEntry> = raw_entries
+    let listing = list_raw_entries(path, format, password)?;
+    let mut entries: Vec<ArchiveEntry> = listing
+        .entries
         .into_iter()
         .filter(|entry| !entry.name.is_empty())
         .map(|entry| ArchiveEntry {
@@ -72,33 +84,52 @@ pub fn list_archive_entries(path: &Path) -> Result<ArchiveListing, AppError> {
         })
         .collect();
     entries.sort_by(|a, b| a.path.cmp(&b.path));
-    Ok(ArchiveListing { entries })
+    Ok(ArchiveListing {
+        entries,
+        password_required: listing.password_required,
+    })
 }
 
 pub(crate) fn list_raw_entries(
     path: &Path,
     format: ArchiveFormat,
-) -> Result<Vec<RawArchiveEntry>, AppError> {
+    password: Option<&str>,
+) -> Result<RawListing, AppError> {
+    let password = password.filter(|value| !value.is_empty());
     match format {
-        ArchiveFormat::Zip => list_zip_entries(path),
-        ArchiveFormat::SevenZ => list_sevenz_entries(path),
-        ArchiveFormat::Rar => list_rar_entries(path),
-        ArchiveFormat::Tar => list_tar_entries(path, false),
-        ArchiveFormat::TarGz => list_tar_entries(path, true),
-        ArchiveFormat::Gzip => list_gzip_entries(path),
+        ArchiveFormat::Zip => list_zip_entries(path, password),
+        ArchiveFormat::SevenZ => list_sevenz_entries(path, password),
+        ArchiveFormat::Rar => list_rar_entries(path, password),
+        ArchiveFormat::Tar => Ok(RawListing {
+            entries: list_tar_entries(path, false)?,
+            password_required: false,
+        }),
+        ArchiveFormat::TarGz => Ok(RawListing {
+            entries: list_tar_entries(path, true)?,
+            password_required: false,
+        }),
+        ArchiveFormat::Gzip => Ok(RawListing {
+            entries: list_gzip_entries(path)?,
+            password_required: false,
+        }),
     }
 }
 
-fn list_zip_entries(path: &Path) -> Result<Vec<RawArchiveEntry>, AppError> {
+fn list_zip_entries(path: &Path, password: Option<&str>) -> Result<RawListing, AppError> {
     let file = File::open(path).map_err(|_| AppError::io_error())?;
     let reader = BufReader::new(file);
     let mut archive = ZipArchive::new(reader).map_err(|_| AppError::corrupt_archive())?;
 
     let mut entries = Vec::with_capacity(archive.len());
+    let mut first_encrypted = None;
     for index in 0..archive.len() {
         let file = archive
             .by_index_raw(index)
             .map_err(|_| AppError::corrupt_archive())?;
+        let is_encrypted = file.encrypted();
+        if is_encrypted && first_encrypted.is_none() {
+            first_encrypted = Some(index);
+        }
         let raw_name = file.name_raw();
         let has_utf8_flag = file.get_metadata().flags.as_u16() & UTF8_FLAG != 0;
         let decoded = decode_entry_name(raw_name, has_utf8_flag);
@@ -113,15 +144,40 @@ fn list_zip_entries(path: &Path) -> Result<Vec<RawArchiveEntry>, AppError> {
             size: file.size(),
         });
     }
-    Ok(entries)
+
+    if let (Some(password), Some(index)) = (password, first_encrypted) {
+        archive
+            .by_index_decrypt(index, password.as_bytes())
+            .map_err(map_zip_error)?;
+        Ok(RawListing {
+            entries,
+            password_required: false,
+        })
+    } else {
+        Ok(RawListing {
+            entries,
+            password_required: first_encrypted.is_some(),
+        })
+    }
 }
 
-fn list_sevenz_entries(path: &Path) -> Result<Vec<RawArchiveEntry>, AppError> {
+fn list_sevenz_entries(path: &Path, password: Option<&str>) -> Result<RawListing, AppError> {
     let file = File::open(path).map_err(|_| AppError::io_error())?;
-    let reader = sevenz_rust2::ArchiveReader::new(file, sevenz_rust2::Password::empty())
-        .map_err(|_| AppError::corrupt_archive())?;
-    Ok(reader
-        .archive()
+    let password = password.map(sevenz_rust2::Password::from);
+    let reader = match sevenz_rust2::ArchiveReader::new(
+        file,
+        password
+            .clone()
+            .unwrap_or_else(sevenz_rust2::Password::empty),
+    ) {
+        Ok(reader) => reader,
+        Err(error) => return map_sevenz_open_error(error, password.is_some()),
+    };
+
+    let archive = reader.archive();
+    let has_encrypted_content =
+        (0..archive.files.len()).any(|index| archive.is_file_encrypted(index));
+    let entries = archive
         .files
         .iter()
         .enumerate()
@@ -138,28 +194,174 @@ fn list_sevenz_entries(path: &Path) -> Result<Vec<RawArchiveEntry>, AppError> {
                 size: entry.size,
             })
         })
-        .collect())
+        .collect();
+
+    if let Some(password) = password {
+        if has_encrypted_content {
+            validate_sevenz_password(path, &password)?;
+        }
+        Ok(RawListing {
+            entries,
+            password_required: false,
+        })
+    } else {
+        Ok(RawListing {
+            entries,
+            password_required: has_encrypted_content,
+        })
+    }
 }
 
-fn list_rar_entries(path: &Path) -> Result<Vec<RawArchiveEntry>, AppError> {
-    File::open(path).map_err(|_| AppError::io_error())?;
-    let archive = rar_rs::ArchiveReader::open(path).map_err(|_| AppError::corrupt_archive())?;
-    Ok(archive
-        .entries()
-        .enumerate()
-        .filter_map(|(index, entry)| {
-            let name = normalize_path(entry.name());
-            if name.is_empty() {
-                return None;
+fn map_sevenz_open_error(
+    error: sevenz_rust2::Error,
+    password_provided: bool,
+) -> Result<RawListing, AppError> {
+    match error {
+        sevenz_rust2::Error::PasswordRequired => {
+            if password_provided {
+                Err(AppError::wrong_password())
+            } else {
+                Ok(RawListing {
+                    entries: Vec::new(),
+                    password_required: true,
+                })
             }
-            Some(RawArchiveEntry {
-                index,
-                name,
-                is_dir: entry.is_dir(),
-                size: entry.unpacked_size(),
-            })
+        }
+        sevenz_rust2::Error::MaybeBadPassword(_)
+        | sevenz_rust2::Error::ChecksumVerificationFailed => {
+            if password_provided {
+                Err(AppError::wrong_password())
+            } else {
+                Err(AppError::corrupt_archive())
+            }
+        }
+        _ => Err(AppError::corrupt_archive()),
+    }
+}
+
+fn validate_sevenz_password(
+    path: &Path,
+    password: &sevenz_rust2::Password,
+) -> Result<(), AppError> {
+    let file = File::open(path).map_err(|_| AppError::io_error())?;
+    let mut reader = sevenz_rust2::ArchiveReader::new(file, password.clone())
+        .map_err(map_sevenz_password_error)?;
+    let encrypted_names: HashSet<String> = reader
+        .archive()
+        .files
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| reader.archive().is_file_encrypted(*index))
+        .map(|(_, entry)| normalize_path(&entry.name))
+        .collect();
+    let mut matched = false;
+    let result = reader.for_each_entries_with_decision(|entry, data| {
+        let name = normalize_path(&entry.name);
+        if !encrypted_names.contains(&name) {
+            return Ok(sevenz_rust2::EntryDecision::Continue);
+        }
+        matched = true;
+        io::copy(data, &mut io::sink()).map_err(sevenz_rust2::Error::from)?;
+        Ok(sevenz_rust2::EntryDecision::Stop)
+    });
+    match result {
+        Ok(()) if matched => Ok(()),
+        Ok(()) => Err(AppError::corrupt_archive()),
+        Err(error) => Err(map_sevenz_password_error(error)),
+    }
+}
+
+fn map_sevenz_password_error(error: sevenz_rust2::Error) -> AppError {
+    match error {
+        sevenz_rust2::Error::MaybeBadPassword(_)
+        | sevenz_rust2::Error::PasswordRequired
+        | sevenz_rust2::Error::ChecksumVerificationFailed => AppError::wrong_password(),
+        _ => AppError::corrupt_archive(),
+    }
+}
+
+fn list_rar_entries(path: &Path, password: Option<&str>) -> Result<RawListing, AppError> {
+    File::open(path).map_err(|_| AppError::io_error())?;
+    let archive_result = match password {
+        Some(password) => rar_rs::ArchiveReader::open_with_password(path, password),
+        None => rar_rs::ArchiveReader::open(path),
+    };
+    let mut archive = match archive_result {
+        Ok(archive) => archive,
+        Err(error) => return map_rar_open_error(error, password.is_some()),
+    };
+
+    let mut entries = Vec::new();
+    let mut first_encrypted = None;
+    for (index, entry) in archive.entries().enumerate() {
+        if entry.is_encrypted() && first_encrypted.is_none() {
+            first_encrypted = Some(entry.id());
+        }
+        let name = normalize_path(entry.name());
+        if name.is_empty() {
+            continue;
+        }
+        entries.push(RawArchiveEntry {
+            index,
+            name,
+            is_dir: entry.is_dir(),
+            size: entry.unpacked_size(),
+        });
+    }
+
+    if let (Some(_), Some(id)) = (password, first_encrypted) {
+        let mut sink = io::sink();
+        archive
+            .copy_entry_to_with(id, &mut sink, rar_rs::ReadOptions::default())
+            .map_err(map_rar_read_error)?;
+        Ok(RawListing {
+            entries,
+            password_required: false,
         })
-        .collect())
+    } else {
+        Ok(RawListing {
+            entries,
+            password_required: first_encrypted.is_some(),
+        })
+    }
+}
+
+fn map_rar_open_error(
+    error: rar_rs::RarError,
+    password_provided: bool,
+) -> Result<RawListing, AppError> {
+    match error.code() {
+        rar_rs::ErrorCode::WrongPassword | rar_rs::ErrorCode::Encrypted => {
+            if password_provided {
+                Err(AppError::wrong_password())
+            } else {
+                Ok(RawListing {
+                    entries: Vec::new(),
+                    password_required: true,
+                })
+            }
+        }
+        _ => Err(AppError::corrupt_archive()),
+    }
+}
+
+fn map_rar_read_error(error: rar_rs::RarError) -> AppError {
+    match error.code() {
+        rar_rs::ErrorCode::WrongPassword | rar_rs::ErrorCode::Encrypted => {
+            AppError::wrong_password()
+        }
+        _ => AppError::corrupt_archive(),
+    }
+}
+
+fn map_zip_error(error: ZipError) -> AppError {
+    match error {
+        ZipError::InvalidPassword => AppError::wrong_password(),
+        ZipError::UnsupportedArchive(message) if message == ZipError::PASSWORD_REQUIRED => {
+            AppError::password_required()
+        }
+        _ => AppError::corrupt_archive(),
+    }
 }
 
 fn list_tar_entries(path: &Path, gzip: bool) -> Result<Vec<RawArchiveEntry>, AppError> {

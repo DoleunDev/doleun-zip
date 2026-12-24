@@ -95,8 +95,8 @@ fn wait_for_conflict(rx: &Receiver<ConflictResolution>, cancel: &AtomicBool) -> 
 }
 
 #[tauri::command]
-pub fn list_archive(path: String) -> Result<ArchiveListing, AppError> {
-    list_archive_entries(Path::new(&path))
+pub fn list_archive(path: String, password: Option<String>) -> Result<ArchiveListing, AppError> {
+    list_archive_entries(Path::new(&path), password.as_deref())
 }
 
 #[tauri::command]

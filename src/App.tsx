@@ -1,11 +1,12 @@
 import { Fragment, useEffect, useMemo, useState } from 'react';
-import type {
-  ArchiveEntry,
-  ConflictAction,
-  ConflictPrompt,
-  ExtractProgress,
-  ExtractResult,
-  Gateway,
+import {
+  ArchiveError,
+  type ArchiveEntry,
+  type ConflictAction,
+  type ConflictPrompt,
+  type ExtractProgress,
+  type ExtractResult,
+  type Gateway,
 } from './contract';
 import { archiveDisplayName, defaultExtractDestination, formatSize } from './format';
 import { listChildren, type FolderChild } from './folderView';
@@ -26,6 +27,10 @@ interface ActiveJob {
   jobId: string;
 }
 
+type PasswordPrompt =
+  | { kind: 'open'; path: string }
+  | { kind: 'extract'; destination: string; entries: string[] | null };
+
 function createJobId(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
     return crypto.randomUUID();
@@ -35,6 +40,13 @@ function createJobId(): string {
 
 function errorMessage(caught: unknown, fallback: string): string {
   return caught instanceof Error ? caught.message : fallback;
+}
+
+function isPasswordError(caught: unknown): caught is ArchiveError {
+  return (
+    caught instanceof ArchiveError &&
+    (caught.code === 'password_required' || caught.code === 'wrong_password')
+  );
 }
 
 export function App({ gateway }: AppProps) {
@@ -49,6 +61,11 @@ export function App({ gateway }: AppProps) {
   const [conflictPrompt, setConflictPrompt] = useState<ConflictPrompt | null>(null);
   const [applyToAll, setApplyToAll] = useState(false);
   const [resolvingConflict, setResolvingConflict] = useState(false);
+  const [archivePassword, setArchivePassword] = useState<string | null>(null);
+  const [passwordPrompt, setPasswordPrompt] = useState<PasswordPrompt | null>(null);
+  const [passwordInput, setPasswordInput] = useState('');
+  const [passwordError, setPasswordError] = useState<string | null>(null);
+  const [passwordBusy, setPasswordBusy] = useState(false);
 
   useEffect(() => {
     applyTheme(theme);
@@ -60,21 +77,88 @@ export function App({ gateway }: AppProps) {
     [archive],
   );
 
+  function showPasswordPrompt(prompt: PasswordPrompt, error: string | null) {
+    setPasswordPrompt(prompt);
+    setPasswordInput('');
+    setPasswordError(error);
+    setPasswordBusy(false);
+  }
+
+  function closePasswordPrompt() {
+    setPasswordPrompt(null);
+    setPasswordInput('');
+    setPasswordError(null);
+    setPasswordBusy(false);
+  }
+
   async function handleOpen() {
     setError(null);
     setBusy(true);
+    let picked: string | null = null;
     try {
-      const picked = await gateway.pickArchive();
+      picked = await gateway.pickArchive();
       if (picked === null) return;
       const listing = await gateway.listArchive(picked);
+      if (listing.passwordRequired) {
+        setArchive(null);
+        setCompletion(null);
+        setArchivePassword(null);
+        showPasswordPrompt({ kind: 'open', path: picked }, null);
+        return;
+      }
       setArchive({ path: picked, entries: listing.entries, currentDir: [], selectedPaths: [] });
+      setArchivePassword(null);
       setCompletion(null);
+      closePasswordPrompt();
     } catch (caught) {
       setArchive(null);
       setCompletion(null);
+      setArchivePassword(null);
+      if (picked !== null && isPasswordError(caught)) {
+        showPasswordPrompt(
+          { kind: 'open', path: picked },
+          errorMessage(caught, '비밀번호를 입력해 주세요.'),
+        );
+        return;
+      }
       setError(errorMessage(caught, '파일을 열지 못했습니다.'));
     } finally {
       setBusy(false);
+    }
+  }
+
+  async function handlePasswordSubmit(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!passwordPrompt || passwordBusy) return;
+    if (passwordInput.length === 0) {
+      setPasswordError('비밀번호를 입력해 주세요.');
+      return;
+    }
+    const password = passwordInput;
+    const prompt = passwordPrompt;
+    setPasswordBusy(true);
+    setPasswordError(null);
+    try {
+      if (prompt.kind === 'open') {
+        const listing = await gateway.listArchive(prompt.path, password);
+        setArchive({
+          path: prompt.path,
+          entries: listing.entries,
+          currentDir: [],
+          selectedPaths: [],
+        });
+        setArchivePassword(password);
+        setCompletion(null);
+        closePasswordPrompt();
+        return;
+      }
+      setArchivePassword(password);
+      closePasswordPrompt();
+      await startExtraction(prompt.destination, prompt.entries, password);
+    } catch (caught) {
+      setPasswordBusy(false);
+      setPasswordInput('');
+      setPasswordError(errorMessage(caught, '비밀번호를 확인하지 못했습니다.'));
     }
   }
 
@@ -84,18 +168,23 @@ export function App({ gateway }: AppProps) {
     setResolvingConflict(false);
   }
 
-  async function startExtraction(destination: string, entries: string[] | null) {
+  async function startExtraction(
+    destination: string,
+    entries: string[] | null,
+    passwordOverride?: string,
+  ) {
     if (!archive || job !== null) return;
     setError(null);
     setCompletion(null);
     setCancelling(false);
     showConflictPrompt(null);
+    const password = passwordOverride ?? archivePassword;
     const jobId = createJobId();
     setJob({ jobId });
     setProgress({ jobId, completed: 0, total: 0, currentEntry: null });
     try {
       const result = await gateway.extractArchive(
-        { jobId, archivePath: archive.path, destination, entries },
+        { jobId, archivePath: archive.path, destination, entries, password },
         (update) => setProgress(update),
         (prompt) => showConflictPrompt(prompt),
       );
@@ -105,6 +194,14 @@ export function App({ gateway }: AppProps) {
     } catch (caught) {
       setJob(null);
       setProgress(null);
+      if (isPasswordError(caught)) {
+        setArchivePassword(null);
+        showPasswordPrompt(
+          { kind: 'extract', destination, entries },
+          errorMessage(caught, '비밀번호를 입력해 주세요.'),
+        );
+        return;
+      }
       setError(errorMessage(caught, '풀지 못했습니다.'));
     } finally {
       showConflictPrompt(null);
@@ -441,6 +538,52 @@ export function App({ gateway }: AppProps) {
         )}
         {archiveContent}
       </main>
+      {passwordPrompt !== null && (
+        <div className="dialog-backdrop">
+          <section
+            className="conflict-dialog password-dialog"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="password-title"
+          >
+            <h1 id="password-title">비밀번호가 필요합니다</h1>
+            <p>비밀번호로 보호된 압축 파일입니다. 비밀번호를 입력해 주세요.</p>
+            <form className="password-form" onSubmit={handlePasswordSubmit}>
+              <label className="password-label" htmlFor="password-input">
+                비밀번호
+              </label>
+              <input
+                id="password-input"
+                className="password-input"
+                type="password"
+                value={passwordInput}
+                onChange={(event) => setPasswordInput(event.target.value)}
+                disabled={passwordBusy}
+                autoComplete="off"
+                autoFocus
+              />
+              {passwordError !== null && (
+                <p className="password-error" role="alert">
+                  {passwordError}
+                </p>
+              )}
+              <div className="dialog-actions">
+                <button
+                  type="button"
+                  className="secondary-button"
+                  onClick={closePasswordPrompt}
+                  disabled={passwordBusy}
+                >
+                  취소
+                </button>
+                <button type="submit" className="primary-button" disabled={passwordBusy}>
+                  {passwordBusy ? '확인 중…' : '확인'}
+                </button>
+              </div>
+            </form>
+          </section>
+        </div>
+      )}
     </div>
   );
 }

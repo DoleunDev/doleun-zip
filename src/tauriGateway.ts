@@ -54,8 +54,8 @@ export function createTauriGateway(): Gateway {
       const selected = await open({ multiple: false, directory: true });
       return typeof selected === 'string' ? selected : null;
     },
-    async listArchive(path: string) {
-      return invokeOrThrow<ArchiveListing>('list_archive', { path });
+    async listArchive(path: string, password?: string) {
+      return invokeOrThrow<ArchiveListing>('list_archive', { path, password: password ?? null });
     },
     async extractArchive(
       request: ExtractRequest,

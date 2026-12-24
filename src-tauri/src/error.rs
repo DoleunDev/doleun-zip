@@ -9,6 +9,8 @@ pub enum ErrorCode {
     NameConflict,
     UnsafePath,
     ExtractionFailed,
+    PasswordRequired,
+    WrongPassword,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -65,6 +67,20 @@ impl AppError {
         Self {
             code: ErrorCode::ExtractionFailed,
             message: "처리 중인 이름 충돌이 없습니다.".to_string(),
+        }
+    }
+
+    pub fn password_required() -> Self {
+        Self {
+            code: ErrorCode::PasswordRequired,
+            message: "비밀번호가 필요한 압축 파일입니다. 비밀번호를 입력해 주세요.".to_string(),
+        }
+    }
+
+    pub fn wrong_password() -> Self {
+        Self {
+            code: ErrorCode::WrongPassword,
+            message: "비밀번호가 올바르지 않습니다. 다시 입력해 주세요.".to_string(),
         }
     }
 }

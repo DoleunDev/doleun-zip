@@ -406,6 +406,37 @@ button {
   accent-color: var(--accent);
 }
 
+.password-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.password-label {
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.password-input {
+  width: 100%;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-input);
+  background: var(--bg);
+  color: var(--ink);
+  font: inherit;
+  font-size: 14px;
+}
+
+.password-input:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.conflict-dialog .password-error {
+  color: var(--danger);
+}
+
 .dialog-actions {
   display: flex;
   flex-wrap: wrap;

@@ -5,6 +5,8 @@ export const ERROR_CODES = [
   'name_conflict',
   'unsafe_path',
   'extraction_failed',
+  'password_required',
+  'wrong_password',
   'unknown',
 ] as const;
 
@@ -18,6 +20,7 @@ export interface ArchiveEntry {
 
 export interface ArchiveListing {
   entries: ArchiveEntry[];
+  passwordRequired: boolean;
 }
 
 export interface ArchiveErrorPayload {
@@ -40,6 +43,7 @@ export interface ExtractRequest {
   archivePath: string;
   destination: string;
   entries: string[] | null;
+  password?: string | null;
 }
 
 export interface ExtractProgress {
@@ -75,7 +79,7 @@ export interface ConflictPrompt {
 export interface Gateway {
   pickArchive(): Promise<string | null>;
   pickFolder(): Promise<string | null>;
-  listArchive(path: string): Promise<ArchiveListing>;
+  listArchive(path: string, password?: string): Promise<ArchiveListing>;
   extractArchive(
     request: ExtractRequest,
     onProgress?: (progress: ExtractProgress) => void,

@@ -2,7 +2,6 @@ import {
   ArchiveError,
   type ArchiveEntry,
   type ArchiveErrorPayload,
-  type ArchiveListing,
   type ConflictPrompt,
   type ConflictResolution,
   type ExtractProgress,
@@ -15,7 +14,16 @@ export interface FakeArchiveFailure {
   error: ArchiveErrorPayload;
 }
 
-export type FakeArchive = ArchiveListing | FakeArchiveFailure;
+export interface FakeArchiveSuccess {
+  entries: ArchiveEntry[];
+  password?: string;
+  passwordRequiredForList?: boolean;
+}
+
+export type FakeArchive = FakeArchiveSuccess | FakeArchiveFailure;
+
+const PASSWORD_REQUIRED_MESSAGE = '비밀번호가 필요한 압축 파일입니다. 비밀번호를 입력해 주세요.';
+const WRONG_PASSWORD_MESSAGE = '비밀번호가 올바르지 않습니다. 다시 입력해 주세요.';
 
 export interface FakeExtractConfig {
   startError?: ArchiveErrorPayload;
@@ -98,7 +106,7 @@ export function createFakeGateway(config: FakeConfig = {}): Gateway {
     async pickFolder() {
       return config.pickFolder ?? null;
     },
-    async listArchive(path: string) {
+    async listArchive(path: string, password?: string) {
       const archive = archives[path];
       if (!archive) {
         throw new ArchiveError({ code: 'io_error', message: '파일을 읽을 수 없습니다.' });
@@ -106,7 +114,20 @@ export function createFakeGateway(config: FakeConfig = {}): Gateway {
       if ('error' in archive) {
         throw new ArchiveError(archive.error);
       }
-      return { entries: archive.entries.map((entry: ArchiveEntry) => ({ ...entry })) };
+      const entries = archive.entries.map((entry: ArchiveEntry) => ({ ...entry }));
+      if (archive.password) {
+        if (archive.passwordRequiredForList !== false) {
+          if (!password) {
+            return { entries: [], passwordRequired: true };
+          }
+          if (password !== archive.password) {
+            throw new ArchiveError({ code: 'wrong_password', message: WRONG_PASSWORD_MESSAGE });
+          }
+        } else if (password && password !== archive.password) {
+          throw new ArchiveError({ code: 'wrong_password', message: WRONG_PASSWORD_MESSAGE });
+        }
+      }
+      return { entries, passwordRequired: false };
     },
     async extractArchive(
       request: ExtractRequest,
@@ -128,6 +149,14 @@ export function createFakeGateway(config: FakeConfig = {}): Gateway {
       }
 
       const behavior = config.extract?.[request.archivePath] ?? {};
+      if (archive.password) {
+        if (!request.password) {
+          throw new ArchiveError({ code: 'password_required', message: PASSWORD_REQUIRED_MESSAGE });
+        }
+        if (request.password !== archive.password) {
+          throw new ArchiveError({ code: 'wrong_password', message: WRONG_PASSWORD_MESSAGE });
+        }
+      }
       if (behavior.startError) {
         throw new ArchiveError(behavior.startError);
       }

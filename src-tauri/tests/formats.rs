@@ -79,6 +79,7 @@ fn request(job_id: &str, archive: &Path, destination: &Path) -> ExtractRequest {
         archive_path: archive.to_string_lossy().to_string(),
         destination: destination.to_string_lossy().to_string(),
         entries: None,
+        password: None,
     }
 }
 
@@ -119,7 +120,8 @@ fn lists_entries_in_7z_rar_tar_tar_gz_and_gz_archives() {
 
     for (archive, expected) in all_cases {
         let listing =
-            doleun_zip_lib::commands::list_archive(archive.to_string_lossy().to_string()).unwrap();
+            doleun_zip_lib::commands::list_archive(archive.to_string_lossy().to_string(), None)
+                .unwrap();
         let mut actual: Vec<(String, u64)> = listing
             .entries
             .into_iter()
@@ -419,7 +421,8 @@ fn reports_distinct_korean_errors_for_corrupt_and_unsupported_archives() {
         let path = dir.join(name);
         fs::write(&path, b"not a valid archive").unwrap();
         let error =
-            doleun_zip_lib::commands::list_archive(path.to_string_lossy().to_string()).unwrap_err();
+            doleun_zip_lib::commands::list_archive(path.to_string_lossy().to_string(), None)
+                .unwrap_err();
         assert_eq!(error.code, ErrorCode::CorruptArchive, "archive: {name}");
         assert!(
             error.message.contains("손상"),
@@ -432,15 +435,18 @@ fn reports_distinct_korean_errors_for_corrupt_and_unsupported_archives() {
     let mut gzip_bytes = vec![0x1f, 0x8b, 0x08, 0, 0, 0, 0, 0, 0, 0xff];
     gzip_bytes.extend_from_slice(&[0u8; 32]);
     fs::write(&corrupt_gzip_body, gzip_bytes).unwrap();
-    let error =
-        doleun_zip_lib::commands::list_archive(corrupt_gzip_body.to_string_lossy().to_string())
-            .unwrap_err();
+    let error = doleun_zip_lib::commands::list_archive(
+        corrupt_gzip_body.to_string_lossy().to_string(),
+        None,
+    )
+    .unwrap_err();
     assert_eq!(error.code, ErrorCode::CorruptArchive);
 
     let unsupported = dir.join("book.alz");
     fs::write(&unsupported, b"ALZ").unwrap();
-    let error = doleun_zip_lib::commands::list_archive(unsupported.to_string_lossy().to_string())
-        .unwrap_err();
+    let error =
+        doleun_zip_lib::commands::list_archive(unsupported.to_string_lossy().to_string(), None)
+            .unwrap_err();
     assert_eq!(error.code, ErrorCode::UnsupportedFormat);
     assert!(error.message.contains("지원하지 않는"));
 

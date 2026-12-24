@@ -122,7 +122,7 @@ fn lists_utf8_zip_entries_with_dirs_sizes_and_normalized_paths() {
     let zip_path = dir.join("sample.zip");
     write_utf8_zip(&zip_path);
 
-    let listing = list_archive(zip_path.to_string_lossy().to_string()).unwrap();
+    let listing = list_archive(zip_path.to_string_lossy().to_string(), None).unwrap();
     let mut entries = listing.entries;
     entries.sort_by(|a, b| a.path.cmp(&b.path));
 
@@ -148,7 +148,7 @@ fn decodes_cp949_korean_file_names_without_utf8_flag() {
     let zip_path = dir.join("korean.zip");
     write_cp949_zip(&zip_path);
 
-    let listing = list_archive(zip_path.to_string_lossy().to_string()).unwrap();
+    let listing = list_archive(zip_path.to_string_lossy().to_string(), None).unwrap();
     assert_eq!(listing.entries.len(), 1);
     assert_eq!(listing.entries[0].path, "한글.txt");
     assert_eq!(listing.entries[0].size, 2);
@@ -163,7 +163,7 @@ fn decodes_utf8_name_when_language_encoding_flag_is_set() {
     let zip_path = dir.join("utf8-flag.zip");
     write_utf8_flag_zip(&zip_path);
 
-    let listing = list_archive(zip_path.to_string_lossy().to_string()).unwrap();
+    let listing = list_archive(zip_path.to_string_lossy().to_string(), None).unwrap();
     assert_eq!(listing.entries.len(), 1);
     assert_eq!(listing.entries[0].path, "한글.txt");
 
@@ -176,7 +176,7 @@ fn serializes_contract_payload_in_camel_case_json() {
     let zip_path = dir.join("sample.zip");
     write_utf8_zip(&zip_path);
 
-    let listing = list_archive(zip_path.to_string_lossy().to_string()).unwrap();
+    let listing = list_archive(zip_path.to_string_lossy().to_string(), None).unwrap();
     let value = serde_json::to_value(&listing).unwrap();
     let readme = value["entries"]
         .as_array()
@@ -189,7 +189,7 @@ fn serializes_contract_payload_in_camel_case_json() {
 
     let unsupported_path = dir.join("book.alz");
     fs::write(&unsupported_path, b"ALZ").unwrap();
-    let error = list_archive(unsupported_path.to_string_lossy().to_string()).unwrap_err();
+    let error = list_archive(unsupported_path.to_string_lossy().to_string(), None).unwrap_err();
     let error_value = serde_json::to_value(&error).unwrap();
     assert_eq!(error_value["code"], "unsupported_format");
     assert_eq!(
@@ -206,7 +206,7 @@ fn rejects_unsupported_extension_with_typed_error() {
     let path = dir.join("book.alz");
     fs::write(&path, b"ALZ not supported yet").unwrap();
 
-    let err = list_archive(path.to_string_lossy().to_string()).unwrap_err();
+    let err = list_archive(path.to_string_lossy().to_string(), None).unwrap_err();
     assert_eq!(err.code, ErrorCode::UnsupportedFormat);
 
     let _ = fs::remove_dir_all(&dir);
@@ -218,7 +218,7 @@ fn rejects_corrupt_zip_with_typed_error() {
     let path = dir.join("broken.zip");
     fs::write(&path, b"not really a zip").unwrap();
 
-    let err = list_archive(path.to_string_lossy().to_string()).unwrap_err();
+    let err = list_archive(path.to_string_lossy().to_string(), None).unwrap_err();
     assert_eq!(err.code, ErrorCode::CorruptArchive);
 
     let _ = fs::remove_dir_all(&dir);
@@ -229,7 +229,7 @@ fn rejects_missing_file_with_io_error() {
     let dir = temp_dir("missing");
     let path = dir.join("nope.zip");
 
-    let err = list_archive(path.to_string_lossy().to_string()).unwrap_err();
+    let err = list_archive(path.to_string_lossy().to_string(), None).unwrap_err();
     assert_eq!(err.code, ErrorCode::IoError);
 
     let _ = fs::remove_dir_all(&dir);
