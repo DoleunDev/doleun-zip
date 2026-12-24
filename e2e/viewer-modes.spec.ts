@@ -130,4 +130,34 @@ test('두 장 보기 방향을 오른쪽→왼쪽으로 바꾸면 배치와 넘�
 
   await page.keyboard.press('ArrowRight');
   await expect(viewer.getByLabel('페이지 위치')).toHaveText('1-2 / 4');
+
+  await viewer.getByRole('button', { name: '다음 이미지' }).click();
+  await expect(viewer.getByLabel('페이지 위치')).toHaveText('3-4 / 4');
+  await viewer.getByRole('button', { name: '이전 이미지' }).click();
+  await expect(viewer.getByLabel('페이지 위치')).toHaveText('1-2 / 4');
+});
+
+test('세로 스크롤로 바꾸면 현재 페이지 위치를 유지한다', async ({ page }) => {
+  await setupFake(page);
+  const viewer = await openViewer(page);
+
+  await page.keyboard.press('ArrowRight');
+  await page.keyboard.press('ArrowRight');
+  await expect(viewer.getByLabel('페이지 위치')).toHaveText('3 / 4');
+
+  await viewer.getByRole('button', { name: '세로 스크롤' }).click();
+  await expect(viewer.getByLabel('페이지 위치')).toHaveText('3 / 4');
+  await expect
+    .poll(() => viewer.locator('.viewer-scroll').evaluate((element) => element.scrollTop))
+    .toBeGreaterThan(0);
+  await expect
+    .poll(() =>
+      viewer.getByRole('img', { name: '3.png' }).evaluate((element) => {
+        const rect = element.getBoundingClientRect();
+        const container = element.closest('.viewer-scroll')!.getBoundingClientRect();
+        return rect.top >= container.top - 2 && rect.top < container.bottom;
+      }),
+    )
+    .toBe(true);
+  await expect(viewer.getByLabel('페이지 위치')).toHaveText('3 / 4');
 });

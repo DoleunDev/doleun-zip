@@ -309,6 +309,28 @@ fn inspect_paths_reports_file_and_folder_information() {
 }
 
 #[test]
+fn reports_creation_specific_errors_for_output_folders() {
+    let dir = temp_dir("output-dir");
+    let source = dir.join("a.txt");
+    write_file(&source, b"a");
+    let output = dir.join("out.zip");
+    fs::create_dir_all(&output).unwrap();
+    let cancel = AtomicBool::new(false);
+
+    let error = create_zip_with_conflict(
+        &request("job-output-dir", &output, &[&source], None),
+        &cancel,
+        |_| {},
+        |_| panic!("an existing folder must not prompt for overwrite"),
+    )
+    .unwrap_err();
+    assert_eq!(error.code, ErrorCode::NameConflict);
+    assert!(error.message.contains("압축하기"));
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn serializes_create_contract_payloads_in_camel_case_json() {
     let dir = temp_dir("contract");
     let source = dir.join("a.txt");

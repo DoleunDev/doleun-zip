@@ -64,6 +64,27 @@ impl AppError {
         }
     }
 
+    pub fn creation_failed() -> Self {
+        Self {
+            code: ErrorCode::ExtractionFailed,
+            message: "압축하는 중 오류가 발생했습니다.".to_string(),
+        }
+    }
+
+    pub fn save_failed() -> Self {
+        Self {
+            code: ErrorCode::IoError,
+            message: "압축 파일을 저장할 수 없습니다.".to_string(),
+        }
+    }
+
+    pub fn output_conflict() -> Self {
+        Self {
+            code: ErrorCode::NameConflict,
+            message: "같은 이름의 항목이 이미 있어 압축하기를 중단했습니다.".to_string(),
+        }
+    }
+
     pub fn conflict_not_pending() -> Self {
         Self {
             code: ErrorCode::ExtractionFailed,

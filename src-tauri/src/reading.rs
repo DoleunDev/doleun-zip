@@ -89,5 +89,11 @@ pub fn save_reading_position(
     }
     let bytes = serde_json::to_vec_pretty(&serde_json::Value::Object(entries))
         .map_err(|_| AppError::io_error())?;
-    fs::write(file, bytes).map_err(|_| AppError::io_error())
+    let temp = file.with_extension("json.tmp");
+    fs::write(&temp, bytes).map_err(|_| AppError::io_error())?;
+    if fs::rename(&temp, file).is_err() {
+        let _ = fs::remove_file(&temp);
+        return Err(AppError::io_error());
+    }
+    Ok(())
 }

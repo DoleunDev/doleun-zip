@@ -10,17 +10,7 @@ export function formatSize(bytes: number): string {
 }
 
 export function defaultExtractDestination(archivePath: string): string {
-  const separator = Math.max(archivePath.lastIndexOf('\\'), archivePath.lastIndexOf('/'));
-  const directory = separator >= 0 ? archivePath.slice(0, separator + 1) : '';
-  const fileName = separator >= 0 ? archivePath.slice(separator + 1) : archivePath;
-  let stem = fileName;
-  if (fileName.toLowerCase().endsWith('.tar.gz')) {
-    stem = fileName.slice(0, -7);
-  } else {
-    const dot = fileName.lastIndexOf('.');
-    stem = dot > 0 ? fileName.slice(0, dot) : fileName;
-  }
-  return `${directory}${stem}`;
+  return `${directoryName(archivePath)}${fileStem(archiveDisplayName(archivePath))}`;
 }
 
 export function directoryName(path: string): string {

@@ -38,6 +38,7 @@ interface ViewerPageProps {
   image: ViewerImage;
   fitMode: FitMode;
   cacheRef: RefObject<Map<string, Promise<Uint8Array>>>;
+  onMediaReady?: () => void;
 }
 
 function ViewerPage({
@@ -47,10 +48,13 @@ function ViewerPage({
   image,
   fitMode,
   cacheRef,
+  onMediaReady,
 }: ViewerPageProps) {
   const [imageUrl, setImageUrl] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const mediaReadyRef = useRef(onMediaReady);
+  mediaReadyRef.current = onMediaReady;
 
   useEffect(() => {
     let cancelled = false;
@@ -74,6 +78,7 @@ function ViewerPage({
         objectUrl = URL.createObjectURL(blob);
         setImageUrl(objectUrl);
         setLoading(false);
+        mediaReadyRef.current?.();
       })
       .catch((caught: unknown) => {
         if (cancelled) return;
@@ -82,6 +87,7 @@ function ViewerPage({
         }
         setLoadError(caught instanceof Error ? caught.message : '이미지를 읽지 못했습니다.');
         setLoading(false);
+        mediaReadyRef.current?.();
       });
     return () => {
       cancelled = true;
@@ -103,7 +109,11 @@ function ViewerPage({
           data-fit={fitMode}
           src={imageUrl}
           alt={image.name}
-          onError={() => setLoadError('이미지를 표시하지 못했습니다.')}
+          onLoad={() => mediaReadyRef.current?.()}
+          onError={() => {
+            setLoadError('이미지를 표시하지 못했습니다.');
+            mediaReadyRef.current?.();
+          }}
         />
       )}
     </>
@@ -129,6 +139,8 @@ export function Viewer({
   const cacheRef = useRef<Map<string, Promise<Uint8Array>>>(new Map());
   const positionCallbackRef = useRef(onPositionChange);
   positionCallbackRef.current = onPositionChange;
+  const verticalTargetRef = useRef<number | null>(null);
+  const programmaticScrollTopRef = useRef<number | null>(null);
 
   const current = images[index];
   const spreadStart = mode === 'double' ? index - (index % 2) : index;
@@ -145,15 +157,30 @@ export function Viewer({
     positionCallbackRef.current?.({ entryPath: current.path, page: index + 1 });
   }, [current, index]);
 
-  useEffect(() => {
-    if (mode !== 'vertical') return;
+  function scrollVerticalTo(pageIndex: number) {
     const container = scrollRef.current;
     if (!container) return;
-    const target = container.querySelector<HTMLElement>(`[data-page-index="${index}"]`);
+    const target = container.querySelector<HTMLElement>(`[data-page-index="${pageIndex}"]`);
     if (!target) return;
     const delta = target.getBoundingClientRect().top - container.getBoundingClientRect().top;
     container.scrollTop += delta;
+    programmaticScrollTopRef.current = container.scrollTop;
+  }
+
+  useEffect(() => {
+    if (mode !== 'vertical') {
+      verticalTargetRef.current = null;
+      programmaticScrollTopRef.current = null;
+      return;
+    }
+    verticalTargetRef.current = index;
+    scrollVerticalTo(index);
   }, [mode]);
+
+  function handleVerticalMediaReady() {
+    if (mode !== 'vertical' || verticalTargetRef.current === null) return;
+    scrollVerticalTo(verticalTargetRef.current);
+  }
 
   function changeMode(next: ViewMode) {
     if (next === mode) return;
@@ -205,22 +232,27 @@ export function Viewer({
     if (mode !== 'vertical') return;
     const container = scrollRef.current;
     if (!container) return;
+    if (
+      verticalTargetRef.current !== null &&
+      programmaticScrollTopRef.current !== null &&
+      Math.abs(container.scrollTop - programmaticScrollTopRef.current) <= 2
+    ) {
+      return;
+    }
+    verticalTargetRef.current = null;
+    programmaticScrollTopRef.current = null;
     const pages = container.querySelectorAll<HTMLElement>('[data-page-index]');
     if (pages.length === 0) return;
-    const containerRect = container.getBoundingClientRect();
-    const viewportCenter = containerRect.top + containerRect.height / 2;
-    let bestIndex = index;
-    let bestDistance = Number.POSITIVE_INFINITY;
-    pages.forEach((page, fallbackIndex) => {
+    const anchor = container.getBoundingClientRect().top + 1;
+    let bestIndex = Number(pages[pages.length - 1].dataset.pageIndex ?? pages.length - 1);
+    for (const page of pages) {
       const rect = page.getBoundingClientRect();
-      const center = (rect.top + rect.bottom) / 2;
-      const distance = Math.abs(center - viewportCenter);
-      if (distance < bestDistance) {
-        bestDistance = distance;
+      if (rect.bottom > anchor) {
         const raw = Number(page.dataset.pageIndex);
-        bestIndex = Number.isFinite(raw) ? raw : fallbackIndex;
+        bestIndex = Number.isFinite(raw) ? raw : bestIndex;
+        break;
       }
-    });
+    }
     if (bestIndex !== index) {
       setIndex(bestIndex);
     }
@@ -269,6 +301,10 @@ export function Viewer({
         ? `${end} / ${images.length}`
         : `${start + 1}-${end} / ${images.length}`;
   }
+
+  const reverseDouble = mode === 'double' && doublePageDirection === 'right_to_left';
+  const leftIsNext = reverseDouble;
+  const rightIsNext = !reverseDouble;
 
   const previousDisabled =
     mode === 'double' ? spreadStart === 0 : index === 0 || images.length === 0;
@@ -353,6 +389,7 @@ export function Viewer({
                   image={image}
                   fitMode={fitMode}
                   cacheRef={cacheRef}
+                  onMediaReady={handleVerticalMediaReady}
                 />
               </div>
             ))}
@@ -363,9 +400,9 @@ export function Viewer({
           <button
             type="button"
             className="viewer-nav viewer-prev"
-            aria-label="이전 이미지"
-            onClick={goPrevious}
-            disabled={previousDisabled}
+            aria-label={leftIsNext ? '다음 이미지' : '이전 이미지'}
+            onClick={leftIsNext ? goNext : goPrevious}
+            disabled={leftIsNext ? nextDisabled : previousDisabled}
           >
             ‹
           </button>
@@ -399,9 +436,9 @@ export function Viewer({
           <button
             type="button"
             className="viewer-nav viewer-next"
-            aria-label="다음 이미지"
-            onClick={goNext}
-            disabled={nextDisabled}
+            aria-label={rightIsNext ? '다음 이미지' : '이전 이미지'}
+            onClick={rightIsNext ? goNext : goPrevious}
+            disabled={rightIsNext ? nextDisabled : previousDisabled}
           >
             ›
           </button>

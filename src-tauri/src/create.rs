@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::{self, BufWriter, Read, Write};
 use std::num::Wrapping;
@@ -9,9 +10,7 @@ use flate2::write::DeflateEncoder;
 use flate2::Compression;
 use serde::{Deserialize, Serialize};
 
-use crate::conflict::{
-    apply_conflict_action, unique_path, ConflictAction, ConflictPrompt, ConflictResolution,
-};
+use crate::conflict::{apply_conflict_action, ConflictAction, ConflictPrompt, ConflictResolution};
 use crate::error::AppError;
 
 #[derive(Debug, Clone, Deserialize)]
@@ -83,23 +82,32 @@ struct PlannedEntry {
     is_dir: bool,
 }
 
-fn collect_source(source: &Path, entries: &mut Vec<PlannedEntry>) -> Result<(), AppError> {
+fn collect_source(
+    source: &Path,
+    entries: &mut Vec<PlannedEntry>,
+    visited: &mut HashSet<PathBuf>,
+) -> Result<(), AppError> {
     let name = source
         .file_name()
         .map(|value| value.to_string_lossy().into_owned())
         .filter(|value| !value.is_empty())
-        .ok_or_else(AppError::io_error)?;
-    collect_entry(source, &name, entries)
+        .ok_or_else(AppError::creation_failed)?;
+    collect_entry(source, &name, entries, visited)
 }
 
 fn collect_entry(
     path: &Path,
     archive_name: &str,
     entries: &mut Vec<PlannedEntry>,
+    visited: &mut HashSet<PathBuf>,
 ) -> Result<(), AppError> {
     let metadata = fs::metadata(path).map_err(|_| AppError::io_error())?;
     let archive_name = archive_name.replace('\\', "/");
     if metadata.is_dir() {
+        let canonical = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        if !visited.insert(canonical) {
+            return Ok(());
+        }
         let dir_name = format!("{}/", archive_name.trim_end_matches('/'));
         entries.push(PlannedEntry {
             fs_path: None,
@@ -119,7 +127,7 @@ fn collect_entry(
             }
             let child_archive_name =
                 format!("{}/{}", archive_name.trim_end_matches('/'), child_name);
-            collect_entry(&child.path(), &child_archive_name, entries)?;
+            collect_entry(&child.path(), &child_archive_name, entries, visited)?;
         }
     } else {
         entries.push(PlannedEntry {
@@ -147,18 +155,22 @@ where
         .and_then(|name| name.to_str())
         .is_none()
     {
-        return Err(AppError::io_error());
+        return Err(AppError::save_failed());
+    }
+    if original_output.exists() && original_output.is_dir() {
+        return Err(AppError::output_conflict());
     }
 
     let mut entries = Vec::new();
+    let mut visited = HashSet::new();
     for source in &request.sources {
         if source.is_empty() {
             continue;
         }
-        collect_source(Path::new(source), &mut entries)?;
+        collect_source(Path::new(source), &mut entries, &mut visited)?;
     }
     if entries.is_empty() {
-        return Err(AppError::io_error());
+        return Err(AppError::creation_failed());
     }
 
     let password = request
@@ -186,22 +198,19 @@ where
             apply_conflict_action(&original_output, resolution.action, |path| path.exists())
                 .unwrap_or_else(|| original_output.clone());
         if final_output.exists() && final_output.is_dir() {
-            return Err(AppError::name_conflict());
+            return Err(AppError::output_conflict());
         }
-    }
-    if final_output.exists() && final_output.is_dir() {
-        return Err(AppError::name_conflict());
     }
 
     let parent = final_output
         .parent()
         .filter(|path| !path.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
-    fs::create_dir_all(parent).map_err(|_| AppError::io_error())?;
+    fs::create_dir_all(parent).map_err(|_| AppError::save_failed())?;
     let file_name = final_output
         .file_name()
         .map(|value| value.to_string_lossy().into_owned())
-        .ok_or_else(AppError::io_error)?;
+        .ok_or_else(AppError::save_failed)?;
     let temp_path = parent.join(format!(".{}.{}.partial", file_name, request.job_id));
 
     let total = entries.iter().filter(|entry| !entry.is_dir).count() as u32;
@@ -224,19 +233,13 @@ where
 
     match outcome {
         WriteOutcome::Completed => {
-            if final_output.exists() {
-                if final_output.is_dir() {
-                    let _ = fs::remove_file(&temp_path);
-                    return Err(AppError::name_conflict());
-                }
-                fs::remove_file(&final_output).map_err(|_| {
-                    let _ = fs::remove_file(&temp_path);
-                    AppError::io_error()
-                })?;
+            if final_output.exists() && final_output.is_dir() {
+                let _ = fs::remove_file(&temp_path);
+                return Err(AppError::output_conflict());
             }
             if fs::rename(&temp_path, &final_output).is_err() {
                 let _ = fs::remove_file(&temp_path);
-                return Err(AppError::io_error());
+                return Err(AppError::save_failed());
             }
             Ok(result_for(
                 &final_output,
@@ -308,7 +311,7 @@ fn write_archive<F: FnMut(CreateProgress)>(
 ) -> WriteOutcome {
     let file = match File::create(temp_path) {
         Ok(file) => file,
-        Err(_) => return WriteOutcome::Failed(AppError::io_error()),
+        Err(_) => return WriteOutcome::Failed(AppError::save_failed()),
     };
     let mut zip = ZipBuilder::new(BufWriter::new(file), password);
     let mut buffer = Vec::new();
@@ -337,7 +340,7 @@ fn write_archive<F: FnMut(CreateProgress)>(
             .add_entry(&entry.archive_name, entry.is_dir, data)
             .is_err()
         {
-            return WriteOutcome::Failed(AppError::io_error());
+            return WriteOutcome::Failed(AppError::creation_failed());
         }
         if !entry.is_dir {
             progress.completed += 1;
@@ -351,11 +354,11 @@ fn write_archive<F: FnMut(CreateProgress)>(
     match zip.finish() {
         Ok(mut writer) => {
             if writer.flush().is_err() {
-                return WriteOutcome::Failed(AppError::io_error());
+                return WriteOutcome::Failed(AppError::save_failed());
             }
             WriteOutcome::Completed
         }
-        Err(_) => WriteOutcome::Failed(AppError::io_error()),
+        Err(_) => WriteOutcome::Failed(AppError::save_failed()),
     }
 }
 
@@ -597,8 +600,4 @@ fn put_u16(out: &mut Vec<u8>, value: u16) {
 
 fn put_u32(out: &mut Vec<u8>, value: u32) {
     out.extend_from_slice(&value.to_le_bytes());
-}
-
-pub fn unique_output_path(path: &Path) -> PathBuf {
-    unique_path(path)
 }

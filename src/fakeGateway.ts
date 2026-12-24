@@ -201,6 +201,18 @@ function sleep(ms: number): Promise<void> {
 
 export function createFakeGateway(config: FakeConfig = {}): Gateway {
   const archives = config.archives ?? {};
+  const archiveIndex = new Map(
+    Object.entries(archives).map(([path, archive]) => [path.toLowerCase(), archive]),
+  );
+  const getArchive = (path: string) => archiveIndex.get(path.toLowerCase());
+  const getExtractConfig = (path: string): FakeExtractConfig => {
+    if (!config.extract) return {};
+    if (config.extract[path]) return config.extract[path];
+    const match = Object.keys(config.extract).find(
+      (key) => key.toLowerCase() === path.toLowerCase(),
+    );
+    return match ? config.extract[match] : {};
+  };
   const cancelled = new Set<string>();
   const pendingConflicts = new Map<string, (resolution: ConflictResolution) => void>();
   const existingOutputs = new Set(
@@ -233,7 +245,7 @@ export function createFakeGateway(config: FakeConfig = {}): Gateway {
       return config.pickFolder ?? null;
     },
     async listArchive(path: string, password?: string) {
-      const archive = archives[path];
+      const archive = getArchive(path);
       if (!archive) {
         throw new ArchiveError({ code: 'io_error', message: '파일을 읽을 수 없습니다.' });
       }
@@ -262,7 +274,7 @@ export function createFakeGateway(config: FakeConfig = {}): Gateway {
         entryPath,
         password: password ?? null,
       });
-      const archive = archives[path];
+      const archive = getArchive(path);
       if (!archive) {
         throw new ArchiveError({ code: 'io_error', message: '파일을 읽을 수 없습니다.' });
       }
@@ -294,7 +306,7 @@ export function createFakeGateway(config: FakeConfig = {}): Gateway {
         entries: request.entries === null ? null : [...request.entries],
       });
 
-      const archive = archives[request.archivePath];
+      const archive = getArchive(request.archivePath);
       if (!archive) {
         throw new ArchiveError({ code: 'io_error', message: '파일을 읽을 수 없습니다.' });
       }
@@ -302,7 +314,7 @@ export function createFakeGateway(config: FakeConfig = {}): Gateway {
         throw new ArchiveError(archive.error);
       }
 
-      const behavior = config.extract?.[request.archivePath] ?? {};
+      const behavior = getExtractConfig(request.archivePath);
       if (archive.password) {
         if (!request.password) {
           throw new ArchiveError({ code: 'password_required', message: PASSWORD_REQUIRED_MESSAGE });
@@ -507,14 +519,15 @@ export function createFakeGateway(config: FakeConfig = {}): Gateway {
       }
     },
     async inspectPaths(paths: string[]) {
-      const folders = new Set(config.folders ?? []);
-      const files = new Set(config.files ?? []);
+      const folders = new Set((config.folders ?? []).map((path) => path.toLowerCase()));
+      const files = new Set((config.files ?? []).map((path) => path.toLowerCase()));
       return paths.map((path): PathInfo => {
         const name = archiveDisplayName(path);
+        const key = path.toLowerCase();
         let isDir: boolean;
-        if (folders.has(path)) {
+        if (folders.has(key)) {
           isDir = true;
-        } else if (Object.hasOwn(archives, path) || files.has(path) || isArchiveName(name)) {
+        } else if (getArchive(path) !== undefined || files.has(key) || isArchiveName(name)) {
           isDir = false;
         } else {
           isDir = true;
@@ -552,7 +565,7 @@ export function createFakeGateway(config: FakeConfig = {}): Gateway {
     async getReadingPosition(archivePath: string) {
       const record = loadStoredPositions()[archivePath.toLowerCase()];
       if (!record) return null;
-      const current = fingerprint(archives[archivePath]);
+      const current = fingerprint(getArchive(archivePath));
       if (!current) return null;
       if (
         record.archiveSize !== current.archiveSize ||
@@ -565,7 +578,7 @@ export function createFakeGateway(config: FakeConfig = {}): Gateway {
       return { entryPath: record.entryPath, page: record.page } satisfies ReadingPosition;
     },
     async saveReadingPosition(archivePath: string, position: ReadingPosition) {
-      const current = fingerprint(archives[archivePath]);
+      const current = fingerprint(getArchive(archivePath));
       if (!current || !position.entryPath || !(position.page > 0)) {
         throw new ArchiveError({ code: 'io_error', message: '읽던 위치를 저장하지 못했습니다.' });
       }

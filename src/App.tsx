@@ -59,7 +59,6 @@ interface ActiveJob {
 interface ZipDraft {
   sources: string[];
   parentDir: string;
-  defaultName: string;
 }
 
 interface ContinueTarget {
@@ -106,7 +105,8 @@ function resolveContinueTarget(
   const images = listChildren(entries, dir)
     .filter((child) => !child.isDir && isImageName(child.name))
     .map((child) => ({ path: child.path, name: child.name }));
-  const startIndex = images.findIndex((image) => image.path === position.entryPath);
+  const wanted = position.entryPath.toLowerCase();
+  const startIndex = images.findIndex((image) => image.path.toLowerCase() === wanted);
   if (startIndex < 0) return null;
   return { dir, images, startIndex, page: startIndex + 1 };
 }
@@ -114,6 +114,27 @@ function resolveContinueTarget(
 function revealTargetForOutput(outputPath: string): string {
   const dir = directoryName(outputPath).replace(/[\\/]+$/, '');
   return dir.length > 0 ? dir : outputPath;
+}
+
+const INVALID_FILE_NAME_CHARS = /[<>:"/\\|?*\u0000-\u001f]/;
+
+function safeZipStem(raw: string, fallback: string): string {
+  const cleaned = raw
+    .replace(/[<>:"/\\|?*\u0000-\u001f]/g, '')
+    .trim()
+    .replace(/[. ]+$/g, '');
+  return cleaned.length > 0 ? cleaned : fallback;
+}
+
+function isInvalidZipFileName(name: string): boolean {
+  return (
+    name.length === 0 ||
+    name === '.' ||
+    name === '..' ||
+    INVALID_FILE_NAME_CHARS.test(name) ||
+    /[. ]$/.test(name) ||
+    /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)/i.test(name)
+  );
 }
 
 export function App({ gateway, initialSettings }: AppProps) {
@@ -156,6 +177,7 @@ export function App({ gateway, initialSettings }: AppProps) {
   const [resolvingCreateConflict, setResolvingCreateConflict] = useState(false);
 
   const archivePathRef = useRef<string | null>(null);
+  const readingPositionTokenRef = useRef(0);
   const dropHandlerRef = useRef<(paths: string[]) => void>(() => undefined);
 
   useEffect(() => {
@@ -229,14 +251,28 @@ export function App({ gateway, initialSettings }: AppProps) {
   }
 
   function loadReadingPosition(path: string) {
+    const token = ++readingPositionTokenRef.current;
     gateway
       .getReadingPosition(path)
       .then((position) => {
-        if (archivePathRef.current === path) setReadingPosition(position);
+        if (archivePathRef.current === path && readingPositionTokenRef.current === token) {
+          setReadingPosition(position);
+        }
       })
       .catch(() => {
-        if (archivePathRef.current === path) setReadingPosition(null);
+        if (archivePathRef.current === path && readingPositionTokenRef.current === token) {
+          setReadingPosition(null);
+        }
       });
+  }
+
+  function clearOpenedArchive() {
+    archivePathRef.current = null;
+    readingPositionTokenRef.current += 1;
+    setArchive(null);
+    setCompletion(null);
+    setArchivePassword(null);
+    setReadingPosition(null);
   }
 
   function applyOpenedArchive(path: string, entries: ArchiveEntry[], password: string | null) {
@@ -259,22 +295,14 @@ export function App({ gateway, initialSettings }: AppProps) {
     try {
       const listing = await gateway.listArchive(path);
       if (listing.passwordRequired) {
-        archivePathRef.current = null;
-        setArchive(null);
-        setCompletion(null);
-        setArchivePassword(null);
-        setReadingPosition(null);
+        clearOpenedArchive();
         showPasswordPrompt({ kind: 'open', path }, null);
         return;
       }
       applyOpenedArchive(path, listing.entries, null);
       closePasswordPrompt();
     } catch (caught) {
-      archivePathRef.current = null;
-      setArchive(null);
-      setCompletion(null);
-      setArchivePassword(null);
-      setReadingPosition(null);
+      clearOpenedArchive();
       if (isPasswordError(caught)) {
         showPasswordPrompt(
           { kind: 'open', path },
@@ -439,6 +467,9 @@ export function App({ gateway, initialSettings }: AppProps) {
     setResolvingConflict(true);
     try {
       await gateway.resolveConflict(job.jobId, { action, applyAll: applyToAll });
+      setResolvingConflict(false);
+      setConflictPrompt(null);
+      setApplyToAll(false);
     } catch (caught) {
       setResolvingConflict(false);
       setError(errorMessage(caught, '충돌 처리 방법을 적용하지 못했습니다.'));
@@ -512,6 +543,8 @@ export function App({ gateway, initialSettings }: AppProps) {
     setResolvingCreateConflict(true);
     try {
       await gateway.resolveConflict(createJob.jobId, { action, applyAll: false });
+      setResolvingCreateConflict(false);
+      setCreateConflictPrompt(null);
     } catch (caught) {
       setResolvingCreateConflict(false);
       setError(errorMessage(caught, '충돌 처리 방법을 적용하지 못했습니다.'));
@@ -539,14 +572,14 @@ export function App({ gateway, initialSettings }: AppProps) {
     } catch (caught) {
       setCreateJob(null);
       setCreateProgress(null);
-      setError(errorMessage(caught, '압축하지 못했습니다.'));
+      setError(errorMessage(caught, '압축하기를 완료하지 못했습니다.'));
     } finally {
       showCreateConflictPrompt(null);
     }
   }
 
   function openZipDialog(sources: string[], parentDir: string, defaultName: string) {
-    setZipDraft({ sources, parentDir, defaultName });
+    setZipDraft({ sources, parentDir });
     setZipName(defaultName);
     setZipPassword('');
     setZipPasswordConfirm('');
@@ -579,15 +612,15 @@ export function App({ gateway, initialSettings }: AppProps) {
         return;
       }
       const first = infos[0];
-      let defaultName: string;
+      let stem: string;
       if (infos.length === 1 && first.isDir) {
-        defaultName = `${first.name}.zip`;
+        stem = safeZipStem(first.name, 'archive');
       } else if (infos.length > 1) {
-        const parent = parentFolderName(first.path);
-        defaultName = `${parent || 'archive'}.zip`;
+        stem = safeZipStem(parentFolderName(first.path), 'archive');
       } else {
-        defaultName = `${fileStem(first.name)}.zip`;
+        stem = safeZipStem(fileStem(first.name), 'archive');
       }
+      const defaultName = `${stem}.zip`;
       openZipDialog(
         infos.map((info) => info.path),
         directoryName(first.path),
@@ -627,13 +660,12 @@ export function App({ gateway, initialSettings }: AppProps) {
     event.preventDefault();
     if (!zipDraft) return;
     const trimmedName = zipName.trim();
-    if (
-      trimmedName.length === 0 ||
-      /[\\/]/.test(trimmedName) ||
-      trimmedName === '.' ||
-      trimmedName === '..'
-    ) {
+    if (trimmedName.length === 0) {
       setZipError('압축 파일 이름을 입력해 주세요.');
+      return;
+    }
+    if (isInvalidZipFileName(trimmedName)) {
+      setZipError('사용할 수 없는 문자가 있거나 올바르지 않은 이름입니다.');
       return;
     }
     const finalName = /\.zip$/i.test(trimmedName) ? trimmedName : `${trimmedName}.zip`;
@@ -662,6 +694,7 @@ export function App({ gateway, initialSettings }: AppProps) {
 
   function handleViewerPositionChange(position: ReadingPosition) {
     if (!archive) return;
+    readingPositionTokenRef.current += 1;
     setReadingPosition(position);
     gateway.saveReadingPosition(archive.path, position).catch(() => undefined);
   }
@@ -728,8 +761,8 @@ export function App({ gateway, initialSettings }: AppProps) {
 
   const createProgressContent =
     createJob !== null ? (
-      <section className="status-card" aria-label="압축 진행">
-        <h1>압축하는 중</h1>
+      <section className="status-card" aria-label="압축하기 진행">
+        <h1>압축하기 진행 중</h1>
         <p className="progress-count">
           {createProgress ? `${createProgress.completed} / ${createProgress.total}` : '준비 중…'}
         </p>
@@ -737,7 +770,7 @@ export function App({ gateway, initialSettings }: AppProps) {
           <div
             className="progress-bar"
             role="progressbar"
-            aria-label="압축 진행률"
+            aria-label="압축하기 진행률"
             aria-valuemin={0}
             aria-valuemax={createProgress.total}
             aria-valuenow={createProgress.completed}
@@ -762,14 +795,14 @@ export function App({ gateway, initialSettings }: AppProps) {
         </button>
       </section>
     ) : createCompletion !== null ? (
-      <section className="status-card" aria-label="압축 결과">
-        <h1>{createCompletion.status === 'completed' ? '압축 완료' : '압축 중단됨'}</h1>
+      <section className="status-card" aria-label="압축하기 결과">
+        <h1>{createCompletion.status === 'completed' ? '압축하기 완료' : '압축하기 중단됨'}</h1>
         {createCompletion.status === 'completed' ? (
           <p>{createCompletion.addedCount}개 항목을 압축했습니다.</p>
         ) : createCompletion.status === 'cancelled' ? (
-          <p>중단됨: 압축 파일을 만들지 않았습니다.</p>
+          <p>중단됨: ZIP 파일이 저장되지 않았습니다.</p>
         ) : (
-          <p>압축을 완료하지 못했습니다.</p>
+          <p>압축하기를 완료하지 못했습니다.</p>
         )}
         {createCompletion.status === 'failed' && createCompletion.error && (
           <p className="completion-error" role="alert">

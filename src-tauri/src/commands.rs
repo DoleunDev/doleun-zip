@@ -201,7 +201,7 @@ pub async fn create_zip(
         )
     })
     .await
-    .unwrap_or_else(|_| Err(AppError::extraction_failed()));
+    .unwrap_or_else(|_| Err(AppError::creation_failed()));
 
     registry.unregister(&job_id);
     outcome

@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '@playwright/test';
+﻿import { expect, test, type Page } from '@playwright/test';
 
 const ARCHIVE_A = 'C:\\Users\\tester\\Downloads\\첫.zip';
 const ARCHIVE_B = 'C:\\Users\\tester\\Downloads\\둘.zip';
@@ -86,6 +86,12 @@ test('폴더를 끌어다 놓으면 기본 이름과 비밀번호를 정해 ZIP�
   await expect(dialog).toBeVisible();
   await expect(dialog.getByLabel('압축 파일 이름')).toHaveValue('만화.zip');
 
+  await dialog.getByLabel('압축 파일 이름').fill('bad:name');
+  await dialog.getByRole('button', { name: '압축하기' }).click();
+  await expect(dialog.getByRole('alert')).toHaveText(
+    '사용할 수 없는 문자가 있거나 올바르지 않은 이름입니다.',
+  );
+
   await dialog.getByLabel('압축 파일 이름').fill('새이름');
   await dialog.getByLabel('비밀번호 (선택)').fill('open-sesame');
   await dialog.getByLabel('비밀번호 확인').fill('wrong');
@@ -97,7 +103,7 @@ test('폴더를 끌어다 놓으면 기본 이름과 비밀번호를 정해 ZIP�
   await dialog.getByRole('button', { name: '압축하기' }).click();
   await expect(dialog).toHaveCount(0);
 
-  await expect(page.getByRole('heading', { name: '압축 완료' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: '압축하기 완료' })).toBeVisible();
   await expect(page.getByText('3개 항목을 압축했습니다.')).toBeVisible();
   await expect(page.getByText(`위치: ${DOWNLOADS}\\새이름.zip`)).toBeVisible();
 
@@ -137,12 +143,12 @@ test('압축을 취소하면 완료 화면 없이 중단 결과를 보여 주고
   await dialog.getByLabel('비밀번호 확인').fill('');
   await dialog.getByRole('button', { name: '압축하기' }).click();
 
-  await expect(page.getByRole('heading', { name: '압축하는 중' })).toBeVisible();
-  await expect(page.getByRole('progressbar', { name: '압축 진행률' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: '압축하기 진행 중' })).toBeVisible();
+  await expect(page.getByRole('progressbar', { name: '압축하기 진행률' })).toBeVisible();
   await page.getByRole('button', { name: '취소' }).click();
 
-  await expect(page.getByRole('heading', { name: '압축 중단됨' })).toBeVisible();
-  await expect(page.getByText('중단됨: 압축 파일을 만들지 않았습니다.')).toBeVisible();
+  await expect(page.getByRole('heading', { name: '압축하기 중단됨' })).toBeVisible();
+  await expect(page.getByText('중단됨: ZIP 파일이 저장되지 않았습니다.')).toBeVisible();
 
   const requests = await createRequests(page);
   expect(requests).toHaveLength(1);
@@ -157,7 +163,7 @@ test('같은 이름의 ZIP이 있으면 덮어쓰기·이름 바꿔 저장·취�
   await setupFake(page, {
     folders: [FOLDER],
     existingPaths: [existing],
-    create: { fileCount: 1, delayMs: 20 },
+    create: { fileCount: 2, delayMs: 150 },
   });
 
   await dropPaths(page, [FOLDER]);
@@ -167,7 +173,9 @@ test('같은 이름의 ZIP이 있으면 덮어쓰기·이름 바꿔 저장·취�
   await expect(conflict).toBeVisible();
   await expect(conflict.getByText('만화.zip')).toBeVisible();
   await conflict.getByRole('button', { name: '이름 바꿔 저장' }).click();
-  await expect(page.getByRole('heading', { name: '압축 완료' })).toBeVisible();
+  await expect(conflict).toHaveCount(0);
+  await expect(page.getByRole('heading', { name: '압축하기 진행 중' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: '압축하기 완료' })).toBeVisible();
   await expect(page.getByText(`위치: ${DOWNLOADS}\\만화 (1).zip`)).toBeVisible();
   expect((await createResults(page)).at(-1)).toMatchObject({
     outputPath: `${DOWNLOADS}\\만화 (1).zip`,
@@ -180,7 +188,8 @@ test('같은 이름의 ZIP이 있으면 덮어쓰기·이름 바꿔 저장·취�
   conflict = page.getByRole('dialog', { name: '같은 이름의 ZIP 파일이 있습니다' });
   await expect(conflict).toBeVisible();
   await conflict.getByRole('button', { name: '덮어쓰기' }).click();
-  await expect(page.getByRole('heading', { name: '압축 완료' })).toBeVisible();
+  await expect(conflict).toHaveCount(0);
+  await expect(page.getByRole('heading', { name: '압축하기 완료' })).toBeVisible();
   await expect(page.getByText(`위치: ${DOWNLOADS}\\만화.zip`)).toBeVisible();
   expect((await createResults(page)).at(-1)).toMatchObject({
     outputPath: `${DOWNLOADS}\\만화.zip`,
@@ -193,7 +202,7 @@ test('같은 이름의 ZIP이 있으면 덮어쓰기·이름 바꿔 저장·취�
   conflict = page.getByRole('dialog', { name: '같은 이름의 ZIP 파일이 있습니다' });
   await expect(conflict).toBeVisible();
   await conflict.getByRole('button', { name: '취소' }).click();
-  await expect(page.getByRole('heading', { name: '압축 중단됨' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: '압축하기 중단됨' })).toBeVisible();
   expect((await createResults(page)).at(-1)).toMatchObject({
     status: 'cancelled',
   });
@@ -231,7 +240,7 @@ test('여러 항목을 끌어다 놓으면 상위 폴더 이름을 기본 이름
       ),
     )
     .toEqual([DOWNLOADS]);
-  await expect(page.getByRole('heading', { name: '압축 완료' })).toHaveCount(0);
+  await expect(page.getByRole('heading', { name: '압축하기 완료' })).toHaveCount(0);
   expect((await createRequests(page)).at(-1)).toMatchObject({
     outputPath: `${DOWNLOADS}\\만화.zip`,
     sources: [FOLDER],
