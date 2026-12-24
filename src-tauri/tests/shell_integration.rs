@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use doleun_zip_lib::launch::{parse_launch_args, LaunchAction, LaunchRequest};
 use doleun_zip_lib::windows_integration::{
     file_associations_enabled_at, register_context_menus_at, register_file_associations_at,
-    unregister_context_menus_at, unregister_file_associations_at,
+    unregister_context_menus_at, unregister_file_associations_at, CREATE_ZIP_APPLIES_TO,
 };
 use winreg::enums::HKEY_CURRENT_USER;
 use winreg::RegKey;
@@ -169,6 +169,7 @@ fn tauri_config_and_installer_hooks_stay_in_sync_with_registry_specs() {
     }
 
     let hooks = fs::read_to_string(root.join("windows/installer-hooks.nsh")).unwrap();
+    assert!(hooks.contains(CREATE_ZIP_APPLIES_TO));
     for label in [
         "여기에 풀기",
         "파일명 폴더에 풀기",
@@ -188,7 +189,10 @@ fn tauri_config_and_installer_hooks_stay_in_sync_with_registry_specs() {
         assert!(hooks.contains(&format!("DoleunZipRestoreAssociationBackup \"{ext}\"")));
         assert!(hooks.contains(&format!("DoleunZipSetAssociationLabel \"{ext}\"")));
         assert!(hooks.contains(&format!("DoleunZipCleanupAssociation \"{ext}\"")));
+        assert!(hooks.contains(&format!("DoleunZipCapabilityAssociation \"{ext}\"")));
     }
+    assert!(hooks.contains("OpenWithProgids"));
+    assert!(hooks.contains("RegisteredApplications"));
 }
 
 #[test]
@@ -201,7 +205,7 @@ fn registers_all_explorer_context_menus_and_cleans_them_up() {
     for ext in ARCHIVE_EXTS {
         let shell = root
             .key
-            .open_subkey(format!("SystemFileAssociations\\.{ext}\\shell"))
+            .open_subkey(format!("Classes\\SystemFileAssociations\\.{ext}\\shell"))
             .unwrap();
 
         let here = shell.open_subkey("DoleunZipExtractHere").unwrap();
@@ -256,7 +260,7 @@ fn registers_all_explorer_context_menus_and_cleans_them_up() {
 
     let create = root
         .key
-        .open_subkey("AllFilesystemObjects\\shell\\DoleunZipCreateZip")
+        .open_subkey("Classes\\AllFilesystemObjects\\shell\\DoleunZipCreateZip")
         .unwrap();
     assert_eq!(
         create.get_value::<String, _>("").unwrap(),
@@ -265,6 +269,10 @@ fn registers_all_explorer_context_menus_and_cleans_them_up() {
     assert_eq!(
         create.get_value::<String, _>("MultiSelectModel").unwrap(),
         "Player"
+    );
+    assert_eq!(
+        create.get_value::<String, _>("AppliesTo").unwrap(),
+        CREATE_ZIP_APPLIES_TO
     );
     assert_eq!(
         create.get_value::<String, _>("Icon").unwrap(),
@@ -283,12 +291,12 @@ fn registers_all_explorer_context_menus_and_cleans_them_up() {
     for ext in ARCHIVE_EXTS {
         assert!(root
             .key
-            .open_subkey(format!("SystemFileAssociations\\.{ext}\\shell"))
+            .open_subkey(format!("Classes\\SystemFileAssociations\\.{ext}\\shell"))
             .is_err());
     }
     assert!(root
         .key
-        .open_subkey("AllFilesystemObjects\\shell\\DoleunZipCreateZip")
+        .open_subkey("Classes\\AllFilesystemObjects\\shell\\DoleunZipCreateZip")
         .is_err());
 }
 
@@ -296,13 +304,14 @@ fn registers_all_explorer_context_menus_and_cleans_them_up() {
 fn registers_file_associations_and_restores_the_previous_default_on_unregister() {
     let root = TestRoot::new("associations");
     let exe = r"C:\Apps\Doleun_Zip\Doleun_Zip.exe";
-    let (zip_ext, _) = root.key.create_subkey(".zip").unwrap();
+    let (classes, _) = root.key.create_subkey("Classes").unwrap();
+    let (zip_ext, _) = classes.create_subkey(".zip").unwrap();
     zip_ext.set_value("", &"OtherArchiver.zip").unwrap();
 
     register_file_associations_at(&root.key, exe).unwrap();
     assert!(file_associations_enabled_at(&root.key));
 
-    let zip_ext = root.key.open_subkey(".zip").unwrap();
+    let zip_ext = classes.open_subkey(".zip").unwrap();
     assert_eq!(zip_ext.get_value::<String, _>("").unwrap(), "DoleunZip.zip");
     assert_eq!(
         zip_ext
@@ -310,8 +319,16 @@ fn registers_file_associations_and_restores_the_previous_default_on_unregister()
             .unwrap(),
         "OtherArchiver.zip"
     );
+    assert_eq!(
+        zip_ext
+            .open_subkey("OpenWithProgids")
+            .unwrap()
+            .get_value::<String, _>("DoleunZip.zip")
+            .unwrap(),
+        ""
+    );
 
-    let prog_id = root.key.open_subkey("DoleunZip.zip").unwrap();
+    let prog_id = classes.open_subkey("DoleunZip.zip").unwrap();
     assert_eq!(prog_id.get_value::<String, _>("").unwrap(), "ZIP 압축 파일");
     assert_eq!(
         prog_id
@@ -328,17 +345,41 @@ fn registers_file_associations_and_restores_the_previous_default_on_unregister()
         .unwrap();
     assert_eq!(command, format!("\"{exe}\" \"%1\""));
 
-    let seven_ext = root.key.open_subkey(".7z").unwrap();
+    let seven_ext = classes.open_subkey(".7z").unwrap();
     assert_eq!(
         seven_ext.get_value::<String, _>("").unwrap(),
         "DoleunZip.7z"
     );
-    assert!(root.key.open_subkey("DoleunZip.7z").is_ok());
+    assert!(classes.open_subkey("DoleunZip.7z").is_ok());
+
+    let capabilities = root.key.open_subkey("Doleun_Zip\\Capabilities").unwrap();
+    assert_eq!(
+        capabilities
+            .get_value::<String, _>("ApplicationName")
+            .unwrap(),
+        "Doleun_Zip"
+    );
+    assert_eq!(
+        capabilities
+            .open_subkey("FileAssociations")
+            .unwrap()
+            .get_value::<String, _>(".zip")
+            .unwrap(),
+        "DoleunZip.zip"
+    );
+    assert_eq!(
+        root.key
+            .open_subkey("RegisteredApplications")
+            .unwrap()
+            .get_value::<String, _>("Doleun_Zip")
+            .unwrap(),
+        "Software\\Doleun_Zip\\Capabilities"
+    );
 
     // 이미 우리 앱으로 연결된 상태에서 다시 등록해도 원래 백업은 유지한다.
     register_file_associations_at(&root.key, exe).unwrap();
     assert_eq!(
-        root.key
+        classes
             .open_subkey(".zip")
             .unwrap()
             .get_value::<String, _>("DoleunZip.zip_backup")
@@ -349,13 +390,24 @@ fn registers_file_associations_and_restores_the_previous_default_on_unregister()
     unregister_file_associations_at(&root.key).unwrap();
     assert!(!file_associations_enabled_at(&root.key));
     assert_eq!(
-        root.key
+        classes
             .open_subkey(".zip")
             .unwrap()
             .get_value::<String, _>("")
             .unwrap(),
         "OtherArchiver.zip"
     );
-    assert!(root.key.open_subkey("DoleunZip.zip").is_err());
-    assert!(root.key.open_subkey("DoleunZip.7z").is_err());
+    assert!(classes.open_subkey("DoleunZip.zip").is_err());
+    assert!(classes.open_subkey("DoleunZip.7z").is_err());
+    let open_with_removed = classes
+        .open_subkey(".zip\\OpenWithProgids")
+        .map(|key| key.get_value::<String, _>("DoleunZip.zip").is_err())
+        .unwrap_or(true);
+    assert!(open_with_removed);
+    assert!(root.key.open_subkey("Doleun_Zip\\Capabilities").is_err());
+    assert!(root
+        .key
+        .open_subkey("RegisteredApplications")
+        .and_then(|key| key.get_value::<String, _>("Doleun_Zip"))
+        .is_err());
 }

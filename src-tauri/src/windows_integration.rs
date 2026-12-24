@@ -50,10 +50,15 @@ const ARCHIVE_ASSOCIATIONS: &[ArchiveAssociationSpec] = &[
     },
 ];
 
-const CREATE_ZIP_VERB: &str = "AllFilesystemObjects\\shell\\DoleunZipCreateZip";
+const CREATE_ZIP_VERB: &str = "Classes\\AllFilesystemObjects\\shell\\DoleunZipCreateZip";
+pub const CREATE_ZIP_APPLIES_TO: &str = "NOT System.FileExtension:=.zip AND NOT System.FileExtension:=.7z AND NOT System.FileExtension:=.rar AND NOT System.FileExtension:=.tar AND NOT System.FileExtension:=.gz AND NOT System.FileExtension:=.z01 AND NOT System.FileExtension:=.001";
 const EXTRACT_HERE_VERB: &str = "DoleunZipExtractHere";
 const EXTRACT_TO_NAME_FOLDER_VERB: &str = "DoleunZipExtractToNameFolder";
 const EXTRACT_EACH_VERB: &str = "DoleunZipExtractEach";
+const APP_REGISTRY_KEY: &str = "Doleun_Zip";
+const CAPABILITIES_KEY: &str = "Doleun_Zip\\Capabilities";
+const REGISTERED_APPLICATION_NAME: &str = "Doleun_Zip";
+const REGISTERED_CAPABILITIES_PATH: &str = "Software\\Doleun_Zip\\Capabilities";
 
 fn integration_error() -> AppError {
     AppError {
@@ -66,22 +71,22 @@ fn registry_result<T>(result: std::io::Result<T>) -> Result<T, AppError> {
     result.map_err(|_| integration_error())
 }
 
-fn user_classes_root() -> Result<RegKey, AppError> {
+fn user_software_root() -> Result<RegKey, AppError> {
     RegKey::predef(HKEY_CURRENT_USER)
-        .create_subkey("Software\\Classes")
+        .create_subkey("Software")
         .map(|(key, _)| key)
         .map_err(|_| integration_error())
 }
 
 fn write_context_verb(
-    classes: &RegKey,
+    software: &RegKey,
     path: &str,
     label: &str,
     model: &str,
     icon: &str,
     command: &str,
 ) -> Result<(), AppError> {
-    let (verb, _) = registry_result(classes.create_subkey(path))?;
+    let (verb, _) = registry_result(software.create_subkey(path))?;
     registry_result(verb.set_value("", &label))?;
     registry_result(verb.set_value("MultiSelectModel", &model))?;
     registry_result(verb.set_value("Icon", &icon))?;
@@ -90,29 +95,32 @@ fn write_context_verb(
     Ok(())
 }
 
-fn delete_key_if_present(classes: &RegKey, path: &str) {
-    let _ = classes.delete_subkey_all(path);
+fn delete_key_if_present(software: &RegKey, path: &str) {
+    let _ = software.delete_subkey_all(path);
 }
 
-fn delete_empty_key(classes: &RegKey, path: &str) {
-    let _ = classes.delete_subkey(path);
+fn delete_empty_key(software: &RegKey, path: &str) {
+    let _ = software.delete_subkey(path);
 }
 
-pub fn register_context_menus_at(classes: &RegKey, exe_path: &str) -> Result<(), AppError> {
+pub fn register_context_menus_at(software: &RegKey, exe_path: &str) -> Result<(), AppError> {
     let icon = format!("\"{exe_path}\",0");
     write_context_verb(
-        classes,
+        software,
         CREATE_ZIP_VERB,
         "ZIP으로 압축하기",
         "Player",
         &icon,
         &format!("\"{exe_path}\" --create-zip \"%1\""),
     )?;
+    if let Ok(create_key) = software.open_subkey_with_flags(CREATE_ZIP_VERB, KEY_READ | KEY_WRITE) {
+        let _ = create_key.set_value("AppliesTo", &CREATE_ZIP_APPLIES_TO);
+    }
 
     for spec in ARCHIVE_ASSOCIATIONS {
-        let shell = format!("SystemFileAssociations\\.{}\\shell", spec.ext);
+        let shell = format!("Classes\\SystemFileAssociations\\.{}\\shell", spec.ext);
         write_context_verb(
-            classes,
+            software,
             &format!("{shell}\\{EXTRACT_HERE_VERB}"),
             "여기에 풀기",
             "Single",
@@ -120,7 +128,7 @@ pub fn register_context_menus_at(classes: &RegKey, exe_path: &str) -> Result<(),
             &format!("\"{exe_path}\" --extract-here \"%1\""),
         )?;
         write_context_verb(
-            classes,
+            software,
             &format!("{shell}\\{EXTRACT_TO_NAME_FOLDER_VERB}"),
             "파일명 폴더에 풀기",
             "Single",
@@ -128,7 +136,7 @@ pub fn register_context_menus_at(classes: &RegKey, exe_path: &str) -> Result<(),
             &format!("\"{exe_path}\" --extract-to-name-folder \"%1\""),
         )?;
         write_context_verb(
-            classes,
+            software,
             &format!("{shell}\\{EXTRACT_EACH_VERB}"),
             "각자 파일명 폴더에 풀기",
             "Player",
@@ -139,25 +147,29 @@ pub fn register_context_menus_at(classes: &RegKey, exe_path: &str) -> Result<(),
     Ok(())
 }
 
-pub fn unregister_context_menus_at(classes: &RegKey) -> Result<(), AppError> {
-    delete_key_if_present(classes, CREATE_ZIP_VERB);
-    delete_empty_key(classes, "AllFilesystemObjects\\shell");
+pub fn unregister_context_menus_at(software: &RegKey) -> Result<(), AppError> {
+    delete_key_if_present(software, CREATE_ZIP_VERB);
+    delete_empty_key(software, "Classes\\AllFilesystemObjects\\shell");
     for spec in ARCHIVE_ASSOCIATIONS {
-        let shell = format!("SystemFileAssociations\\.{}\\shell", spec.ext);
-        delete_key_if_present(classes, &format!("{shell}\\{EXTRACT_HERE_VERB}"));
-        delete_key_if_present(classes, &format!("{shell}\\{EXTRACT_TO_NAME_FOLDER_VERB}"));
-        delete_key_if_present(classes, &format!("{shell}\\{EXTRACT_EACH_VERB}"));
-        delete_empty_key(classes, &shell);
-        delete_empty_key(classes, &format!("SystemFileAssociations\\.{}", spec.ext));
+        let shell = format!("Classes\\SystemFileAssociations\\.{}\\shell", spec.ext);
+        delete_key_if_present(software, &format!("{shell}\\{EXTRACT_HERE_VERB}"));
+        delete_key_if_present(software, &format!("{shell}\\{EXTRACT_TO_NAME_FOLDER_VERB}"));
+        delete_key_if_present(software, &format!("{shell}\\{EXTRACT_EACH_VERB}"));
+        delete_empty_key(software, &shell);
+        delete_empty_key(
+            software,
+            &format!("Classes\\SystemFileAssociations\\.{}", spec.ext),
+        );
     }
-    delete_empty_key(classes, "SystemFileAssociations");
-    delete_empty_key(classes, "AllFilesystemObjects");
+    delete_empty_key(software, "Classes\\SystemFileAssociations");
+    delete_empty_key(software, "Classes\\AllFilesystemObjects");
     Ok(())
 }
 
-pub fn register_file_associations_at(classes: &RegKey, exe_path: &str) -> Result<(), AppError> {
+pub fn register_file_associations_at(software: &RegKey, exe_path: &str) -> Result<(), AppError> {
     let icon = format!("\"{exe_path}\",0");
     let command = format!("\"{exe_path}\" \"%1\"");
+    let (classes, _) = registry_result(software.create_subkey("Classes"))?;
 
     for spec in ARCHIVE_ASSOCIATIONS {
         let (extension_key, _) = registry_result(classes.create_subkey(format!(".{}", spec.ext)))?;
@@ -167,6 +179,8 @@ pub fn register_file_associations_at(classes: &RegKey, exe_path: &str) -> Result
             registry_result(extension_key.set_value(&backup_name, &current))?;
         }
         registry_result(extension_key.set_value("", &spec.prog_id))?;
+        let (open_with, _) = registry_result(extension_key.create_subkey("OpenWithProgids"))?;
+        registry_result(open_with.set_value(spec.prog_id, &""))?;
 
         let (prog_id_key, _) = registry_result(classes.create_subkey(spec.prog_id))?;
         registry_result(prog_id_key.set_value("", &spec.description))?;
@@ -179,31 +193,60 @@ pub fn register_file_associations_at(classes: &RegKey, exe_path: &str) -> Result
         let (command_key, _) = registry_result(open_key.create_subkey("command"))?;
         registry_result(command_key.set_value("", &command))?;
     }
+
+    let (capabilities, _) = registry_result(software.create_subkey(CAPABILITIES_KEY))?;
+    registry_result(capabilities.set_value("ApplicationName", &"Doleun_Zip"))?;
+    registry_result(
+        capabilities.set_value("ApplicationDescription", &"압축 풀기와 ZIP 압축, 만화 뷰어"),
+    )?;
+    registry_result(capabilities.set_value("ApplicationIcon", &icon))?;
+    let (file_associations, _) = registry_result(capabilities.create_subkey("FileAssociations"))?;
+    for spec in ARCHIVE_ASSOCIATIONS {
+        registry_result(file_associations.set_value(format!(".{}", spec.ext), &spec.prog_id))?;
+    }
+    let (registered, _) = registry_result(software.create_subkey("RegisteredApplications"))?;
+    registry_result(
+        registered.set_value(REGISTERED_APPLICATION_NAME, &REGISTERED_CAPABILITIES_PATH),
+    )?;
     Ok(())
 }
 
-pub fn unregister_file_associations_at(classes: &RegKey) -> Result<(), AppError> {
+pub fn unregister_file_associations_at(software: &RegKey) -> Result<(), AppError> {
+    let classes = software.open_subkey_with_flags("Classes", KEY_READ | KEY_WRITE);
     for spec in ARCHIVE_ASSOCIATIONS {
-        if let Ok(extension_key) =
-            classes.open_subkey_with_flags(format!(".{}", spec.ext), KEY_READ | KEY_WRITE)
-        {
-            let current: String = extension_key.get_value("").unwrap_or_default();
-            if current == spec.prog_id {
-                let backup_name = format!("{}_backup", spec.prog_id);
-                let backup: String = extension_key.get_value(&backup_name).unwrap_or_default();
-                let _ = extension_key.set_value("", &backup);
+        if let Ok(classes) = &classes {
+            if let Ok(extension_key) =
+                classes.open_subkey_with_flags(format!(".{}", spec.ext), KEY_READ | KEY_WRITE)
+            {
+                let current: String = extension_key.get_value("").unwrap_or_default();
+                if current == spec.prog_id {
+                    let backup_name = format!("{}_backup", spec.prog_id);
+                    let backup: String = extension_key.get_value(&backup_name).unwrap_or_default();
+                    let _ = extension_key.set_value("", &backup);
+                }
+                if let Ok(open_with) =
+                    extension_key.open_subkey_with_flags("OpenWithProgids", KEY_READ | KEY_WRITE)
+                {
+                    let _ = open_with.delete_value(spec.prog_id);
+                }
             }
+            delete_key_if_present(classes, spec.prog_id);
         }
-        delete_key_if_present(classes, spec.prog_id);
+    }
+    delete_key_if_present(software, APP_REGISTRY_KEY);
+    if let Ok(registered) =
+        software.open_subkey_with_flags("RegisteredApplications", KEY_READ | KEY_WRITE)
+    {
+        let _ = registered.delete_value(REGISTERED_APPLICATION_NAME);
     }
     Ok(())
 }
 
-pub fn file_associations_enabled_at(classes: &RegKey) -> bool {
+pub fn file_associations_enabled_at(software: &RegKey) -> bool {
     // 설치·설정 변경은 모든 형식을 함께 바꾸므로, 하나라도 우리 ProgID를 가리키면 켜짐으로 본다.
     ARCHIVE_ASSOCIATIONS.iter().any(|spec| {
-        classes
-            .open_subkey(format!(".{}", spec.ext))
+        software
+            .open_subkey(format!("Classes\\.{}", spec.ext))
             .ok()
             .and_then(|key| key.get_value::<String, _>("").ok())
             .map(|value| value == spec.prog_id)
@@ -212,27 +255,27 @@ pub fn file_associations_enabled_at(classes: &RegKey) -> bool {
 }
 
 pub fn register_context_menus(exe_path: &Path) -> Result<(), AppError> {
-    let classes = user_classes_root()?;
-    register_context_menus_at(&classes, &exe_path.to_string_lossy())
+    let software = user_software_root()?;
+    register_context_menus_at(&software, &exe_path.to_string_lossy())
 }
 
 pub fn unregister_context_menus() -> Result<(), AppError> {
-    let classes = user_classes_root()?;
-    unregister_context_menus_at(&classes)
+    let software = user_software_root()?;
+    unregister_context_menus_at(&software)
 }
 
 pub fn file_associations_enabled() -> bool {
-    user_classes_root()
-        .map(|classes| file_associations_enabled_at(&classes))
+    user_software_root()
+        .map(|software| file_associations_enabled_at(&software))
         .unwrap_or(false)
 }
 
 pub fn set_file_associations(enabled: bool, exe_path: &Path) -> Result<(), AppError> {
-    let classes = user_classes_root()?;
+    let software = user_software_root()?;
     if enabled {
-        register_file_associations_at(&classes, &exe_path.to_string_lossy())?;
+        register_file_associations_at(&software, &exe_path.to_string_lossy())?;
     } else {
-        unregister_file_associations_at(&classes)?;
+        unregister_file_associations_at(&software)?;
     }
     notify_shell_associations_changed();
     Ok(())
@@ -243,23 +286,66 @@ pub fn apply_file_association_setting(enabled: bool) -> Result<(), AppError> {
     set_file_associations(enabled, &exe_path)
 }
 
+pub fn open_default_apps_settings() -> Result<(), AppError> {
+    #[cfg(target_os = "windows")]
+    {
+        let uri: Vec<u16> = "ms-settings:defaultapps?registeredAppUser=Doleun_Zip"
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+        let operation: Vec<u16> = "open".encode_utf16().chain(std::iter::once(0)).collect();
+        let result = unsafe {
+            shell32::ShellExecuteW(
+                std::ptr::null_mut(),
+                operation.as_ptr(),
+                uri.as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                1,
+            )
+        };
+        if result > 32 {
+            Ok(())
+        } else {
+            Err(integration_error())
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        Err(integration_error())
+    }
+}
+
+#[cfg(target_os = "windows")]
+mod shell32 {
+    use std::ffi::c_void;
+
+    #[link(name = "shell32")]
+    unsafe extern "system" {
+        pub fn SHChangeNotify(
+            event_id: i32,
+            flags: u32,
+            item1: *const c_void,
+            item2: *const c_void,
+        );
+        pub fn ShellExecuteW(
+            hwnd: *mut c_void,
+            operation: *const u16,
+            file: *const u16,
+            parameters: *const u16,
+            directory: *const u16,
+            show_cmd: i32,
+        ) -> isize;
+    }
+}
+
 #[cfg(target_os = "windows")]
 fn notify_shell_associations_changed() {
     const SHCNE_ASSOCCHANGED: i32 = 0x0800_0000;
     const SHCNF_IDLIST: u32 = 0;
 
-    #[link(name = "shell32")]
-    extern "system" {
-        fn SHChangeNotify(
-            event_id: i32,
-            flags: u32,
-            item1: *const std::ffi::c_void,
-            item2: *const std::ffi::c_void,
-        );
-    }
-
     unsafe {
-        SHChangeNotify(
+        shell32::SHChangeNotify(
             SHCNE_ASSOCCHANGED,
             SHCNF_IDLIST,
             std::ptr::null(),

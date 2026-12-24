@@ -666,6 +666,17 @@ button {
   accent-color: var(--accent);
 }
 
+.settings-hint {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--muted);
+}
+
+.settings-group .secondary-button {
+  align-self: flex-start;
+}
+
 .viewer {
   position: fixed;
   inset: 0;

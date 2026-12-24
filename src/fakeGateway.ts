@@ -93,6 +93,7 @@ declare global {
     __DOLEUN_FAKE_CREATE_RESULTS__?: CreateResult[];
     __DOLEUN_FAKE_CLOSED__?: boolean;
     __DOLEUN_FAKE_LAUNCH__?: (request: LaunchRequest) => void;
+    __DOLEUN_FAKE_DEFAULT_APPS_OPENED__?: boolean;
   }
 }
 
@@ -632,6 +633,9 @@ export function createFakeGateway(config: FakeConfig = {}): Gateway {
         // 저장소를 쓸 수 없어도 이번 실행에는 적용한다.
       }
       return normalized;
+    },
+    async openDefaultAppsSettings() {
+      window.__DOLEUN_FAKE_DEFAULT_APPS_OPENED__ = true;
     },
     async closeWindow() {
       window.__DOLEUN_FAKE_CLOSED__ = true;

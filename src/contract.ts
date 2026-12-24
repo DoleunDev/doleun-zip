@@ -163,5 +163,6 @@ export interface Gateway {
   revealFolder(path: string): Promise<void>;
   getSettings(): Promise<AppSettings>;
   saveSettings(settings: AppSettings): Promise<AppSettings>;
+  openDefaultAppsSettings(): Promise<void>;
   closeWindow(): Promise<void>;
 }

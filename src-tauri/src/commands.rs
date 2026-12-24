@@ -153,6 +153,11 @@ pub fn take_launch_requests(
     queue.take_all()
 }
 
+#[tauri::command]
+pub fn open_default_apps_settings() -> Result<(), AppError> {
+    crate::windows_integration::open_default_apps_settings()
+}
+
 fn reading_positions_path(app: &tauri::AppHandle) -> Result<PathBuf, AppError> {
     let dir = app
         .path()

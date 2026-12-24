@@ -199,6 +199,9 @@ export function createTauriGateway(): Gateway {
     async saveSettings(settings: AppSettings) {
       return invokeOrThrow<AppSettings>('save_settings', { settings });
     },
+    async openDefaultAppsSettings() {
+      await invokeOrThrow<void>('open_default_apps_settings', {});
+    },
     async closeWindow() {
       await getCurrentWindow().close();
     },

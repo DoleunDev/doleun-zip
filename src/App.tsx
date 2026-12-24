@@ -337,6 +337,14 @@ export function App({ gateway, initialSettings }: AppProps) {
     }
   }
 
+  async function handleOpenDefaultAppsSettings() {
+    try {
+      await gateway.openDefaultAppsSettings();
+    } catch (caught) {
+      setError(errorMessage(caught, 'Windows 기본 앱 설정을 열지 못했습니다.'));
+    }
+  }
+
   function loadReadingPosition(path: string) {
     const token = ++readingPositionTokenRef.current;
     gateway
@@ -569,14 +577,17 @@ export function App({ gateway, initialSettings }: AppProps) {
 
   async function handleResolveConflict(action: ConflictAction) {
     if (!job || !conflictPrompt || resolvingConflict) return;
+    const prompt = conflictPrompt;
+    const jobId = job.jobId;
     setResolvingConflict(true);
+    setConflictPrompt(null);
+    setApplyToAll(false);
     try {
-      await gateway.resolveConflict(job.jobId, { action, applyAll: applyToAll });
+      await gateway.resolveConflict(jobId, { action, applyAll: applyToAll });
       setResolvingConflict(false);
-      setConflictPrompt(null);
-      setApplyToAll(false);
     } catch (caught) {
       setResolvingConflict(false);
+      setConflictPrompt((current) => current ?? prompt);
       setError(errorMessage(caught, '충돌 처리 방법을 적용하지 못했습니다.'));
     }
   }
@@ -645,13 +656,16 @@ export function App({ gateway, initialSettings }: AppProps) {
 
   async function handleResolveCreateConflict(action: ConflictAction) {
     if (!createJob || !createConflictPrompt || resolvingCreateConflict) return;
+    const prompt = createConflictPrompt;
+    const jobId = createJob.jobId;
     setResolvingCreateConflict(true);
+    setCreateConflictPrompt(null);
     try {
-      await gateway.resolveConflict(createJob.jobId, { action, applyAll: false });
+      await gateway.resolveConflict(jobId, { action, applyAll: false });
       setResolvingCreateConflict(false);
-      setCreateConflictPrompt(null);
     } catch (caught) {
       setResolvingCreateConflict(false);
+      setCreateConflictPrompt((current) => current ?? prompt);
       setError(errorMessage(caught, '충돌 처리 방법을 적용하지 못했습니다.'));
     }
   }
@@ -1115,14 +1129,17 @@ export function App({ gateway, initialSettings }: AppProps) {
   async function handleResolveEachConflict(action: ConflictAction) {
     const jobId = eachJobIdRef.current;
     if (jobId === null || !eachConflictPrompt || resolvingEachConflict) return;
+    const prompt = eachConflictPrompt;
+    const applyAll = eachApplyToAll;
     setResolvingEachConflict(true);
+    setEachConflictPrompt(null);
+    setEachApplyToAll(false);
     try {
-      await gateway.resolveConflict(jobId, { action, applyAll: eachApplyToAll });
+      await gateway.resolveConflict(jobId, { action, applyAll });
       setResolvingEachConflict(false);
-      setEachConflictPrompt(null);
-      setEachApplyToAll(false);
     } catch (caught) {
       setResolvingEachConflict(false);
+      setEachConflictPrompt((current) => current ?? prompt);
       setError(errorMessage(caught, '충돌 처리 방법을 적용하지 못했습니다.'));
     }
   }
@@ -1796,6 +1813,17 @@ export function App({ gateway, initialSettings }: AppProps) {
             <span>지원하는 압축 파일을 Doleun_Zip과 연결</span>
           </label>
         </div>
+        <p className="settings-hint">
+          Windows 10/11에서는 기본 앱을 사용자가 직접 골라야 합니다. 압축 파일을 더블클릭했을 때
+          다른 앱이 열리면 여기서 Doleun_Zip을 기본으로 선택해 주세요.
+        </p>
+        <button
+          type="button"
+          className="secondary-button"
+          onClick={() => void handleOpenDefaultAppsSettings()}
+        >
+          Windows 기본 앱 설정 열기
+        </button>
       </fieldset>
     </section>
   );

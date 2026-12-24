@@ -66,6 +66,67 @@ test('설정 화면에서 파일 연결을 끄면 저장되고 다시 열어도 
   ).not.toBeChecked();
 });
 
+test('설정 화면에서 Windows 기본 앱 설정을 열 수 있다', async ({ page }) => {
+  await setupFake(page, {});
+  await page.getByRole('button', { name: '설정' }).click();
+  await page.getByRole('button', { name: 'Windows 기본 앱 설정 열기' }).click();
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () =>
+          (window as unknown as { __DOLEUN_FAKE_DEFAULT_APPS_OPENED__?: boolean })
+            .__DOLEUN_FAKE_DEFAULT_APPS_OPENED__,
+      ),
+    )
+    .toBe(true);
+});
+
+test('여기에 풀기 중 이름 충돌이 여러 번 나도 선택을 이어 간다', async ({ page }) => {
+  await setupFake(page, {
+    launch: [{ action: 'extract_to_name_folder', paths: [ARCHIVE_A] }],
+    archives: {
+      [ARCHIVE_A]: {
+        entries: [
+          { path: '001.png', isDir: false, size: 10 },
+          { path: '002.png', isDir: false, size: 10 },
+        ],
+      },
+    },
+    extract: { [ARCHIVE_A]: { conflicts: ['001.png', '002.png'] } },
+  });
+
+  const conflict = page.getByRole('dialog', { name: '같은 이름의 파일이 있습니다' });
+  await expect(conflict).toBeVisible();
+  await conflict.getByRole('button', { name: '덮어쓰기' }).click();
+  await expect(conflict).toBeVisible();
+  await conflict.getByRole('button', { name: '덮어쓰기' }).click();
+  await expect(page.getByRole('heading', { name: '풀기 완료' })).toBeVisible();
+  await expect(page.getByText('2개 항목을 풀었습니다.')).toBeVisible();
+});
+
+test('각자 풀기 중 이름 충돌이 여러 번 나도 선택을 이어 간다', async ({ page }) => {
+  await setupFake(page, {
+    launch: [{ action: 'extract_each', paths: [ARCHIVE_A] }],
+    archives: {
+      [ARCHIVE_A]: {
+        entries: [
+          { path: '001.png', isDir: false, size: 10 },
+          { path: '002.png', isDir: false, size: 10 },
+        ],
+      },
+    },
+    extract: { [ARCHIVE_A]: { conflicts: ['001.png', '002.png'] } },
+  });
+
+  const conflict = page.getByRole('dialog', { name: '같은 이름의 파일이 있습니다' });
+  await expect(conflict).toBeVisible();
+  await conflict.getByRole('button', { name: '덮어쓰기' }).click();
+  await expect(conflict).toBeVisible();
+  await conflict.getByRole('button', { name: '덮어쓰기' }).click();
+  await expect(page.getByRole('heading', { name: '각자 풀기 완료' })).toBeVisible();
+  await expect(page.getByText('완료: 2개 항목')).toBeVisible();
+});
+
 test('실행 인자로 받은 압축 파일을 열고 이미 연 창에서 다음 파일로 바꾼다', async ({ page }) => {
   await setupFake(page, {
     launch: [{ action: 'open', paths: [ARCHIVE_A] }],

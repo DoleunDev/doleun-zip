@@ -53,9 +53,46 @@ Var DoleunZipExistingAssoc
 
 !macro DoleunZipSetAssociationLabel EXT
   WriteRegStr SHCTX "Software\Classes\DoleunZip.${EXT}\shell\open" "" "Doleun_Zip으로 열기"
+  WriteRegStr SHCTX "Software\Classes\.${EXT}\OpenWithProgids" "DoleunZip.${EXT}" ""
+!macroend
+
+!macro DoleunZipCapabilityAssociation EXT
+  WriteRegStr SHCTX "Software\Doleun_Zip\Capabilities\FileAssociations" ".${EXT}" "DoleunZip.${EXT}"
+!macroend
+
+!macro DoleunZipRegisterAppCapabilities
+  WriteRegStr SHCTX "Software\Doleun_Zip\Capabilities" "ApplicationName" "Doleun_Zip"
+  WriteRegStr SHCTX "Software\Doleun_Zip\Capabilities" "ApplicationDescription" "압축 풀기와 ZIP 압축, 만화 뷰어"
+  WriteRegStr SHCTX "Software\Doleun_Zip\Capabilities" "ApplicationIcon" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\",0"
+  !insertmacro DoleunZipCapabilityAssociation "zip"
+  !insertmacro DoleunZipCapabilityAssociation "7z"
+  !insertmacro DoleunZipCapabilityAssociation "rar"
+  !insertmacro DoleunZipCapabilityAssociation "tar"
+  !insertmacro DoleunZipCapabilityAssociation "gz"
+  !insertmacro DoleunZipCapabilityAssociation "z01"
+  !insertmacro DoleunZipCapabilityAssociation "001"
+  WriteRegStr SHCTX "Software\RegisteredApplications" "Doleun_Zip" "Software\Doleun_Zip\Capabilities"
+!macroend
+
+!macro DoleunZipRemoveOpenWith EXT
+  DeleteRegValue SHCTX "Software\Classes\.${EXT}\OpenWithProgids" "DoleunZip.${EXT}"
+  DeleteRegKey /ifempty SHCTX "Software\Classes\.${EXT}\OpenWithProgids"
+!macroend
+
+!macro DoleunZipRemoveAppRegistration
+  DeleteRegKey SHCTX "Software\Doleun_Zip"
+  DeleteRegValue SHCTX "Software\RegisteredApplications" "Doleun_Zip"
+  !insertmacro DoleunZipRemoveOpenWith "zip"
+  !insertmacro DoleunZipRemoveOpenWith "7z"
+  !insertmacro DoleunZipRemoveOpenWith "rar"
+  !insertmacro DoleunZipRemoveOpenWith "tar"
+  !insertmacro DoleunZipRemoveOpenWith "gz"
+  !insertmacro DoleunZipRemoveOpenWith "z01"
+  !insertmacro DoleunZipRemoveOpenWith "001"
 !macroend
 
 !macro DoleunZipCleanupAssociation EXT
+  !insertmacro DoleunZipRemoveOpenWith "${EXT}"
   DeleteRegValue SHCTX "Software\Classes\.${EXT}" "DoleunZip.${EXT}_backup"
   ReadRegStr $R0 SHCTX "Software\Classes\.${EXT}" ""
   ${If} $R0 == ""
@@ -119,6 +156,7 @@ DoleunZipAssociateChoiceDone:
     !insertmacro DoleunZipSetAssociationLabel "gz"
     !insertmacro DoleunZipSetAssociationLabel "z01"
     !insertmacro DoleunZipSetAssociationLabel "001"
+    !insertmacro DoleunZipRegisterAppCapabilities
     Goto DoleunZipAssociationDone
 DoleunZipAssociationOptOut:
     !insertmacro APP_UNASSOCIATE "zip" "DoleunZip.zip"
@@ -128,10 +166,12 @@ DoleunZipAssociationOptOut:
     !insertmacro APP_UNASSOCIATE "gz" "DoleunZip.gz"
     !insertmacro APP_UNASSOCIATE "z01" "DoleunZip.z01"
     !insertmacro APP_UNASSOCIATE "001" "DoleunZip.001"
+    !insertmacro DoleunZipRemoveAppRegistration
 DoleunZipAssociationDone:
 
   WriteRegStr SHCTX "Software\Classes\AllFilesystemObjects\shell\DoleunZipCreateZip" "" "ZIP으로 압축하기"
   WriteRegStr SHCTX "Software\Classes\AllFilesystemObjects\shell\DoleunZipCreateZip" "MultiSelectModel" "Player"
+  WriteRegStr SHCTX "Software\Classes\AllFilesystemObjects\shell\DoleunZipCreateZip" "AppliesTo" "NOT System.FileExtension:=.zip AND NOT System.FileExtension:=.7z AND NOT System.FileExtension:=.rar AND NOT System.FileExtension:=.tar AND NOT System.FileExtension:=.gz AND NOT System.FileExtension:=.z01 AND NOT System.FileExtension:=.001"
   WriteRegStr SHCTX "Software\Classes\AllFilesystemObjects\shell\DoleunZipCreateZip" "Icon" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\",0"
   WriteRegStr SHCTX "Software\Classes\AllFilesystemObjects\shell\DoleunZipCreateZip\command" "" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\" --create-zip $\"%1$\""
 
@@ -167,5 +207,6 @@ DoleunZipAssociationDone:
   !insertmacro DoleunZipCleanupAssociation "gz"
   !insertmacro DoleunZipCleanupAssociation "z01"
   !insertmacro DoleunZipCleanupAssociation "001"
+  !insertmacro DoleunZipRemoveAppRegistration
   DeleteRegKey SHCTX "Software\DoleunZipInstaller"
 !macroend
