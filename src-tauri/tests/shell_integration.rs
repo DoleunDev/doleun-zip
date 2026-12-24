@@ -1,3 +1,5 @@
+use std::fs;
+use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use doleun_zip_lib::launch::{parse_launch_args, LaunchAction, LaunchRequest};
@@ -143,6 +145,51 @@ fn ignores_unknown_flags_without_arguments() {
 }
 
 const ARCHIVE_EXTS: [&str; 7] = ["zip", "7z", "rar", "tar", "gz", "z01", "001"];
+
+#[test]
+fn tauri_config_and_installer_hooks_stay_in_sync_with_registry_specs() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let config: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(root.join("tauri.conf.json")).unwrap()).unwrap();
+    let associations = config["bundle"]["fileAssociations"].as_array().unwrap();
+    let expected = [
+        ("zip", "ZIP 압축 파일"),
+        ("7z", "7Z 압축 파일"),
+        ("rar", "RAR 압축 파일"),
+        ("tar", "TAR 압축 파일"),
+        ("gz", "GZ 압축 파일"),
+        ("z01", "분할 ZIP 조각"),
+        ("001", "분할 압축 조각"),
+    ];
+    assert_eq!(associations.len(), expected.len());
+    for (association, (ext, description)) in associations.iter().zip(expected) {
+        assert_eq!(association["ext"][0], ext);
+        assert_eq!(association["name"], format!("DoleunZip.{ext}"));
+        assert_eq!(association["description"], description);
+    }
+
+    let hooks = fs::read_to_string(root.join("windows/installer-hooks.nsh")).unwrap();
+    for label in [
+        "여기에 풀기",
+        "파일명 폴더에 풀기",
+        "각자 파일명 폴더에 풀기",
+        "ZIP으로 압축하기",
+        "Doleun_Zip으로 열기",
+    ] {
+        assert!(
+            hooks.contains(label),
+            "installer hooks missing label: {label}"
+        );
+    }
+    for ext in ARCHIVE_EXTS {
+        assert!(hooks.contains(&format!("DoleunZipInstallArchiveMenus \"{ext}\"")));
+        assert!(hooks.contains(&format!("DoleunZipRemoveArchiveMenus \"{ext}\"")));
+        assert!(hooks.contains(&format!("DoleunZipStashAssociationBackup \"{ext}\"")));
+        assert!(hooks.contains(&format!("DoleunZipRestoreAssociationBackup \"{ext}\"")));
+        assert!(hooks.contains(&format!("DoleunZipSetAssociationLabel \"{ext}\"")));
+        assert!(hooks.contains(&format!("DoleunZipCleanupAssociation \"{ext}\"")));
+    }
+}
 
 #[test]
 fn registers_all_explorer_context_menus_and_cleans_them_up() {

@@ -63,7 +63,10 @@ interface ActiveJob {
 interface ZipDraft {
   sources: string[];
   parentDir: string;
+  initialName: string;
 }
+
+const LAUNCH_BATCH_MS = 500;
 
 interface ContinueTarget {
   dir: string[];
@@ -211,6 +214,7 @@ export function App({ gateway, initialSettings }: AppProps) {
   const launchBufferTimerRef = useRef<number | null>(null);
   const eachRunningRef = useRef(false);
   const eachInboxRef = useRef<string[]>([]);
+  const eachCompletedAtRef = useRef(0);
   const eachJobIdRef = useRef<string | null>(null);
   const eachCancelRequestedRef = useRef(false);
   const eachPasswordResolverRef = useRef<((value: string | null) => void) | null>(null);
@@ -679,11 +683,18 @@ export function App({ gateway, initialSettings }: AppProps) {
     }
   }
 
-  function openZipDialog(sources: string[], parentDir: string, defaultName: string) {
-    setZipDraft({ sources, parentDir });
-    setZipName(defaultName);
-    setZipPassword('');
-    setZipPasswordConfirm('');
+  function openZipDialog(
+    sources: string[],
+    parentDir: string,
+    defaultName: string,
+    preserveDraft = false,
+  ) {
+    setZipDraft({ sources, parentDir, initialName: defaultName });
+    if (!preserveDraft) {
+      setZipName(defaultName);
+      setZipPassword('');
+      setZipPasswordConfirm('');
+    }
     setZipError(null);
     setViewer(null);
     setScreen('main');
@@ -691,8 +702,7 @@ export function App({ gateway, initialSettings }: AppProps) {
     setEachView(null);
   }
 
-  function openZipDialogForInfos(infos: PathInfo[]) {
-    if (infos.length === 0) return;
+  function zipDialogTargetForInfos(infos: PathInfo[]) {
     const first = infos[0];
     let stem: string;
     if (infos.length === 1 && first.isDir) {
@@ -702,11 +712,17 @@ export function App({ gateway, initialSettings }: AppProps) {
     } else {
       stem = safeZipStem(fileStem(first.name), 'archive');
     }
-    openZipDialog(
-      infos.map((info) => info.path),
-      directoryName(first.path),
-      `${stem}.zip`,
-    );
+    return {
+      sources: infos.map((info) => info.path),
+      parentDir: directoryName(first.path),
+      defaultName: `${stem}.zip`,
+    };
+  }
+
+  function openZipDialogForInfos(infos: PathInfo[]) {
+    if (infos.length === 0) return;
+    const target = zipDialogTargetForInfos(infos);
+    openZipDialog(target.sources, target.parentDir, target.defaultName);
   }
 
   function dedupePaths(paths: string[]): string[] {
@@ -717,6 +733,16 @@ export function App({ gateway, initialSettings }: AppProps) {
       seen.add(key);
       return true;
     });
+  }
+
+  function scheduleLaunchBatch() {
+    if (launchBufferTimerRef.current !== null) {
+      window.clearTimeout(launchBufferTimerRef.current);
+    }
+    launchBufferTimerRef.current = window.setTimeout(() => {
+      launchBufferTimerRef.current = null;
+      launchFlushRef.current();
+    }, LAUNCH_BATCH_MS);
   }
 
   async function openZipDialogForSources(paths: string[]) {
@@ -730,7 +756,15 @@ export function App({ gateway, initialSettings }: AppProps) {
       const combined =
         zipDraft !== null ? dedupePaths([...zipDraft.sources, ...paths]) : dedupePaths(paths);
       const infos = await gateway.inspectPaths(combined);
-      openZipDialogForInfos(infos);
+      if (infos.length === 0) return;
+      const target = zipDialogTargetForInfos(infos);
+      if (zipDraft !== null) {
+        const previousDraft = zipDraft;
+        openZipDialog(target.sources, target.parentDir, target.defaultName, true);
+        if (zipName === previousDraft.initialName) setZipName(target.defaultName);
+      } else {
+        openZipDialog(target.sources, target.parentDir, target.defaultName);
+      }
     } catch (caught) {
       setError(errorMessage(caught, '항목을 읽지 못했습니다.'));
     }
@@ -825,7 +859,7 @@ export function App({ gateway, initialSettings }: AppProps) {
   }
 
   async function runEachExtraction(paths: string[]) {
-    if (job !== null || createJob !== null) {
+    if (job !== null || createJob !== null || zipDraft !== null) {
       setError('다른 작업이 진행 중입니다.');
       return;
     }
@@ -833,7 +867,16 @@ export function App({ gateway, initialSettings }: AppProps) {
       eachInboxRef.current.push(...paths);
       return;
     }
-    const unique = dedupePaths(paths);
+    const previousResults: EachExtractItem[] =
+      eachView !== null &&
+      eachView.done &&
+      Date.now() - eachCompletedAtRef.current <= 3000
+        ? eachView.items.map((item) => ({ ...item }))
+        : [];
+    const previousKeys = new Set(
+      previousResults.map((item) => item.archivePath.toLowerCase()),
+    );
+    const unique = dedupePaths(paths).filter((path) => !previousKeys.has(path.toLowerCase()));
     if (unique.length === 0) return;
 
     eachRunningRef.current = true;
@@ -852,16 +895,20 @@ export function App({ gateway, initialSettings }: AppProps) {
     setArchivePassword(null);
     setReadingPosition(null);
 
-    const results: EachExtractItem[] = unique.map((path) => ({
-      archivePath: path,
-      destination: defaultExtractDestination(path),
-      status: 'pending',
-      extractedCount: 0,
-      error: null,
-    }));
+    const startIndex = previousResults.length;
+    const results: EachExtractItem[] = [
+      ...previousResults,
+      ...unique.map((path) => ({
+        archivePath: path,
+        destination: defaultExtractDestination(path),
+        status: 'pending' as const,
+        extractedCount: 0,
+        error: null,
+      })),
+    ];
     setEachView({
       items: results.map((item) => ({ ...item })),
-      activeIndex: 0,
+      activeIndex: startIndex,
       progress: null,
       cancelling: false,
       done: false,
@@ -896,7 +943,7 @@ export function App({ gateway, initialSettings }: AppProps) {
       }
     };
     try {
-      let index = 0;
+      let index = startIndex;
       while (true) {
         appendInboxItems();
         if (index >= results.length) break;
@@ -1012,6 +1059,7 @@ export function App({ gateway, initialSettings }: AppProps) {
       eachRunningRef.current = false;
       eachInboxRef.current = [];
       eachJobIdRef.current = null;
+      eachCompletedAtRef.current = Date.now();
       setEachConflictPrompt(null);
       setResolvingEachConflict(false);
       for (const entry of results) {
@@ -1097,30 +1145,25 @@ export function App({ gateway, initialSettings }: AppProps) {
     createZipBufferRef.current = [];
     const eachPaths = dedupePaths(extractEachBufferRef.current);
     extractEachBufferRef.current = [];
-    if (createPaths.length > 0) void openZipDialogForSources(createPaths);
-    if (eachPaths.length > 0) void runEachExtraction(eachPaths);
+    if (createPaths.length > 0) {
+      if (eachPaths.length > 0) {
+        extractEachBufferRef.current.push(...eachPaths);
+        scheduleLaunchBatch();
+      }
+      void openZipDialogForSources(createPaths);
+    } else if (eachPaths.length > 0) {
+      void runEachExtraction(eachPaths);
+    }
   };
 
   launchHandlerRef.current = (requests) => {
     for (const request of requests) {
       if (request.action === 'create_zip') {
         createZipBufferRef.current.push(...request.paths);
-        if (launchBufferTimerRef.current !== null) {
-          window.clearTimeout(launchBufferTimerRef.current);
-        }
-        launchBufferTimerRef.current = window.setTimeout(() => {
-          launchBufferTimerRef.current = null;
-          launchFlushRef.current();
-        }, 250);
+        scheduleLaunchBatch();
       } else if (request.action === 'extract_each') {
         extractEachBufferRef.current.push(...request.paths);
-        if (launchBufferTimerRef.current !== null) {
-          window.clearTimeout(launchBufferTimerRef.current);
-        }
-        launchBufferTimerRef.current = window.setTimeout(() => {
-          launchBufferTimerRef.current = null;
-          launchFlushRef.current();
-        }, 250);
+        scheduleLaunchBatch();
       } else if (request.action === 'open') {
         void handleLaunchOpen(request.paths);
       } else if (request.action === 'extract_here' && request.paths[0]) {
@@ -1356,7 +1399,10 @@ export function App({ gateway, initialSettings }: AppProps) {
                 <button
                   type="button"
                   className="secondary-button"
-                  onClick={() => setEachView(null)}
+                  onClick={() => {
+                    eachCompletedAtRef.current = 0;
+                    setEachView(null);
+                  }}
                 >
                   목록으로
                 </button>

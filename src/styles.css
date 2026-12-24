@@ -430,10 +430,6 @@ button {
   word-break: break-word;
 }
 
-.each-result-item[data-status='completed'] .each-result-status {
-  color: var(--success);
-}
-
 .each-result-item[data-status='failed'] .each-result-status {
   color: var(--danger);
 }

@@ -1,6 +1,9 @@
 ﻿; Doleun_Zip 탐색기 우클릭 메뉴와 설치 중 파일 연결 해제
 
 Var DoleunZipAssociateFiles
+Var DoleunZipUpdateOrSilent
+Var DoleunZipExistingInstall
+Var DoleunZipExistingAssoc
 
 !macro DoleunZipInstallArchiveMenus EXT
   WriteRegStr SHCTX "Software\Classes\SystemFileAssociations\.${EXT}\shell\DoleunZipExtractHere" "" "여기에 풀기"
@@ -27,16 +30,97 @@ Var DoleunZipAssociateFiles
   DeleteRegKey /ifempty SHCTX "Software\Classes\SystemFileAssociations\.${EXT}"
 !macroend
 
+; Tauri 기본 설치 스크립트의 APP_ASSOCIATE는 다시 설치할 때 _backup 값을 덮어쓴다.
+; 그래서 이전에 연결되어 있던 경우 원래 _backup을 따로 보관했다가 되돌린다.
+!macro DoleunZipStashAssociationBackup EXT
+  ReadRegStr $R0 SHCTX "Software\Classes\.${EXT}" ""
+  ${If} $R0 == "DoleunZip.${EXT}"
+    ReadRegStr $R1 SHCTX "Software\Classes\.${EXT}" "DoleunZip.${EXT}_backup"
+    WriteRegStr SHCTX "Software\DoleunZipInstaller\Backups" "${EXT}" "$R1"
+    WriteRegStr SHCTX "Software\DoleunZipInstaller\Backups" "${EXT}_present" "1"
+  ${Else}
+    DeleteRegValue SHCTX "Software\DoleunZipInstaller\Backups" "${EXT}_present"
+  ${EndIf}
+!macroend
+
+!macro DoleunZipRestoreAssociationBackup EXT
+  ReadRegStr $R2 SHCTX "Software\DoleunZipInstaller\Backups" "${EXT}_present"
+  ${If} $R2 == "1"
+    ReadRegStr $R1 SHCTX "Software\DoleunZipInstaller\Backups" "${EXT}"
+    WriteRegStr SHCTX "Software\Classes\.${EXT}" "DoleunZip.${EXT}_backup" "$R1"
+  ${EndIf}
+!macroend
+
+!macro DoleunZipSetAssociationLabel EXT
+  WriteRegStr SHCTX "Software\Classes\DoleunZip.${EXT}\shell\open" "" "Doleun_Zip으로 열기"
+!macroend
+
+!macro DoleunZipCleanupAssociation EXT
+  DeleteRegValue SHCTX "Software\Classes\.${EXT}" "DoleunZip.${EXT}_backup"
+  ReadRegStr $R0 SHCTX "Software\Classes\.${EXT}" ""
+  ${If} $R0 == ""
+    DeleteRegValue SHCTX "Software\Classes\.${EXT}" ""
+  ${EndIf}
+  DeleteRegKey /ifempty SHCTX "Software\Classes\.${EXT}"
+!macroend
+
 !macro NSIS_HOOK_PREINSTALL
+  !insertmacro DoleunZipStashAssociationBackup "zip"
+  !insertmacro DoleunZipStashAssociationBackup "7z"
+  !insertmacro DoleunZipStashAssociationBackup "rar"
+  !insertmacro DoleunZipStashAssociationBackup "tar"
+  !insertmacro DoleunZipStashAssociationBackup "gz"
+  !insertmacro DoleunZipStashAssociationBackup "z01"
+  !insertmacro DoleunZipStashAssociationBackup "001"
+
   StrCpy $DoleunZipAssociateFiles "1"
-  IfSilent DoleunZipAssociateChoiceDone
-  MessageBox MB_YESNO|MB_ICONQUESTION "지원하는 압축 파일(ZIP, 7Z, RAR, TAR, GZ)을 Doleun_Zip과 연결할까요?$\r$\n나중에 설정 화면에서 바꿀 수 있습니다." IDYES DoleunZipAssociateChoiceDone
-  StrCpy $DoleunZipAssociateFiles "0"
+  StrCpy $DoleunZipUpdateOrSilent "0"
+  ${If} ${Silent}
+  ${OrIf} $UpdateMode == "1"
+  ${OrIf} $PassiveMode == "1"
+    StrCpy $DoleunZipUpdateOrSilent "1"
+  ${EndIf}
+
+  ${If} $DoleunZipUpdateOrSilent == "1"
+    ; 업데이트·조용한 설치는 이전 파일 연결 상태를 유지하고, 처음 설치면 기본 연결한다.
+    ReadRegStr $DoleunZipExistingInstall SHCTX "${UNINSTKEY}" "DisplayName"
+    ${If} $DoleunZipExistingInstall != ""
+      ReadRegStr $DoleunZipExistingAssoc SHCTX "Software\Classes\.zip" ""
+      ${If} $DoleunZipExistingAssoc == "DoleunZip.zip"
+        StrCpy $DoleunZipAssociateFiles "1"
+      ${Else}
+        StrCpy $DoleunZipAssociateFiles "0"
+      ${EndIf}
+    ${Else}
+      StrCpy $DoleunZipAssociateFiles "1"
+    ${EndIf}
+  ${Else}
+    MessageBox MB_YESNO|MB_ICONQUESTION "지원하는 압축 파일(ZIP, 7Z, RAR, TAR, GZ)을 Doleun_Zip과 연결할까요?$\r$\n나중에 설정 화면에서 바꿀 수 있습니다." IDYES DoleunZipAssociateChoiceDone
+    StrCpy $DoleunZipAssociateFiles "0"
 DoleunZipAssociateChoiceDone:
+  ${EndIf}
 !macroend
 
 !macro NSIS_HOOK_POSTINSTALL
-  StrCmp $DoleunZipAssociateFiles "1" DoleunZipAssociationKept
+  !insertmacro DoleunZipRestoreAssociationBackup "zip"
+  !insertmacro DoleunZipRestoreAssociationBackup "7z"
+  !insertmacro DoleunZipRestoreAssociationBackup "rar"
+  !insertmacro DoleunZipRestoreAssociationBackup "tar"
+  !insertmacro DoleunZipRestoreAssociationBackup "gz"
+  !insertmacro DoleunZipRestoreAssociationBackup "z01"
+  !insertmacro DoleunZipRestoreAssociationBackup "001"
+  DeleteRegKey SHCTX "Software\DoleunZipInstaller"
+
+  StrCmp $DoleunZipAssociateFiles "1" 0 DoleunZipAssociationOptOut
+    !insertmacro DoleunZipSetAssociationLabel "zip"
+    !insertmacro DoleunZipSetAssociationLabel "7z"
+    !insertmacro DoleunZipSetAssociationLabel "rar"
+    !insertmacro DoleunZipSetAssociationLabel "tar"
+    !insertmacro DoleunZipSetAssociationLabel "gz"
+    !insertmacro DoleunZipSetAssociationLabel "z01"
+    !insertmacro DoleunZipSetAssociationLabel "001"
+    Goto DoleunZipAssociationDone
+DoleunZipAssociationOptOut:
     !insertmacro APP_UNASSOCIATE "zip" "DoleunZip.zip"
     !insertmacro APP_UNASSOCIATE "7z" "DoleunZip.7z"
     !insertmacro APP_UNASSOCIATE "rar" "DoleunZip.rar"
@@ -44,7 +128,7 @@ DoleunZipAssociateChoiceDone:
     !insertmacro APP_UNASSOCIATE "gz" "DoleunZip.gz"
     !insertmacro APP_UNASSOCIATE "z01" "DoleunZip.z01"
     !insertmacro APP_UNASSOCIATE "001" "DoleunZip.001"
-DoleunZipAssociationKept:
+DoleunZipAssociationDone:
 
   WriteRegStr SHCTX "Software\Classes\AllFilesystemObjects\shell\DoleunZipCreateZip" "" "ZIP으로 압축하기"
   WriteRegStr SHCTX "Software\Classes\AllFilesystemObjects\shell\DoleunZipCreateZip" "MultiSelectModel" "Player"
@@ -73,4 +157,15 @@ DoleunZipAssociationKept:
   !insertmacro DoleunZipRemoveArchiveMenus "z01"
   !insertmacro DoleunZipRemoveArchiveMenus "001"
   DeleteRegKey /ifempty SHCTX "Software\Classes\SystemFileAssociations"
+!macroend
+
+!macro NSIS_HOOK_POSTUNINSTALL
+  !insertmacro DoleunZipCleanupAssociation "zip"
+  !insertmacro DoleunZipCleanupAssociation "7z"
+  !insertmacro DoleunZipCleanupAssociation "rar"
+  !insertmacro DoleunZipCleanupAssociation "tar"
+  !insertmacro DoleunZipCleanupAssociation "gz"
+  !insertmacro DoleunZipCleanupAssociation "z01"
+  !insertmacro DoleunZipCleanupAssociation "001"
+  DeleteRegKey SHCTX "Software\DoleunZipInstaller"
 !macroend

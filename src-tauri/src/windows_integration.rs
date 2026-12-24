@@ -62,7 +62,7 @@ fn integration_error() -> AppError {
     }
 }
 
-fn map_io<T>(result: std::io::Result<T>) -> Result<T, AppError> {
+fn registry_result<T>(result: std::io::Result<T>) -> Result<T, AppError> {
     result.map_err(|_| integration_error())
 }
 
@@ -81,12 +81,12 @@ fn write_context_verb(
     icon: &str,
     command: &str,
 ) -> Result<(), AppError> {
-    let (verb, _) = map_io(classes.create_subkey(path))?;
-    map_io(verb.set_value("", &label))?;
-    map_io(verb.set_value("MultiSelectModel", &model))?;
-    map_io(verb.set_value("Icon", &icon))?;
-    let (command_key, _) = map_io(verb.create_subkey("command"))?;
-    map_io(command_key.set_value("", &command))?;
+    let (verb, _) = registry_result(classes.create_subkey(path))?;
+    registry_result(verb.set_value("", &label))?;
+    registry_result(verb.set_value("MultiSelectModel", &model))?;
+    registry_result(verb.set_value("Icon", &icon))?;
+    let (command_key, _) = registry_result(verb.create_subkey("command"))?;
+    registry_result(command_key.set_value("", &command))?;
     Ok(())
 }
 
@@ -160,24 +160,24 @@ pub fn register_file_associations_at(classes: &RegKey, exe_path: &str) -> Result
     let command = format!("\"{exe_path}\" \"%1\"");
 
     for spec in ARCHIVE_ASSOCIATIONS {
-        let (extension_key, _) = map_io(classes.create_subkey(format!(".{}", spec.ext)))?;
+        let (extension_key, _) = registry_result(classes.create_subkey(format!(".{}", spec.ext)))?;
         let current: String = extension_key.get_value("").unwrap_or_default();
         let backup_name = format!("{}_backup", spec.prog_id);
         if current != spec.prog_id {
-            map_io(extension_key.set_value(&backup_name, &current))?;
+            registry_result(extension_key.set_value(&backup_name, &current))?;
         }
-        map_io(extension_key.set_value("", &spec.prog_id))?;
+        registry_result(extension_key.set_value("", &spec.prog_id))?;
 
-        let (prog_id_key, _) = map_io(classes.create_subkey(spec.prog_id))?;
-        map_io(prog_id_key.set_value("", &spec.description))?;
-        let (icon_key, _) = map_io(prog_id_key.create_subkey("DefaultIcon"))?;
-        map_io(icon_key.set_value("", &icon))?;
-        let (shell_key, _) = map_io(prog_id_key.create_subkey("shell"))?;
-        map_io(shell_key.set_value("", &"open"))?;
-        let (open_key, _) = map_io(shell_key.create_subkey("open"))?;
-        map_io(open_key.set_value("", &"Doleun_Zip으로 열기"))?;
-        let (command_key, _) = map_io(open_key.create_subkey("command"))?;
-        map_io(command_key.set_value("", &command))?;
+        let (prog_id_key, _) = registry_result(classes.create_subkey(spec.prog_id))?;
+        registry_result(prog_id_key.set_value("", &spec.description))?;
+        let (icon_key, _) = registry_result(prog_id_key.create_subkey("DefaultIcon"))?;
+        registry_result(icon_key.set_value("", &icon))?;
+        let (shell_key, _) = registry_result(prog_id_key.create_subkey("shell"))?;
+        registry_result(shell_key.set_value("", &"open"))?;
+        let (open_key, _) = registry_result(shell_key.create_subkey("open"))?;
+        registry_result(open_key.set_value("", &"Doleun_Zip으로 열기"))?;
+        let (command_key, _) = registry_result(open_key.create_subkey("command"))?;
+        registry_result(command_key.set_value("", &command))?;
     }
     Ok(())
 }
@@ -200,6 +200,7 @@ pub fn unregister_file_associations_at(classes: &RegKey) -> Result<(), AppError>
 }
 
 pub fn file_associations_enabled_at(classes: &RegKey) -> bool {
+    // 설치·설정 변경은 모든 형식을 함께 바꾸므로, 하나라도 우리 ProgID를 가리키면 켜짐으로 본다.
     ARCHIVE_ASSOCIATIONS.iter().any(|spec| {
         classes
             .open_subkey(format!(".{}", spec.ext))

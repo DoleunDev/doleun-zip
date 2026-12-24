@@ -129,7 +129,6 @@ fn falls_back_to_defaults_when_the_settings_file_is_corrupt() {
         DoublePageDirection::LeftToRight
     );
     assert!(settings.file_association);
-    assert!(settings.file_association);
 
     let _ = fs::remove_dir_all(&dir);
 }

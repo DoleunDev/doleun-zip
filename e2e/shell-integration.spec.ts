@@ -147,6 +147,72 @@ test('각자 파일명 폴더에 풀기는 여러 요청을 모아 차례로 풀
   ]);
 });
 
+test('각자 풀기 진행 중에 진행률을 보여 주고 취소할 수 있다', async ({ page }) => {
+  await setupFake(page, {
+    launch: [{ action: 'extract_each', paths: [ARCHIVE_A] }],
+    archives: {
+      [ARCHIVE_A]: {
+        entries: [
+          { path: '001.png', isDir: false, size: 10 },
+          { path: '002.png', isDir: false, size: 10 },
+        ],
+      },
+    },
+    extract: { [ARCHIVE_A]: { delayMs: 300 } },
+  });
+
+  await expect(page.getByRole('heading', { name: '각자 풀기 중' })).toBeVisible();
+  await expect(page.getByRole('progressbar', { name: '각자 풀기 진행률' })).toBeVisible();
+  await page.getByRole('button', { name: '취소' }).click();
+
+  await expect(page.getByRole('heading', { name: '각자 풀기 결과' })).toBeVisible();
+  await expect(page.getByText('취소됨')).toBeVisible();
+});
+
+test('각자 풀기 중 비밀번호가 틀리면 다시 입력받고 맞으면 푼다', async ({ page }) => {
+  await setupFake(page, {
+    launch: [{ action: 'extract_each', paths: [ARCHIVE_A] }],
+    archives: {
+      [ARCHIVE_A]: {
+        entries: [{ path: '001.png', isDir: false, size: 10 }],
+        password: 'secret',
+      },
+    },
+  });
+
+  const dialog = page.getByRole('dialog', { name: '비밀번호가 필요합니다' });
+  await expect(dialog).toBeVisible();
+  await dialog.getByLabel('비밀번호').fill('wrong');
+  await dialog.getByRole('button', { name: '확인' }).click();
+  await expect(dialog.getByRole('alert')).toHaveText(
+    '비밀번호가 올바르지 않습니다. 다시 입력해 주세요.',
+  );
+  await dialog.getByLabel('비밀번호').fill('secret');
+  await dialog.getByRole('button', { name: '확인' }).click();
+
+  await expect(page.getByRole('heading', { name: '각자 풀기 완료' })).toBeVisible();
+  await expect(page.getByText('완료: 1개 항목')).toBeVisible();
+});
+
+test('각자 풀기 요청이 앞 결과 뒤에 늦게 와도 결과를 합쳐 보여 준다', async ({ page }) => {
+  await setupFake(page, {
+    archives: {
+      [ARCHIVE_A]: { entries: [{ path: '001.png', isDir: false, size: 10 }] },
+      [ARCHIVE_B]: { entries: [{ path: '002.png', isDir: false, size: 10 }] },
+    },
+  });
+
+  await triggerLaunch(page, { action: 'extract_each', paths: [ARCHIVE_A] });
+  await expect(page.getByRole('heading', { name: '각자 풀기 완료' })).toBeVisible();
+
+  await triggerLaunch(page, { action: 'extract_each', paths: [ARCHIVE_B] });
+  await expect(page.getByRole('heading', { name: '각자 풀기 완료' })).toBeVisible();
+  const results = page.getByRole('list', { name: '각자 풀기 항목' });
+  await expect(results.getByText('첫.zip')).toBeVisible();
+  await expect(results.getByText('둘.zip')).toBeVisible();
+  await expect(results.getByText('완료: 1개 항목')).toHaveCount(2);
+});
+
 test('각자 풀기 중 한 파일이 실패해도 나머지를 풀고 실패한 파일을 구분해 안내한다', async ({
   page,
 }) => {
