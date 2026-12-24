@@ -376,20 +376,104 @@ pub fn open_with_for_extension(extension: &str) -> Result<(), AppError> {
 
     #[cfg(target_os = "windows")]
     {
-        let system_root = std::env::var_os("SystemRoot")
-            .map(std::path::PathBuf::from)
-            .unwrap_or_else(|| std::path::PathBuf::from("C:\\Windows"));
-        let open_with = system_root.join("System32").join("OpenWith.exe");
-        std::process::Command::new(open_with)
-            .arg(&path)
-            .spawn()
-            .map_err(|_| integration_error())?;
+        show_open_with_dialog(&path);
         Ok(())
     }
     #[cfg(not(target_os = "windows"))]
     {
         Err(integration_error())
     }
+}
+
+#[cfg(target_os = "windows")]
+fn show_open_with_dialog(path: &Path) {
+    use std::os::windows::ffi::OsStrExt;
+
+    const CLSID_OPEN_WITH: Guid = Guid {
+        data1: 0xe44e_9428,
+        data2: 0xbdbc,
+        data3: 0x4987,
+        data4: [0xa0, 0x99, 0x40, 0xdc, 0x8f, 0xd2, 0x55, 0xe7],
+    };
+    const IID_OPEN_WITH_LAUNCHER: Guid = Guid {
+        data1: 0x6a28_3fe2,
+        data2: 0xecfa,
+        data3: 0x4599,
+        data4: [0x91, 0xc4, 0xe8, 0x09, 0x57, 0x13, 0x7b, 0x26],
+    };
+    // 1: 이미 연결된 앱이 있어도 선택 창을 띄운다. 4: 선택 후 파일을 실행하지 않는다.
+    const OPEN_WITH_FLAGS: i32 = 1 | 4;
+
+    #[repr(C)]
+    struct Guid {
+        data1: u32,
+        data2: u16,
+        data3: u16,
+        data4: [u8; 8],
+    }
+
+    #[repr(C)]
+    struct UnknownVtable {
+        query_interface: unsafe extern "system" fn(
+            *mut std::ffi::c_void,
+            *const Guid,
+            *mut *mut std::ffi::c_void,
+        ) -> i32,
+        add_ref: unsafe extern "system" fn(*mut std::ffi::c_void) -> u32,
+        release: unsafe extern "system" fn(*mut std::ffi::c_void) -> u32,
+    }
+
+    #[repr(C)]
+    struct OpenWithLauncherVtable {
+        base: UnknownVtable,
+        launch: unsafe extern "system" fn(*mut std::ffi::c_void, isize, *const u16, i32) -> i32,
+    }
+
+    #[link(name = "ole32")]
+    unsafe extern "system" {
+        fn CoInitializeEx(reserved: *mut std::ffi::c_void, co_init: u32) -> i32;
+        fn CoUninitialize();
+        fn CoCreateInstance(
+            clsid: *const Guid,
+            outer: *mut std::ffi::c_void,
+            context: u32,
+            iid: *const Guid,
+            instance: *mut *mut std::ffi::c_void,
+        ) -> i32;
+        fn CoAllowSetForegroundWindow(
+            unknown: *mut std::ffi::c_void,
+            reserved: *mut std::ffi::c_void,
+        ) -> i32;
+    }
+
+    let wide_path: Vec<u16> = path
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+
+    // 대화상자는 사용자가 닫을 때까지 기다리므로 백그라운드 스레드에서 띄운다.
+    std::thread::spawn(move || unsafe {
+        let init = CoInitializeEx(std::ptr::null_mut(), 0x2);
+        let mut instance: *mut std::ffi::c_void = std::ptr::null_mut();
+        let result = CoCreateInstance(
+            &CLSID_OPEN_WITH,
+            std::ptr::null_mut(),
+            4, // CLSCTX_LOCAL_SERVER
+            &IID_OPEN_WITH_LAUNCHER,
+            &mut instance,
+        );
+        if result >= 0 && !instance.is_null() {
+            let _ = CoAllowSetForegroundWindow(instance, std::ptr::null_mut());
+            let object = instance as *mut *const OpenWithLauncherVtable;
+            let vtable = *object;
+            ((*vtable).launch)(instance, 0, wide_path.as_ptr(), OPEN_WITH_FLAGS);
+            ((*vtable).base.release)(instance);
+        }
+        if init >= 0 {
+            CoUninitialize();
+        }
+    });
 }
 
 #[cfg(target_os = "windows")]

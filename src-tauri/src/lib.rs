@@ -12,7 +12,7 @@ pub mod windows_integration;
 
 use tauri::Emitter;
 
-use crate::launch::{focus_main_window, parse_launch_args, queue_request, LaunchQueue};
+use crate::launch::{is_frontend_ready, parse_launch_args, queue_request, LaunchQueue};
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -20,9 +20,12 @@ pub fn run() {
         .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
             if let Some(request) = parse_launch_args(&argv) {
                 queue_request(app, request);
+            }
+            // WebView가 준비되기 전에 이벤트를 보내면 화면 표면이 비어 버릴 수 있어서
+            // 프론트엔드가 준비를 알린 뒤에만 알린다.
+            if is_frontend_ready(app) {
                 let _ = app.emit("launch-request", ());
             }
-            focus_main_window(app);
         }))
         .plugin(tauri_plugin_dialog::init())
         .manage(LaunchQueue::default())

@@ -148,9 +148,13 @@ pub fn save_settings(app: tauri::AppHandle, settings: Settings) -> Result<Settin
 
 #[tauri::command]
 pub fn take_launch_requests(
+    app: tauri::AppHandle,
     queue: tauri::State<'_, crate::launch::LaunchQueue>,
 ) -> Vec<crate::launch::LaunchRequest> {
-    queue.take_all()
+    queue.mark_frontend_ready();
+    let requests = queue.take_all();
+    crate::launch::focus_main_window(&app);
+    requests
 }
 
 #[tauri::command]

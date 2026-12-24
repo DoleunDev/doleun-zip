@@ -1,4 +1,5 @@
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
 use serde::Serialize;
@@ -49,6 +50,7 @@ pub fn parse_launch_args(args: &[String]) -> Option<LaunchRequest> {
 #[derive(Default)]
 pub struct LaunchQueue {
     pending: Mutex<VecDeque<LaunchRequest>>,
+    frontend_ready: AtomicBool,
 }
 
 impl LaunchQueue {
@@ -64,6 +66,14 @@ impl LaunchQueue {
             .map(|mut pending| pending.drain(..).collect())
             .unwrap_or_default()
     }
+
+    pub fn mark_frontend_ready(&self) {
+        self.frontend_ready.store(true, Ordering::SeqCst);
+    }
+
+    pub fn is_frontend_ready(&self) -> bool {
+        self.frontend_ready.load(Ordering::SeqCst)
+    }
 }
 
 pub fn queue_request(app: &tauri::AppHandle, request: LaunchRequest) {
@@ -72,10 +82,20 @@ pub fn queue_request(app: &tauri::AppHandle, request: LaunchRequest) {
     }
 }
 
+pub fn is_frontend_ready(app: &tauri::AppHandle) -> bool {
+    app.try_state::<LaunchQueue>()
+        .map(|queue| queue.is_frontend_ready())
+        .unwrap_or(false)
+}
+
 pub fn focus_main_window(app: &tauri::AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
-        let _ = window.unminimize();
-        let _ = window.show();
+        if window.is_minimized().unwrap_or(false) {
+            let _ = window.unminimize();
+        }
+        if !window.is_visible().unwrap_or(true) {
+            let _ = window.show();
+        }
         let _ = window.set_focus();
     }
 }
