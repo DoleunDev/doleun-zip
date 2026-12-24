@@ -405,10 +405,10 @@ export function App({ gateway }: AppProps) {
     )
   ) : (
     <section className="home-card" aria-label="시작">
-      <h1>ZIP 압축 파일 열기</h1>
-      <p>컴퓨터에서 ZIP 압축 파일을 골라 안에 든 항목을 확인하세요.</p>
+      <h1>압축 파일 열기</h1>
+      <p>컴퓨터에서 압축 파일을 골라 안에 든 항목을 확인하세요.</p>
       <button type="button" className="primary-button" onClick={handleOpen} disabled={busy}>
-        {busy ? '여는 중…' : 'ZIP 열기'}
+        {busy ? '여는 중…' : '압축 파일 열기'}
       </button>
     </section>
   );

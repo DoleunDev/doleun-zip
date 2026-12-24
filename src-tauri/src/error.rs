@@ -21,14 +21,15 @@ impl AppError {
     pub fn unsupported_format() -> Self {
         Self {
             code: ErrorCode::UnsupportedFormat,
-            message: "지원하지 않는 압축 형식입니다. ZIP 파일을 선택해 주세요.".to_string(),
+            message: "지원하지 않는 압축 형식입니다. ZIP, 7Z, RAR, TAR, GZ 파일을 선택해 주세요."
+                .to_string(),
         }
     }
 
     pub fn corrupt_archive() -> Self {
         Self {
             code: ErrorCode::CorruptArchive,
-            message: "손상되었거나 ZIP 파일이 아닙니다.".to_string(),
+            message: "손상되었거나 지원하는 압축 형식이 아닙니다.".to_string(),
         }
     }
 

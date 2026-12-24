@@ -46,7 +46,7 @@ export function createTauriGateway(): Gateway {
       const selected = await open({
         multiple: false,
         directory: false,
-        filters: [{ name: 'ZIP 압축 파일', extensions: ['zip'] }],
+        filters: [{ name: '지원하는 압축 파일', extensions: ['zip', '7z', 'rar', 'tar', 'gz', 'tgz'] }],
       });
       return typeof selected === 'string' ? selected : null;
     },

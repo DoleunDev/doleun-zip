@@ -20,7 +20,7 @@ describe('App with fake gateway', () => {
     });
     render(<App gateway={gateway} />);
 
-    fireEvent.click(screen.getByRole('button', { name: 'ZIP 열기' }));
+    fireEvent.click(screen.getByRole('button', { name: '압축 파일 열기' }));
 
     expect(await screen.findByRole('heading', { name: 'sample.zip' })).toBeInTheDocument();
     const folder = await screen.findByRole('button', { name: 'folder' });

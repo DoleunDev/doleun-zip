@@ -187,14 +187,14 @@ fn serializes_contract_payload_in_camel_case_json() {
     assert_eq!(readme["isDir"], false);
     assert_eq!(readme["size"], 5);
 
-    let rar_path = dir.join("book.rar");
-    fs::write(&rar_path, b"Rar!").unwrap();
-    let error = list_archive(rar_path.to_string_lossy().to_string()).unwrap_err();
+    let unsupported_path = dir.join("book.alz");
+    fs::write(&unsupported_path, b"ALZ").unwrap();
+    let error = list_archive(unsupported_path.to_string_lossy().to_string()).unwrap_err();
     let error_value = serde_json::to_value(&error).unwrap();
     assert_eq!(error_value["code"], "unsupported_format");
     assert_eq!(
         error_value["message"],
-        "지원하지 않는 압축 형식입니다. ZIP 파일을 선택해 주세요."
+        "지원하지 않는 압축 형식입니다. ZIP, 7Z, RAR, TAR, GZ 파일을 선택해 주세요."
     );
 
     let _ = fs::remove_dir_all(&dir);
@@ -203,8 +203,8 @@ fn serializes_contract_payload_in_camel_case_json() {
 #[test]
 fn rejects_unsupported_extension_with_typed_error() {
     let dir = temp_dir("unsupported");
-    let path = dir.join("book.rar");
-    fs::write(&path, b"Rar! not supported yet").unwrap();
+    let path = dir.join("book.alz");
+    fs::write(&path, b"ALZ not supported yet").unwrap();
 
     let err = list_archive(path.to_string_lossy().to_string()).unwrap_err();
     assert_eq!(err.code, ErrorCode::UnsupportedFormat);

@@ -22,8 +22,54 @@ async function openSampleArchive(page: Page) {
     pick: ARCHIVE_PATH,
     archives: { [ARCHIVE_PATH]: { entries } },
   });
-  await page.getByRole('button', { name: 'ZIP 열기' }).click();
+  await page.getByRole('button', { name: '압축 파일 열기' }).click();
   await expect(page.getByRole('heading', { name: '만화.zip' })).toBeVisible();
+}
+
+for (const { format, archivePath, entries: formatEntries } of [
+  {
+    format: '7Z',
+    archivePath: 'C:\\Users\\tester\\Downloads\\만화.7z',
+    entries: [{ path: 'note.txt', isDir: false, size: 5 }],
+  },
+  {
+    format: 'RAR',
+    archivePath: 'C:\\Users\\tester\\Downloads\\만화.rar',
+    entries: [{ path: 'note.txt', isDir: false, size: 5 }],
+  },
+  {
+    format: 'TAR',
+    archivePath: 'C:\\Users\\tester\\Downloads\\만화.tar',
+    entries: [{ path: 'note.txt', isDir: false, size: 5 }],
+  },
+  {
+    format: 'TAR.GZ',
+    archivePath: 'C:\\Users\\tester\\Downloads\\만화.tar.gz',
+    entries: [{ path: 'note.txt', isDir: false, size: 5 }],
+  },
+  {
+    format: 'GZ',
+    archivePath: 'C:\\Users\\tester\\Downloads\\note.txt.gz',
+    entries: [{ path: 'note.txt', isDir: false, size: 5 }],
+  },
+]) {
+  test(`opens and extracts a ${format} archive through the same UI flow`, async ({ page }) => {
+    await setupFake(page, {
+      pick: archivePath,
+      archives: { [archivePath]: { entries: formatEntries } },
+    });
+    await page.getByRole('button', { name: '압축 파일 열기' }).click();
+
+    const displayName = archivePath.split('\\').pop()!;
+    await expect(page.getByRole('heading', { name: displayName })).toBeVisible();
+    await expect(
+      page.getByRole('button', { name: formatEntries[0].path.split('/').pop()!, exact: true }),
+    ).toBeVisible();
+
+    await page.getByRole('button', { name: '전체 풀기' }).click();
+    await expect(page.getByRole('heading', { name: '풀기 완료' })).toBeVisible();
+    await expect(page.getByText('1개 항목을 풀었습니다.')).toBeVisible();
+  });
 }
 
 test('starts on the home screen and opens a ZIP into an entry list', async ({ page }) => {
@@ -33,9 +79,9 @@ test('starts on the home screen and opens a ZIP into an entry list', async ({ pa
   });
 
   await expect(page.getByText('Doleun_Zip')).toBeVisible();
-  await expect(page.getByRole('button', { name: 'ZIP 열기' })).toBeVisible();
+  await expect(page.getByRole('button', { name: '압축 파일 열기' })).toBeVisible();
 
-  await page.getByRole('button', { name: 'ZIP 열기' }).click();
+  await page.getByRole('button', { name: '압축 파일 열기' }).click();
 
   await expect(page.getByRole('heading', { name: '만화.zip' })).toBeVisible();
   await expect(page.getByRole('button', { name: '1권' })).toBeVisible();
@@ -72,22 +118,22 @@ test('shows a Korean error and stays usable when the archive is corrupt', async 
   await setupFake(page, {
     pick: brokenPath,
     archives: {
-      [brokenPath]: { error: { code: 'corrupt_archive', message: '손상되었거나 ZIP 파일이 아닙니다.' } },
+      [brokenPath]: { error: { code: 'corrupt_archive', message: '손상되었거나 지원하는 압축 형식이 아닙니다.' } },
     },
   });
 
-  await page.getByRole('button', { name: 'ZIP 열기' }).click();
+  await page.getByRole('button', { name: '압축 파일 열기' }).click();
 
-  await expect(page.getByRole('alert')).toHaveText('손상되었거나 ZIP 파일이 아닙니다.');
-  await expect(page.getByRole('button', { name: 'ZIP 열기' })).toBeEnabled();
+  await expect(page.getByRole('alert')).toHaveText('손상되었거나 지원하는 압축 형식이 아닙니다.');
+  await expect(page.getByRole('button', { name: '압축 파일 열기' })).toBeEnabled();
 });
 
 test('does nothing when the file picker is cancelled', async ({ page }) => {
   await setupFake(page, { pick: null, archives: {} });
 
-  await page.getByRole('button', { name: 'ZIP 열기' }).click();
+  await page.getByRole('button', { name: '압축 파일 열기' }).click();
 
-  await expect(page.getByRole('heading', { name: 'ZIP 압축 파일 열기' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: '압축 파일 열기' })).toBeVisible();
   await expect(page.getByRole('alert')).toHaveCount(0);
 });
 

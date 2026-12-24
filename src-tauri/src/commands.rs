@@ -10,7 +10,7 @@ use tauri::Emitter;
 use crate::archive::{list_archive_entries, ArchiveListing};
 use crate::conflict::{ConflictAction, ConflictResolution};
 use crate::error::AppError;
-use crate::extract::{extract_zip_with_conflict, ExtractRequest, ExtractResult};
+use crate::extract::{extract_archive_with_conflict, ExtractRequest, ExtractResult};
 
 struct Job {
     cancel: Arc<AtomicBool>,
@@ -114,7 +114,7 @@ pub async fn extract_archive(
 
     let outcome = tauri::async_runtime::spawn_blocking(move || {
         let cancel_for_conflict = cancel.clone();
-        extract_zip_with_conflict(
+        extract_archive_with_conflict(
             &request,
             cancel.as_ref(),
             |progress| {

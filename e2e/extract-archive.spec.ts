@@ -45,7 +45,7 @@ async function openArchive(page: Page, extract?: unknown) {
     archives: { [ARCHIVE_PATH]: { entries } },
     extract: extract ? { [ARCHIVE_PATH]: extract } : undefined,
   });
-  await page.getByRole('button', { name: 'ZIP 열기' }).click();
+  await page.getByRole('button', { name: '압축 파일 열기' }).click();
   await expect(page.getByRole('heading', { name: '만화.zip' })).toBeVisible();
 }
 
@@ -99,7 +99,7 @@ test('다른 폴더에 풀기 extracts into the folder chosen by the user', asyn
     pickFolder: chosen,
     archives: { [ARCHIVE_PATH]: { entries } },
   });
-  await page.getByRole('button', { name: 'ZIP 열기' }).click();
+  await page.getByRole('button', { name: '압축 파일 열기' }).click();
   await expect(page.getByRole('heading', { name: '만화.zip' })).toBeVisible();
 
   await page.getByRole('button', { name: '다른 폴더에 풀기' }).click();
@@ -183,13 +183,13 @@ test('충돌 대화상자에서 충돌마다 건너뛰기와 이름 바꿔 저�
 test('shows partial summary and error when extraction fails midway', async ({ page }) => {
   await openArchive(page, {
     failAfter: 1,
-    failure: { code: 'corrupt_archive', message: '손상되었거나 ZIP 파일이 아닙니다.' },
+    failure: { code: 'corrupt_archive', message: '손상되었거나 지원하는 압축 형식이 아닙니다.' },
   });
 
   await page.getByRole('button', { name: '전체 풀기' }).click();
 
   await expect(page.getByRole('heading', { name: '풀기 중단됨' })).toBeVisible();
   await expect(page.getByText('중단됨: 이미 1개 풀림')).toBeVisible();
-  await expect(page.getByRole('alert')).toHaveText('손상되었거나 ZIP 파일이 아닙니다.');
+  await expect(page.getByRole('alert')).toHaveText('손상되었거나 지원하는 압축 형식이 아닙니다.');
   await expect(page.getByRole('button', { name: '폴더 열기' })).toBeVisible();
 });

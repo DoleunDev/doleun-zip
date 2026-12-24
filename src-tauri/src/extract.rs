@@ -1,13 +1,18 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{self, BufReader, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use flate2::read::GzDecoder;
+use rar_rs::{
+    ArchiveReader as RarArchiveReader, EntryId as RarEntryId, ReadOptions as RarReadOptions,
+};
 use serde::{Deserialize, Serialize};
-use zip::{HasZipMetadata, ZipArchive};
+use tar::Archive as TarArchive;
+use zip::ZipArchive;
 
-use crate::archive::{decode_entry_name, is_zip_extension, normalize_path, UTF8_FLAG};
+use crate::archive::{detect_format, list_raw_entries, normalize_path, ArchiveFormat};
 use crate::conflict::{apply_conflict_action, ConflictAction, ConflictPrompt, ConflictResolution};
 use crate::error::AppError;
 
@@ -59,7 +64,46 @@ struct PlannedTarget {
     output_path: PathBuf,
 }
 
-pub fn extract_zip<F>(
+enum RunOutcome {
+    Completed,
+    Cancelled,
+    Failed(AppError),
+}
+
+enum EntryOutcome {
+    Completed,
+    Cancelled,
+    Failed(AppError),
+}
+
+struct RunContext<'a, F> {
+    job_id: &'a str,
+    cancel: &'a AtomicBool,
+    total: u32,
+    completed: u32,
+    on_progress: F,
+}
+
+impl<F> RunContext<'_, F>
+where
+    F: FnMut(ExtractProgress),
+{
+    fn emit(&mut self, current_entry: Option<String>) {
+        (self.on_progress)(ExtractProgress {
+            job_id: self.job_id.to_string(),
+            completed: self.completed,
+            total: self.total,
+            current_entry,
+        });
+    }
+
+    fn complete_entry(&mut self, entry_path: String) {
+        self.completed += 1;
+        self.emit(Some(entry_path));
+    }
+}
+
+pub fn extract_archive<F>(
     request: &ExtractRequest,
     cancel: &AtomicBool,
     on_progress: F,
@@ -67,15 +111,15 @@ pub fn extract_zip<F>(
 where
     F: FnMut(ExtractProgress),
 {
-    extract_zip_with_conflict(request, cancel, on_progress, |_| {
+    extract_archive_with_conflict(request, cancel, on_progress, |_| {
         Err(AppError::name_conflict())
     })
 }
 
-pub fn extract_zip_with_conflict<F, C>(
+pub fn extract_archive_with_conflict<F, C>(
     request: &ExtractRequest,
     cancel: &AtomicBool,
-    mut on_progress: F,
+    on_progress: F,
     mut on_conflict: C,
 ) -> Result<ExtractResult, AppError>
 where
@@ -83,15 +127,9 @@ where
     C: FnMut(ConflictPrompt) -> Result<ConflictResolution, AppError>,
 {
     let archive_path = Path::new(&request.archive_path);
-    if !is_zip_extension(archive_path) {
-        return Err(AppError::unsupported_format());
-    }
-
-    let file = File::open(archive_path).map_err(|_| AppError::io_error())?;
-    let mut archive =
-        ZipArchive::new(BufReader::new(file)).map_err(|_| AppError::corrupt_archive())?;
-
-    let destinations = plan_targets(&mut archive, request)?;
+    let format = detect_format(archive_path).ok_or_else(AppError::unsupported_format)?;
+    let raw_entries = list_raw_entries(archive_path, format)?;
+    let destinations = plan_targets(&raw_entries, request)?;
     let destination_root = PathBuf::from(&request.destination);
     ensure_ancestors_available(&destination_root, &destinations)?;
 
@@ -173,118 +211,363 @@ where
     let total = planned.iter().filter(|target| target.is_some()).count() as u32;
     fs::create_dir_all(&destination_root).map_err(|_| AppError::io_error())?;
 
-    let mut completed = 0u32;
-    on_progress(ExtractProgress {
-        job_id: request.job_id.clone(),
-        completed,
+    let mut run = RunContext {
+        job_id: &request.job_id,
+        cancel,
         total,
-        current_entry: None,
-    });
+        completed: 0,
+        on_progress,
+    };
+    run.emit(None);
 
-    for target in planned.into_iter().flatten() {
-        if cancel.load(Ordering::SeqCst) {
-            return Ok(result_for(
-                request,
-                completed,
-                ExtractStatus::Cancelled,
-                None,
-            ));
-        }
+    let outcome = match format {
+        ArchiveFormat::Zip => extract_zip_targets(archive_path, planned, &mut run),
+        ArchiveFormat::SevenZ => extract_sevenz_targets(archive_path, planned, &mut run),
+        ArchiveFormat::Rar => extract_rar_targets(archive_path, planned, &mut run),
+        ArchiveFormat::Tar => extract_tar_targets(archive_path, planned, false, &mut run),
+        ArchiveFormat::TarGz => extract_tar_targets(archive_path, planned, true, &mut run),
+        ArchiveFormat::Gzip => extract_gzip_targets(archive_path, planned, &mut run),
+    };
 
-        let mut zip_file = match archive.by_index(target.index) {
-            Ok(file) => file,
-            Err(_) => {
-                return Ok(failed_result(
-                    request,
-                    completed,
-                    AppError::corrupt_archive(),
-                ));
-            }
-        };
-
-        let output_path = target.output_path;
-        if let Some(parent) = output_path.parent() {
-            if fs::create_dir_all(parent).is_err() {
-                return Ok(failed_result(request, completed, AppError::io_error()));
-            }
-        }
-        let mut output = match File::create(&output_path) {
-            Ok(file) => file,
-            Err(_) => return Ok(failed_result(request, completed, AppError::io_error())),
-        };
-
-        let mut buffer = [0u8; 64 * 1024];
-        let copy_result: Result<bool, AppError> = loop {
-            if cancel.load(Ordering::SeqCst) {
-                break Ok(true);
-            }
-            match zip_file.read(&mut buffer) {
-                Ok(0) => break Ok(false),
-                Ok(read) => {
-                    if output.write_all(&buffer[..read]).is_err() {
-                        break Err(AppError::io_error());
-                    }
-                }
-                Err(_) => break Err(AppError::corrupt_archive()),
-            }
-        };
-        drop(output);
-
-        match copy_result {
-            Ok(true) => {
-                let _ = fs::remove_file(&output_path);
-                return Ok(result_for(
-                    request,
-                    completed,
-                    ExtractStatus::Cancelled,
-                    None,
-                ));
-            }
-            Err(error) => {
-                let _ = fs::remove_file(&output_path);
-                return Ok(failed_result(request, completed, error));
-            }
-            Ok(false) => {}
-        }
-
-        completed += 1;
-        on_progress(ExtractProgress {
-            job_id: request.job_id.clone(),
-            completed,
-            total,
-            current_entry: Some(target.entry_path),
-        });
-    }
-
-    Ok(result_for(
-        request,
-        completed,
-        ExtractStatus::Completed,
-        None,
-    ))
+    Ok(match outcome {
+        RunOutcome::Completed => result_for(request, run.completed, ExtractStatus::Completed, None),
+        RunOutcome::Cancelled => result_for(request, run.completed, ExtractStatus::Cancelled, None),
+        RunOutcome::Failed(error) => failed_result(request, run.completed, error),
+    })
 }
 
-fn plan_targets<R: Read + io::Seek>(
-    archive: &mut ZipArchive<R>,
+fn extract_zip_targets<F>(
+    archive_path: &Path,
+    planned: Vec<Option<PlannedTarget>>,
+    run: &mut RunContext<F>,
+) -> RunOutcome
+where
+    F: FnMut(ExtractProgress),
+{
+    let cancel = run.cancel;
+    if cancel.load(Ordering::SeqCst) {
+        return RunOutcome::Cancelled;
+    }
+    let file = match File::open(archive_path) {
+        Ok(file) => file,
+        Err(_) => return RunOutcome::Failed(AppError::io_error()),
+    };
+    let mut archive = match ZipArchive::new(BufReader::new(file)) {
+        Ok(archive) => archive,
+        Err(_) => return RunOutcome::Failed(AppError::corrupt_archive()),
+    };
+    for target in planned.into_iter().flatten() {
+        if cancel.load(Ordering::SeqCst) {
+            return RunOutcome::Cancelled;
+        }
+        let mut zip_file = match archive.by_index(target.index) {
+            Ok(file) => file,
+            Err(_) => return RunOutcome::Failed(AppError::corrupt_archive()),
+        };
+        match write_entry(&mut zip_file, &target.output_path, cancel) {
+            EntryOutcome::Completed => run.complete_entry(target.entry_path),
+            EntryOutcome::Cancelled => return RunOutcome::Cancelled,
+            EntryOutcome::Failed(error) => return RunOutcome::Failed(error),
+        }
+    }
+    RunOutcome::Completed
+}
+
+fn extract_sevenz_targets<F>(
+    archive_path: &Path,
+    planned: Vec<Option<PlannedTarget>>,
+    run: &mut RunContext<F>,
+) -> RunOutcome
+where
+    F: FnMut(ExtractProgress),
+{
+    let cancel = run.cancel;
+    if cancel.load(Ordering::SeqCst) {
+        return RunOutcome::Cancelled;
+    }
+    let file = match File::open(archive_path) {
+        Ok(file) => file,
+        Err(_) => return RunOutcome::Failed(AppError::io_error()),
+    };
+    let mut reader = match sevenz_rust2::ArchiveReader::new(file, sevenz_rust2::Password::empty()) {
+        Ok(reader) => reader,
+        Err(_) => return RunOutcome::Failed(AppError::corrupt_archive()),
+    };
+    let mut targets_by_name: HashMap<String, PlannedTarget> = planned
+        .into_iter()
+        .flatten()
+        .map(|target| (target.entry_path.clone(), target))
+        .collect();
+    let mut failure: Option<AppError> = None;
+    let result = reader.for_each_entries(|entry, data| {
+        if cancel.load(Ordering::SeqCst) {
+            return Err(sevenz_rust2::Error::Other("cancelled".into()));
+        }
+        let name = normalize_path(&entry.name);
+        let Some(target) = targets_by_name.remove(&name) else {
+            return Ok(true);
+        };
+        match write_entry(data, &target.output_path, cancel) {
+            EntryOutcome::Completed => {
+                run.complete_entry(target.entry_path);
+                Ok(true)
+            }
+            EntryOutcome::Cancelled => Err(sevenz_rust2::Error::Other("cancelled".into())),
+            EntryOutcome::Failed(error) => {
+                failure = Some(error);
+                Err(sevenz_rust2::Error::Other("failed".into()))
+            }
+        }
+    });
+    match result {
+        Ok(()) if targets_by_name.is_empty() => RunOutcome::Completed,
+        Ok(()) => RunOutcome::Failed(AppError::corrupt_archive()),
+        Err(_) if cancel.load(Ordering::SeqCst) => RunOutcome::Cancelled,
+        Err(_) => RunOutcome::Failed(failure.unwrap_or_else(AppError::corrupt_archive)),
+    }
+}
+
+fn extract_rar_targets<F>(
+    archive_path: &Path,
+    planned: Vec<Option<PlannedTarget>>,
+    run: &mut RunContext<F>,
+) -> RunOutcome
+where
+    F: FnMut(ExtractProgress),
+{
+    let cancel = run.cancel;
+    if cancel.load(Ordering::SeqCst) {
+        return RunOutcome::Cancelled;
+    }
+    if File::open(archive_path).is_err() {
+        return RunOutcome::Failed(AppError::io_error());
+    }
+    let mut archive = match RarArchiveReader::open(archive_path) {
+        Ok(archive) => archive,
+        Err(_) => return RunOutcome::Failed(AppError::corrupt_archive()),
+    };
+    let ids: Vec<RarEntryId> = archive.entries().map(|entry| entry.id()).collect();
+    for target in planned.into_iter().flatten() {
+        if cancel.load(Ordering::SeqCst) {
+            return RunOutcome::Cancelled;
+        }
+        let Some(&id) = ids.get(target.index) else {
+            return RunOutcome::Failed(AppError::corrupt_archive());
+        };
+        match write_rar_entry(&mut archive, id, &target.output_path, cancel) {
+            EntryOutcome::Completed => run.complete_entry(target.entry_path),
+            EntryOutcome::Cancelled => return RunOutcome::Cancelled,
+            EntryOutcome::Failed(error) => return RunOutcome::Failed(error),
+        }
+    }
+    RunOutcome::Completed
+}
+
+fn extract_tar_targets<F>(
+    archive_path: &Path,
+    planned: Vec<Option<PlannedTarget>>,
+    gzip: bool,
+    run: &mut RunContext<F>,
+) -> RunOutcome
+where
+    F: FnMut(ExtractProgress),
+{
+    let cancel = run.cancel;
+    if cancel.load(Ordering::SeqCst) {
+        return RunOutcome::Cancelled;
+    }
+    let file = match File::open(archive_path) {
+        Ok(file) => file,
+        Err(_) => return RunOutcome::Failed(AppError::io_error()),
+    };
+    let reader: Box<dyn Read> = if gzip {
+        Box::new(GzDecoder::new(BufReader::new(file)))
+    } else {
+        Box::new(BufReader::new(file))
+    };
+    let mut archive = TarArchive::new(reader);
+    let entries = match archive.entries() {
+        Ok(entries) => entries,
+        Err(_) => return RunOutcome::Failed(AppError::corrupt_archive()),
+    };
+    let mut planned_by_index: HashMap<usize, PlannedTarget> = planned
+        .into_iter()
+        .flatten()
+        .map(|target| (target.index, target))
+        .collect();
+    for (index, entry_result) in entries.enumerate() {
+        if cancel.load(Ordering::SeqCst) {
+            return RunOutcome::Cancelled;
+        }
+        let mut entry = match entry_result {
+            Ok(entry) => entry,
+            Err(_) => return RunOutcome::Failed(AppError::corrupt_archive()),
+        };
+        let Some(target) = planned_by_index.remove(&index) else {
+            continue;
+        };
+        match write_entry(&mut entry, &target.output_path, cancel) {
+            EntryOutcome::Completed => run.complete_entry(target.entry_path),
+            EntryOutcome::Cancelled => return RunOutcome::Cancelled,
+            EntryOutcome::Failed(error) => return RunOutcome::Failed(error),
+        }
+    }
+    if planned_by_index.is_empty() {
+        RunOutcome::Completed
+    } else {
+        RunOutcome::Failed(AppError::corrupt_archive())
+    }
+}
+
+fn extract_gzip_targets<F>(
+    archive_path: &Path,
+    planned: Vec<Option<PlannedTarget>>,
+    run: &mut RunContext<F>,
+) -> RunOutcome
+where
+    F: FnMut(ExtractProgress),
+{
+    let cancel = run.cancel;
+    let Some(target) = planned.into_iter().flatten().next() else {
+        return RunOutcome::Completed;
+    };
+    if cancel.load(Ordering::SeqCst) {
+        return RunOutcome::Cancelled;
+    }
+    let file = match File::open(archive_path) {
+        Ok(file) => file,
+        Err(_) => return RunOutcome::Failed(AppError::io_error()),
+    };
+    let mut decoder = GzDecoder::new(BufReader::new(file));
+    match write_entry(&mut decoder, &target.output_path, cancel) {
+        EntryOutcome::Completed => {
+            run.complete_entry(target.entry_path);
+            RunOutcome::Completed
+        }
+        EntryOutcome::Cancelled => RunOutcome::Cancelled,
+        EntryOutcome::Failed(error) => RunOutcome::Failed(error),
+    }
+}
+
+fn write_entry<R: Read + ?Sized>(
+    reader: &mut R,
+    output_path: &Path,
+    cancel: &AtomicBool,
+) -> EntryOutcome {
+    if let Some(parent) = output_path.parent() {
+        if fs::create_dir_all(parent).is_err() {
+            return EntryOutcome::Failed(AppError::io_error());
+        }
+    }
+    let mut output = match File::create(output_path) {
+        Ok(file) => file,
+        Err(_) => return EntryOutcome::Failed(AppError::io_error()),
+    };
+
+    let mut buffer = [0u8; 64 * 1024];
+    let outcome = loop {
+        if cancel.load(Ordering::SeqCst) {
+            break EntryOutcome::Cancelled;
+        }
+        match reader.read(&mut buffer) {
+            Ok(0) => break EntryOutcome::Completed,
+            Ok(read) => {
+                if output.write_all(&buffer[..read]).is_err() {
+                    break EntryOutcome::Failed(AppError::io_error());
+                }
+            }
+            Err(_) => break EntryOutcome::Failed(AppError::corrupt_archive()),
+        }
+    };
+    drop(output);
+
+    match outcome {
+        EntryOutcome::Completed => EntryOutcome::Completed,
+        other => {
+            let _ = fs::remove_file(output_path);
+            other
+        }
+    }
+}
+
+struct CancellableFile<'a> {
+    file: File,
+    cancel: &'a AtomicBool,
+    io_failed: bool,
+}
+
+impl Write for CancellableFile<'_> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        if self.cancel.load(Ordering::SeqCst) {
+            return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"));
+        }
+        match self.file.write(buf) {
+            Ok(written) => Ok(written),
+            Err(error) => {
+                self.io_failed = true;
+                Err(error)
+            }
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.file.flush()
+    }
+}
+
+fn write_rar_entry(
+    archive: &mut RarArchiveReader,
+    id: RarEntryId,
+    output_path: &Path,
+    cancel: &AtomicBool,
+) -> EntryOutcome {
+    if let Some(parent) = output_path.parent() {
+        if fs::create_dir_all(parent).is_err() {
+            return EntryOutcome::Failed(AppError::io_error());
+        }
+    }
+    let file = match File::create(output_path) {
+        Ok(file) => file,
+        Err(_) => return EntryOutcome::Failed(AppError::io_error()),
+    };
+    let mut writer = CancellableFile {
+        file,
+        cancel,
+        io_failed: false,
+    };
+    let result = archive.copy_entry_to_with(id, &mut writer, RarReadOptions::default());
+    let io_failed = writer.io_failed;
+    drop(writer);
+
+    if result.is_ok() && !cancel.load(Ordering::SeqCst) && !io_failed {
+        return EntryOutcome::Completed;
+    }
+    let _ = fs::remove_file(output_path);
+    if cancel.load(Ordering::SeqCst) {
+        EntryOutcome::Cancelled
+    } else if io_failed {
+        EntryOutcome::Failed(AppError::io_error())
+    } else {
+        EntryOutcome::Failed(AppError::corrupt_archive())
+    }
+}
+
+fn plan_targets(
+    raw_entries: &[crate::archive::RawArchiveEntry],
     request: &ExtractRequest,
 ) -> Result<Vec<Target>, AppError> {
     let mut targets = Vec::new();
-    for index in 0..archive.len() {
-        let file = archive
-            .by_index_raw(index)
-            .map_err(|_| AppError::corrupt_archive())?;
-        if file.is_dir() {
+    for entry in raw_entries {
+        if entry.is_dir {
             continue;
         }
-        let raw_name = file.name_raw();
-        let has_utf8_flag = file.get_metadata().flags.as_u16() & UTF8_FLAG != 0;
-        let decoded = normalize_path(&decode_entry_name(raw_name, has_utf8_flag));
+        let decoded = entry.name.clone();
         if decoded.is_empty() || !matches_selection(&request.entries, &decoded) {
             continue;
         }
         let relative = safe_relative_path(&decoded).ok_or_else(AppError::unsafe_path)?;
         targets.push(Target {
-            index,
+            index: entry.index,
             entry_path: decoded,
             relative,
         });

@@ -8,7 +8,7 @@ use doleun_zip_lib::conflict::{
 };
 use doleun_zip_lib::error::ErrorCode;
 use doleun_zip_lib::extract::{
-    extract_zip as run_extract, extract_zip_with_conflict, ExtractRequest, ExtractStatus,
+    extract_archive as run_extract, extract_archive_with_conflict, ExtractRequest, ExtractStatus,
 };
 use zip::write::SimpleFileOptions;
 use zip::ZipWriter;
@@ -245,7 +245,7 @@ fn overwrites_conflicting_files_when_the_user_chooses_overwrite() {
     let cancel = AtomicBool::new(false);
     let mut prompts = Vec::new();
 
-    let result = extract_zip_with_conflict(
+    let result = extract_archive_with_conflict(
         &request("job-overwrite", &zip, &dest, None),
         &cancel,
         |_| {},
@@ -281,7 +281,7 @@ fn skips_conflicting_files_when_the_user_chooses_skip() {
     let cancel = AtomicBool::new(false);
     let mut progress = Vec::new();
 
-    let result = extract_zip_with_conflict(
+    let result = extract_archive_with_conflict(
         &request("job-skip", &zip, &dest, None),
         &cancel,
         |update| progress.push(update),
@@ -319,7 +319,7 @@ fn renames_conflicting_files_with_a_unique_name_in_the_same_folder() {
     fs::write(dest.join("folder/img.png"), b"keep-image").unwrap();
     let cancel = AtomicBool::new(false);
 
-    let result = extract_zip_with_conflict(
+    let result = extract_archive_with_conflict(
         &request("job-rename", &zip, &dest, None),
         &cancel,
         |_| {},
@@ -357,7 +357,7 @@ fn applies_the_same_policy_to_remaining_conflicts_when_apply_all_is_chosen() {
     let cancel = AtomicBool::new(false);
     let mut prompts = Vec::new();
 
-    let result = extract_zip_with_conflict(
+    let result = extract_archive_with_conflict(
         &request("job-apply-all", &zip, &dest, None),
         &cancel,
         |_| {},
@@ -396,7 +396,7 @@ fn apply_all_rename_renames_every_remaining_conflict_without_prompting_again() {
     let cancel = AtomicBool::new(false);
     let mut prompts: Vec<ConflictPrompt> = Vec::new();
 
-    let result = extract_zip_with_conflict(
+    let result = extract_archive_with_conflict(
         &request("job-apply-all-rename", &zip, &dest, None),
         &cancel,
         |_| {},
@@ -440,7 +440,7 @@ fn apply_all_skip_skips_every_remaining_conflict_without_prompting_again() {
     let cancel = AtomicBool::new(false);
     let mut prompts = Vec::new();
 
-    let result = extract_zip_with_conflict(
+    let result = extract_archive_with_conflict(
         &request("job-apply-all-skip", &zip, &dest, None),
         &cancel,
         |_| {},
@@ -474,7 +474,7 @@ fn rename_avoids_a_case_insensitive_collision_with_another_target() {
     fs::write(dest.join("a.txt"), b"old-a").unwrap();
     let cancel = AtomicBool::new(false);
 
-    let result = extract_zip_with_conflict(
+    let result = extract_archive_with_conflict(
         &request("job-case", &zip, &dest, None),
         &cancel,
         |_| {},
@@ -641,8 +641,8 @@ fn rejects_corrupt_and_unsupported_archives_with_distinct_errors() {
     let dir = temp_dir("errors");
     let corrupt = dir.join("broken.zip");
     fs::write(&corrupt, b"not a zip").unwrap();
-    let unsupported = dir.join("book.rar");
-    fs::write(&unsupported, b"Rar!").unwrap();
+    let unsupported = dir.join("book.alz");
+    fs::write(&unsupported, b"ALZ").unwrap();
     let dest = dir.join("dest");
     let cancel = AtomicBool::new(false);
 
