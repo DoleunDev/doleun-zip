@@ -1,5 +1,6 @@
 import {
   ArchiveError,
+  type AppSettings,
   type ArchiveEntry,
   type ArchiveErrorPayload,
   type ConflictPrompt,
@@ -9,6 +10,7 @@ import {
   type ExtractResult,
   type Gateway,
 } from './contract';
+import { DEFAULT_SETTINGS, normalizeSettings } from './settings';
 
 export interface FakeArchiveFailure {
   error: ArchiveErrorPayload;
@@ -18,9 +20,12 @@ export interface FakeArchiveSuccess {
   entries: ArchiveEntry[];
   password?: string;
   passwordRequiredForList?: boolean;
+  images?: Record<string, string>;
 }
 
 export type FakeArchive = FakeArchiveSuccess | FakeArchiveFailure;
+
+const SETTINGS_KEY = 'doleun-zip.settings';
 
 const PASSWORD_REQUIRED_MESSAGE = '비밀번호가 필요한 압축 파일입니다. 비밀번호를 입력해 주세요.';
 const WRONG_PASSWORD_MESSAGE = '비밀번호가 올바르지 않습니다. 다시 입력해 주세요.';
@@ -39,11 +44,18 @@ export interface FakeConflictDecision {
   resolution: ConflictResolution;
 }
 
+export interface FakeReadRequest {
+  archivePath: string;
+  entryPath: string;
+  password: string | null;
+}
+
 export interface FakeConfig {
   pick?: string | null;
   pickFolder?: string | null;
   archives?: Record<string, FakeArchive>;
   extract?: Record<string, FakeExtractConfig>;
+  settings?: Partial<AppSettings>;
 }
 
 declare global {
@@ -52,7 +64,32 @@ declare global {
     __DOLEUN_FAKE_REVEALED__?: string[];
     __DOLEUN_FAKE_EXTRACT_REQUESTS__?: ExtractRequest[];
     __DOLEUN_FAKE_CONFLICT_DECISIONS__?: FakeConflictDecision[];
+    __DOLEUN_FAKE_READ_REQUESTS__?: FakeReadRequest[];
+    __DOLEUN_FAKE_CLOSED__?: boolean;
   }
+}
+
+function decodeDataUrl(value: string): Uint8Array {
+  const comma = value.indexOf(',');
+  const base64 = comma >= 0 ? value.slice(comma + 1) : value;
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let index = 0; index < binary.length; index += 1) {
+    bytes[index] = binary.charCodeAt(index);
+  }
+  return bytes;
+}
+
+function loadStoredSettings(config: FakeConfig): AppSettings {
+  try {
+    const saved = window.localStorage.getItem(SETTINGS_KEY);
+    if (saved !== null) {
+      return normalizeSettings(JSON.parse(saved));
+    }
+  } catch {
+    // 저장소를 읽지 못하면 설정 기본값으로 시작한다.
+  }
+  return normalizeSettings(config.settings ?? DEFAULT_SETTINGS);
 }
 
 function normalizeSelectionPath(raw: string): string {
@@ -128,6 +165,34 @@ export function createFakeGateway(config: FakeConfig = {}): Gateway {
         }
       }
       return { entries, passwordRequired: false };
+    },
+    async readArchiveEntry(path: string, entryPath: string, password?: string) {
+      window.__DOLEUN_FAKE_READ_REQUESTS__ = window.__DOLEUN_FAKE_READ_REQUESTS__ ?? [];
+      window.__DOLEUN_FAKE_READ_REQUESTS__.push({
+        archivePath: path,
+        entryPath,
+        password: password ?? null,
+      });
+      const archive = archives[path];
+      if (!archive) {
+        throw new ArchiveError({ code: 'io_error', message: '파일을 읽을 수 없습니다.' });
+      }
+      if ('error' in archive) {
+        throw new ArchiveError(archive.error);
+      }
+      if (archive.password) {
+        if (!password) {
+          throw new ArchiveError({ code: 'password_required', message: PASSWORD_REQUIRED_MESSAGE });
+        }
+        if (password !== archive.password) {
+          throw new ArchiveError({ code: 'wrong_password', message: WRONG_PASSWORD_MESSAGE });
+        }
+      }
+      const dataUrl = archive.images?.[entryPath];
+      if (!dataUrl) {
+        throw new ArchiveError({ code: 'corrupt_archive', message: '항목을 읽을 수 없습니다.' });
+      }
+      return decodeDataUrl(dataUrl);
     },
     async extractArchive(
       request: ExtractRequest,
@@ -259,6 +324,21 @@ export function createFakeGateway(config: FakeConfig = {}): Gateway {
     async revealFolder(path: string) {
       window.__DOLEUN_FAKE_REVEALED__ = window.__DOLEUN_FAKE_REVEALED__ ?? [];
       window.__DOLEUN_FAKE_REVEALED__.push(path);
+    },
+    async getSettings() {
+      return loadStoredSettings(config);
+    },
+    async saveSettings(settings: AppSettings) {
+      const normalized = normalizeSettings(settings);
+      try {
+        window.localStorage.setItem(SETTINGS_KEY, JSON.stringify(normalized));
+      } catch {
+        // 저장소를 쓸 수 없어도 이번 실행에는 적용한다.
+      }
+      return normalized;
+    },
+    async closeWindow() {
+      window.__DOLEUN_FAKE_CLOSED__ = true;
     },
   };
 }

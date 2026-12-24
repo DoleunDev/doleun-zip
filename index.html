@@ -8,14 +8,21 @@
       (function () {
         var theme = 'light';
         try {
-          var saved = localStorage.getItem('doleun-zip.theme');
-          if (saved === 'light' || saved === 'dark') {
-            theme = saved;
-          } else if (
+          var systemDark =
             typeof window.matchMedia === 'function' &&
-            window.matchMedia('(prefers-color-scheme: dark)').matches
-          ) {
-            theme = 'dark';
+            window.matchMedia('(prefers-color-scheme: dark)').matches;
+          var preference = localStorage.getItem('doleun-zip.theme-preference');
+          if (preference === 'light' || preference === 'dark') {
+            theme = preference;
+          } else if (preference === 'system') {
+            theme = systemDark ? 'dark' : 'light';
+          } else {
+            var saved = localStorage.getItem('doleun-zip.theme');
+            if (saved === 'light' || saved === 'dark') {
+              theme = saved;
+            } else if (systemDark) {
+              theme = 'dark';
+            }
           }
         } catch (error) {
           theme = 'light';

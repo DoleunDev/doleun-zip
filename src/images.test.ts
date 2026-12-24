@@ -1,0 +1,42 @@
+import { describe, expect, it } from 'vitest';
+import { imageMimeType, isImageName } from './images';
+import { DEFAULT_SETTINGS, normalizeSettings } from './settings';
+
+describe('image formats', () => {
+  it('recognizes JPEG, PNG, GIF, WebP, and BMP names case-insensitively', () => {
+    const expected: Record<string, string> = {
+      '001.jpg': 'image/jpeg',
+      '002.JPEG': 'image/jpeg',
+      '003.png': 'image/png',
+      '004.gif': 'image/gif',
+      '005.webp': 'image/webp',
+      '006.BMP': 'image/bmp',
+    };
+    for (const [name, mime] of Object.entries(expected)) {
+      expect(isImageName(name), name).toBe(true);
+      expect(imageMimeType(name), name).toBe(mime);
+    }
+  });
+
+  it('rejects non-image entries', () => {
+    for (const name of ['readme.md', 'archive.zip', 'noext', 'folder.png/file', '.png']) {
+      expect(isImageName(name), name).toBe(false);
+    }
+  });
+});
+
+describe('settings normalization', () => {
+  it('defaults unknown or missing values', () => {
+    expect(normalizeSettings(null)).toEqual(DEFAULT_SETTINGS);
+    expect(normalizeSettings({ theme: 'purple', completionAction: 'explode' })).toEqual(
+      DEFAULT_SETTINGS,
+    );
+  });
+
+  it('keeps valid theme and completion action values', () => {
+    expect(normalizeSettings({ theme: 'dark', completionAction: 'open_folder' })).toEqual({
+      theme: 'dark',
+      completionAction: 'open_folder',
+    });
+  });
+});

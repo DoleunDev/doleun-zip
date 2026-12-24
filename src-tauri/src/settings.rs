@@ -1,0 +1,96 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::error::AppError;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ThemePreference {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum CompletionAction {
+    #[default]
+    ShowCompletion,
+    OpenFolder,
+    CloseSilently,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Settings {
+    pub theme: ThemePreference,
+    pub completion_action: CompletionAction,
+}
+
+pub fn settings_file(app_data_dir: &Path) -> PathBuf {
+    app_data_dir.join("settings.json")
+}
+
+/// 저장 파일이 없거나 일부 항목이 없거나 손상되어도 기본값으로 안전하게 읽는다.
+/// 이후 추가되는 설정 항목은 같은 JSON 객체의 키로 늘려 간다.
+pub fn load_settings_from(path: &Path) -> Settings {
+    let Ok(bytes) = fs::read(path) else {
+        return Settings::default();
+    };
+    let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+        return Settings::default();
+    };
+    let Some(object) = value.as_object() else {
+        return Settings::default();
+    };
+    let mut settings = Settings::default();
+    if let Some(theme) = object.get("theme") {
+        if let Ok(parsed) = serde_json::from_value::<ThemePreference>(theme.clone()) {
+            settings.theme = parsed;
+        }
+    }
+    if let Some(action) = object.get("completionAction") {
+        if let Ok(parsed) = serde_json::from_value::<CompletionAction>(action.clone()) {
+            settings.completion_action = parsed;
+        }
+    }
+    settings
+}
+
+/// 알 수 없는 기존 키는 남겨 두어 이후 버전이 추가한 설정을 지우지 않는다.
+pub fn save_settings_to(path: &Path, settings: &Settings) -> Result<(), AppError> {
+    let mut object = fs::read(path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+        .and_then(|value| value.as_object().cloned())
+        .unwrap_or_default();
+    object.insert(
+        "theme".to_string(),
+        serde_json::to_value(settings.theme).map_err(|_| AppError::io_error())?,
+    );
+    object.insert(
+        "completionAction".to_string(),
+        serde_json::to_value(settings.completion_action).map_err(|_| AppError::io_error())?,
+    );
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|_| AppError::io_error())?;
+    }
+    let bytes = serde_json::to_vec_pretty(&serde_json::Value::Object(object))
+        .map_err(|_| AppError::io_error())?;
+    fs::write(path, bytes).map_err(|_| AppError::io_error())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn defaults_are_system_theme_and_completion_screen() {
+        let settings = Settings::default();
+        assert_eq!(settings.theme, ThemePreference::System);
+        assert_eq!(settings.completion_action, CompletionAction::ShowCompletion);
+    }
+}

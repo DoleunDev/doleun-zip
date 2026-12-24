@@ -1,9 +1,11 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
+import { getCurrentWindow } from '@tauri-apps/api/window';
 import { open } from '@tauri-apps/plugin-dialog';
 import {
   ArchiveError,
   ERROR_CODES,
+  type AppSettings,
   type ArchiveErrorPayload,
   type ArchiveListing,
   type ConflictPrompt,
@@ -46,7 +48,12 @@ export function createTauriGateway(): Gateway {
       const selected = await open({
         multiple: false,
         directory: false,
-        filters: [{ name: '지원하는 압축 파일', extensions: ['zip', '7z', 'rar', 'tar', 'gz'] }],
+        filters: [
+          {
+            name: '지원하는 압축 파일',
+            extensions: ['zip', '7z', 'rar', 'tar', 'gz', 'z01', '001'],
+          },
+        ],
       });
       return typeof selected === 'string' ? selected : null;
     },
@@ -56,6 +63,14 @@ export function createTauriGateway(): Gateway {
     },
     async listArchive(path: string, password?: string) {
       return invokeOrThrow<ArchiveListing>('list_archive', { path, password: password ?? null });
+    },
+    async readArchiveEntry(path: string, entryPath: string, password?: string) {
+      const result = await invokeOrThrow<ArrayBuffer | number[]>('read_archive_entry', {
+        path,
+        entryPath,
+        password: password ?? null,
+      });
+      return result instanceof ArrayBuffer ? new Uint8Array(result) : new Uint8Array(result);
     },
     async extractArchive(
       request: ExtractRequest,
@@ -91,6 +106,15 @@ export function createTauriGateway(): Gateway {
     },
     async revealFolder(path: string) {
       await invokeOrThrow<void>('reveal_folder', { path });
+    },
+    async getSettings() {
+      return invokeOrThrow<AppSettings>('get_settings', {});
+    },
+    async saveSettings(settings: AppSettings) {
+      return invokeOrThrow<AppSettings>('save_settings', { settings });
+    },
+    async closeWindow() {
+      await getCurrentWindow().close();
     },
   };
 }

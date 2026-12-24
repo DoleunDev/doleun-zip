@@ -1,6 +1,7 @@
 import { Fragment, useEffect, useMemo, useState } from 'react';
 import {
   ArchiveError,
+  type AppSettings,
   type ArchiveEntry,
   type ConflictAction,
   type ConflictPrompt,
@@ -10,10 +11,24 @@ import {
 } from './contract';
 import { archiveDisplayName, defaultExtractDestination, formatSize } from './format';
 import { listChildren, type FolderChild } from './folderView';
-import { applyTheme, initialTheme, toggleTheme, type Theme } from './theme';
+import { isImageName } from './images';
+import {
+  COMPLETION_OPTIONS,
+  DEFAULT_SETTINGS,
+  THEME_OPTIONS,
+  normalizeSettings,
+} from './settings';
+import { applyThemePreference, resolveTheme, type Theme } from './theme';
+import { Viewer, type ViewerImage } from './Viewer';
 
 interface AppProps {
   gateway: Gateway;
+  initialSettings?: AppSettings;
+}
+
+interface ViewerState {
+  images: ViewerImage[];
+  startIndex: number;
 }
 
 interface ArchiveView {
@@ -53,11 +68,19 @@ function isPasswordError(caught: unknown): caught is ArchiveError {
   );
 }
 
-export function App({ gateway }: AppProps) {
+export function App({ gateway, initialSettings }: AppProps) {
   const [archive, setArchive] = useState<ArchiveView | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [theme, setTheme] = useState<Theme>(() => initialTheme());
+  const [settings, setSettings] = useState<AppSettings>(() =>
+    normalizeSettings(initialSettings ?? DEFAULT_SETTINGS),
+  );
+  const [theme, setTheme] = useState<Theme>(() =>
+    resolveTheme((initialSettings ?? DEFAULT_SETTINGS).theme),
+  );
+  const [screen, setScreen] = useState<'main' | 'settings'>('main');
+  const [viewer, setViewer] = useState<ViewerState | null>(null);
   const [job, setJob] = useState<ActiveJob | null>(null);
   const [progress, setProgress] = useState<ExtractProgress | null>(null);
   const [completion, setCompletion] = useState<ExtractResult | null>(null);
@@ -72,8 +95,21 @@ export function App({ gateway }: AppProps) {
   const [passwordBusy, setPasswordBusy] = useState(false);
 
   useEffect(() => {
-    applyTheme(theme);
-  }, [theme]);
+    setTheme(applyThemePreference(settings.theme));
+  }, [settings.theme]);
+
+  useEffect(() => {
+    if (settings.theme !== 'system' || typeof window.matchMedia !== 'function') return undefined;
+    const media = window.matchMedia('(prefers-color-scheme: dark)');
+    const handleChange = () => {
+      setTheme(applyThemePreference('system'));
+    };
+    if (typeof media.addEventListener === 'function') {
+      media.addEventListener('change', handleChange);
+      return () => media.removeEventListener('change', handleChange);
+    }
+    return undefined;
+  }, [settings.theme]);
 
   const archiveName = archive ? archiveDisplayName(archive.path) : null;
   const children = useMemo(
@@ -95,8 +131,24 @@ export function App({ gateway }: AppProps) {
     setPasswordBusy(false);
   }
 
+  async function updateSettings(next: AppSettings) {
+    const previous = settings;
+    const normalized = normalizeSettings(next);
+    setSettings(normalized);
+    try {
+      const saved = await gateway.saveSettings(normalized);
+      setSettings(normalizeSettings(saved));
+    } catch (caught) {
+      setSettings(previous);
+      setError(errorMessage(caught, '설정을 저장하지 못했습니다.'));
+    }
+  }
+
   async function handleOpen() {
     setError(null);
+    setNotice(null);
+    setViewer(null);
+    setScreen('main');
     setBusy(true);
     let picked: string | null = null;
     try {
@@ -148,6 +200,8 @@ export function App({ gateway }: AppProps) {
         setArchive(createArchiveView(prompt.path, listing.entries));
         setArchivePassword(password);
         setCompletion(null);
+        setNotice(null);
+        setScreen('main');
         closePasswordPrompt();
         return;
       }
@@ -167,6 +221,31 @@ export function App({ gateway }: AppProps) {
     setResolvingConflict(false);
   }
 
+  async function applyCompletionAction(result: ExtractResult) {
+    if (result.status !== 'completed') {
+      setCompletion(result);
+      return;
+    }
+    if (settings.completionAction === 'show_completion') {
+      setCompletion(result);
+      return;
+    }
+    setCompletion(null);
+    if (settings.completionAction === 'open_folder') {
+      try {
+        await gateway.revealFolder(result.destination);
+      } catch (caught) {
+        setError(errorMessage(caught, '폴더를 열지 못했습니다.'));
+      }
+      return;
+    }
+    try {
+      await gateway.closeWindow();
+    } catch (caught) {
+      setError(errorMessage(caught, '창을 닫지 못했습니다.'));
+    }
+  }
+
   async function startExtraction(
     destination: string,
     entries: string[] | null,
@@ -174,6 +253,7 @@ export function App({ gateway }: AppProps) {
   ) {
     if (!archive || job !== null) return;
     setError(null);
+    setNotice(null);
     setCompletion(null);
     setCancelling(false);
     showConflictPrompt(null);
@@ -189,7 +269,7 @@ export function App({ gateway }: AppProps) {
       );
       setJob(null);
       setProgress(null);
-      setCompletion(result);
+      await applyCompletionAction(result);
     } catch (caught) {
       setJob(null);
       setProgress(null);
@@ -271,14 +351,28 @@ export function App({ gateway }: AppProps) {
   function handleEntryDoubleClick(child: FolderChild) {
     if (!archive) return;
     if (child.isDir) {
+      setNotice(null);
       enterFolder(child);
+      return;
     }
+    if (!isImageName(child.name)) {
+      setNotice('내부에서 열 수 없는 형식입니다.');
+      return;
+    }
+    const images = listChildren(archive.entries, archive.currentDir)
+      .filter((item) => !item.isDir && isImageName(item.name))
+      .map((item) => ({ path: item.path, name: item.name }));
+    const foundIndex = images.findIndex((item) => item.path === child.path);
+    if (foundIndex < 0) return;
+    setNotice(null);
+    setError(null);
+    setViewer({ images, startIndex: foundIndex });
   }
 
   function handleEntryKeyDown(event: React.KeyboardEvent<HTMLButtonElement>, child: FolderChild) {
-    if (child.isDir && event.key === 'Enter') {
+    if (event.key === 'Enter') {
       event.preventDefault();
-      enterFolder(child);
+      handleEntryDoubleClick(child);
     }
   }
 
@@ -301,7 +395,9 @@ export function App({ gateway }: AppProps) {
   }
 
   function handleToggleTheme() {
-    setTheme((current) => toggleTheme(current));
+    const resolved = resolveTheme(settings.theme);
+    const nextTheme = resolved === 'dark' ? 'light' : 'dark';
+    void updateSettings({ ...settings, theme: nextTheme });
   }
 
   const archiveContent = archive ? (
@@ -509,6 +605,68 @@ export function App({ gateway }: AppProps) {
     </section>
   );
 
+  const settingsContent = (
+    <section className="settings-card" aria-label="설정">
+      <div className="settings-header">
+        <h1>설정</h1>
+        <button type="button" className="secondary-button" onClick={() => setScreen('main')}>
+          뒤로
+        </button>
+      </div>
+      <fieldset className="settings-group">
+        <legend>테마</legend>
+        <div className="settings-options">
+          {THEME_OPTIONS.map((option) => (
+            <label key={option.value} className="settings-option">
+              <input
+                type="radio"
+                name="theme"
+                value={option.value}
+                checked={settings.theme === option.value}
+                onChange={() => void updateSettings({ ...settings, theme: option.value })}
+              />
+              <span>{option.label}</span>
+            </label>
+          ))}
+        </div>
+      </fieldset>
+      <fieldset className="settings-group">
+        <legend>풀기 완료 동작</legend>
+        <div className="settings-options">
+          {COMPLETION_OPTIONS.map((option) => (
+            <label key={option.value} className="settings-option">
+              <input
+                type="radio"
+                name="completion-action"
+                value={option.value}
+                checked={settings.completionAction === option.value}
+                onChange={() =>
+                  void updateSettings({ ...settings, completionAction: option.value })
+                }
+              />
+              <span>{option.label}</span>
+            </label>
+          ))}
+        </div>
+      </fieldset>
+    </section>
+  );
+
+  if (viewer !== null && archive !== null) {
+    return (
+      <div className="app">
+        <Viewer
+          gateway={gateway}
+          archivePath={archive.path}
+          password={archivePassword}
+          images={viewer.images}
+          startIndex={viewer.startIndex}
+          onClose={() => setViewer(null)}
+        />
+      </div>
+    );
+  }
+
   return (
     <div className="app">
       <header className="topbar">
@@ -522,6 +680,19 @@ export function App({ gateway }: AppProps) {
           >
             {theme === 'dark' ? '라이트' : '다크'}
           </button>
+          {screen !== 'settings' && (
+            <button
+              type="button"
+              className="topbar-action"
+              onClick={() => {
+                setScreen('settings');
+                setNotice(null);
+              }}
+              disabled={job !== null}
+            >
+              설정
+            </button>
+          )}
           {archive !== null && (
             <button type="button" className="topbar-action" onClick={handleOpen} disabled={busy || job !== null}>
               다른 파일 열기
@@ -535,7 +706,18 @@ export function App({ gateway }: AppProps) {
             {error}
           </div>
         )}
-        {archiveContent}
+        {screen === 'settings' ? (
+          settingsContent
+        ) : (
+          <>
+            {notice !== null && (
+              <div className="alert" role="alert">
+                {notice}
+              </div>
+            )}
+            {archiveContent}
+          </>
+        )}
       </main>
       {passwordPrompt !== null && (
         <div className="dialog-backdrop">

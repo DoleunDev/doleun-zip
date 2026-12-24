@@ -1,16 +1,17 @@
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use tauri::Emitter;
+use tauri::{Emitter, Manager};
 
-use crate::archive::{list_archive_entries, ArchiveListing};
+use crate::archive::{list_archive_entries, read_entry, ArchiveListing};
 use crate::conflict::{ConflictAction, ConflictResolution};
 use crate::error::AppError;
 use crate::extract::{extract_archive_with_conflict, ExtractRequest, ExtractResult};
+use crate::settings::{load_settings_from, save_settings_to, settings_file, Settings};
 
 struct Job {
     cancel: Arc<AtomicBool>,
@@ -97,6 +98,36 @@ fn wait_for_conflict(rx: &Receiver<ConflictResolution>, cancel: &AtomicBool) -> 
 #[tauri::command]
 pub fn list_archive(path: String, password: Option<String>) -> Result<ArchiveListing, AppError> {
     list_archive_entries(Path::new(&path), password.as_deref())
+}
+
+#[tauri::command]
+pub fn read_archive_entry(
+    path: String,
+    entry_path: String,
+    password: Option<String>,
+) -> Result<tauri::ipc::Response, AppError> {
+    let bytes = read_entry(Path::new(&path), &entry_path, password.as_deref())?;
+    Ok(tauri::ipc::Response::new(bytes))
+}
+
+fn settings_path(app: &tauri::AppHandle) -> Result<PathBuf, AppError> {
+    let dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|_| AppError::io_error())?;
+    Ok(settings_file(&dir))
+}
+
+#[tauri::command]
+pub fn get_settings(app: tauri::AppHandle) -> Result<Settings, AppError> {
+    Ok(load_settings_from(&settings_path(&app)?))
+}
+
+#[tauri::command]
+pub fn save_settings(app: tauri::AppHandle, settings: Settings) -> Result<Settings, AppError> {
+    let path = settings_path(&app)?;
+    save_settings_to(&path, &settings)?;
+    Ok(load_settings_from(&path))
 }
 
 #[tauri::command]

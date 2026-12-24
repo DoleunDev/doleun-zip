@@ -501,6 +501,194 @@ button {
   color: var(--muted);
 }
 
+.topbar-action[aria-pressed='true'] {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.settings-card {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-card);
+  padding: 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+}
+
+.settings-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.settings-header h1 {
+  margin: 0;
+  font-size: 22px;
+  line-height: 1.3;
+  font-weight: 700;
+}
+
+.settings-group {
+  border: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.settings-group legend {
+  padding: 0;
+  font-size: 15px;
+  line-height: 1.4;
+  font-weight: 600;
+}
+
+.settings-options {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.settings-option {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-input);
+  background: var(--bg);
+  font-size: 14px;
+  cursor: pointer;
+}
+
+.settings-option input {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  accent-color: var(--accent);
+}
+
+.viewer {
+  position: fixed;
+  inset: 0;
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+  color: var(--ink);
+}
+
+.viewer-bar {
+  flex: none;
+  min-height: var(--topbar-h);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  padding: 8px 16px;
+  background: var(--header);
+  border-bottom: 1px solid var(--line);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+}
+
+.viewer-info {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.viewer-page {
+  font-family: 'JetBrains Mono', Consolas, monospace;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.viewer-name {
+  color: var(--muted);
+  font-size: 12px;
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.viewer-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.viewer-stage {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  align-items: stretch;
+  gap: 8px;
+  padding: 12px;
+}
+
+.viewer-nav {
+  flex: none;
+  width: 44px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-input);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 24px;
+  line-height: 1;
+}
+
+.viewer-nav:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.viewer-frame {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  overflow: auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.viewer-status {
+  margin: 0;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.viewer-error {
+  color: var(--danger);
+}
+
+.viewer-image {
+  display: block;
+  margin: auto;
+}
+
+.viewer-image[data-fit='width'] {
+  width: 100%;
+  max-width: 100%;
+  height: auto;
+}
+
+.viewer-image[data-fit='height'] {
+  max-width: none;
+  max-height: 100%;
+  height: 100%;
+  width: auto;
+}
+
 @media (max-width: 768px) {
   .topbar {
     padding: 0 16px;
@@ -512,5 +700,25 @@ button {
 
   .home-card {
     padding: 28px 16px;
+  }
+
+  .settings-card {
+    padding: 20px 16px;
+  }
+
+  .viewer-bar {
+    padding: 8px 12px;
+  }
+
+  .viewer-name {
+    max-width: 120px;
+  }
+
+  .viewer-stage {
+    padding: 8px;
+  }
+
+  .viewer-nav {
+    width: 36px;
   }
 }

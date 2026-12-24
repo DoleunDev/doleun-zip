@@ -1,36 +1,36 @@
+import type { ThemePreference } from './contract';
+
 export type Theme = 'light' | 'dark';
 
-const STORAGE_KEY = 'doleun-zip.theme';
+const THEME_KEY = 'doleun-zip.theme';
+const PREFERENCE_KEY = 'doleun-zip.theme-preference';
 
 export function systemTheme(): Theme {
   if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return 'light';
   return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
 }
 
-export function readStoredTheme(): Theme | null {
-  try {
-    const saved = window.localStorage.getItem(STORAGE_KEY);
-    return saved === 'light' || saved === 'dark' ? saved : null;
-  } catch {
-    return null;
-  }
+export function resolveTheme(preference: ThemePreference): Theme {
+  if (preference === 'system') return systemTheme();
+  return preference;
 }
 
 export function applyTheme(theme: Theme): void {
   document.documentElement.dataset.theme = theme;
 }
 
-export function initialTheme(): Theme {
-  return readStoredTheme() ?? systemTheme();
-}
-
-export function toggleTheme(current: Theme): Theme {
-  const next: Theme = current === 'dark' ? 'light' : 'dark';
+function writeThemeCache(preference: ThemePreference, resolved: Theme): void {
   try {
-    window.localStorage.setItem(STORAGE_KEY, next);
+    window.localStorage.setItem(PREFERENCE_KEY, preference);
+    window.localStorage.setItem(THEME_KEY, resolved);
   } catch {
     // 저장소를 쓸 수 없어도 이번 실행에는 적용한다.
   }
-  applyTheme(next);
-  return next;
+}
+
+export function applyThemePreference(preference: ThemePreference): Theme {
+  const resolved = resolveTheme(preference);
+  applyTheme(resolved);
+  writeThemeCache(preference, resolved);
+  return resolved;
 }

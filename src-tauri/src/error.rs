@@ -11,6 +11,7 @@ pub enum ErrorCode {
     ExtractionFailed,
     PasswordRequired,
     WrongPassword,
+    MissingPart,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -81,6 +82,15 @@ impl AppError {
         Self {
             code: ErrorCode::WrongPassword,
             message: "비밀번호가 올바르지 않습니다. 다시 입력해 주세요.".to_string(),
+        }
+    }
+
+    pub fn missing_part(part_name: &str) -> Self {
+        Self {
+            code: ErrorCode::MissingPart,
+            message: format!(
+                "분할 압축 조각을 찾을 수 없습니다: {part_name}. 모든 조각을 같은 폴더에 모아 주세요."
+            ),
         }
     }
 }

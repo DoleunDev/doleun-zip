@@ -7,6 +7,7 @@ export const ERROR_CODES = [
   'extraction_failed',
   'password_required',
   'wrong_password',
+  'missing_part',
   'unknown',
 ] as const;
 
@@ -76,10 +77,20 @@ export interface ConflictPrompt {
   conflicts: string[];
 }
 
+export type ThemePreference = 'system' | 'light' | 'dark';
+
+export type CompletionAction = 'show_completion' | 'open_folder' | 'close_silently';
+
+export interface AppSettings {
+  theme: ThemePreference;
+  completionAction: CompletionAction;
+}
+
 export interface Gateway {
   pickArchive(): Promise<string | null>;
   pickFolder(): Promise<string | null>;
   listArchive(path: string, password?: string): Promise<ArchiveListing>;
+  readArchiveEntry(path: string, entryPath: string, password?: string): Promise<Uint8Array>;
   extractArchive(
     request: ExtractRequest,
     onProgress?: (progress: ExtractProgress) => void,
@@ -88,4 +99,7 @@ export interface Gateway {
   resolveConflict(jobId: string, resolution: ConflictResolution): Promise<void>;
   cancelExtract(jobId: string): Promise<void>;
   revealFolder(path: string): Promise<void>;
+  getSettings(): Promise<AppSettings>;
+  saveSettings(settings: AppSettings): Promise<AppSettings>;
+  closeWindow(): Promise<void>;
 }
