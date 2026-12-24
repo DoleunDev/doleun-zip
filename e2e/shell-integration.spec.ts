@@ -123,6 +123,50 @@ test('여기에 풀기 중 이름 충돌이 여러 번 나도 선택을 이어 �
   await expect(page.getByText('2개 항목을 풀었습니다.')).toBeVisible();
 });
 
+test('여러 압축 파일 풀기에서 모두 적용을 고르면 다음 파일 충돌도 묻지 않는다', async ({
+  page,
+}) => {
+  await setupFake(page, {
+    launch: [{ action: 'extract_each', paths: [ARCHIVE_A, ARCHIVE_B] }],
+    archives: {
+      [ARCHIVE_A]: { entries: [{ path: '001.png', isDir: false, size: 10 }] },
+      [ARCHIVE_B]: { entries: [{ path: '002.png', isDir: false, size: 10 }] },
+    },
+    extract: {
+      [ARCHIVE_A]: { conflicts: ['001.png'] },
+      [ARCHIVE_B]: { conflicts: ['002.png'] },
+    },
+  });
+
+  const conflict = page.getByRole('dialog', { name: '같은 이름의 파일이 있습니다' });
+  await expect(conflict).toBeVisible();
+  const applyAll = conflict.getByRole('checkbox', { name: '모두 적용' });
+  await expect(applyAll).toBeVisible();
+  await applyAll.check();
+  await conflict.getByRole('button', { name: '덮어쓰기' }).click();
+
+  await expect(page.getByRole('heading', { name: '파일명 폴더에 풀기 완료' })).toBeVisible();
+  await expect(conflict).toHaveCount(0);
+  const results = page.getByRole('list', { name: '파일명 폴더에 풀기 항목' });
+  await expect(results.getByText('완료: 1개 항목')).toHaveCount(2);
+
+  const decisions = await page.evaluate(
+    () =>
+      (window as unknown as {
+        __DOLEUN_FAKE_CONFLICT_DECISIONS__?: {
+          file: string;
+          resolution: { action: string; applyAll: boolean };
+        }[];
+      }).__DOLEUN_FAKE_CONFLICT_DECISIONS__ ?? [],
+  );
+  expect(decisions).toHaveLength(2);
+  expect(
+    decisions.every(
+      (decision) => decision.resolution.action === 'overwrite' && decision.resolution.applyAll,
+    ),
+  ).toBe(true);
+});
+
 test('파일명 폴더에 풀기 중 이름 충돌이 여러 번 나도 선택을 이어 간다', async ({ page }) => {
   await setupFake(page, {
     launch: [{ action: 'extract_each', paths: [ARCHIVE_A] }],

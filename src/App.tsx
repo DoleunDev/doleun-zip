@@ -220,6 +220,7 @@ export function App({ gateway, initialSettings }: AppProps) {
   const eachJobIdRef = useRef<string | null>(null);
   const eachCancelRequestedRef = useRef(false);
   const eachPasswordResolverRef = useRef<((value: string | null) => void) | null>(null);
+  const eachBatchConflictRef = useRef<ConflictAction | null>(null);
 
   useEffect(() => {
     setTheme(applyThemePreference(settings.theme));
@@ -311,6 +312,12 @@ export function App({ gateway, initialSettings }: AppProps) {
   }, [gateway, settings.fileAssociation]);
 
   const eachInProgress = eachView !== null && !eachView.done;
+  const eachCanApplyToAll =
+    eachConflictPrompt !== null &&
+    (eachConflictPrompt.conflicts.length > 1 ||
+      (eachView !== null &&
+        eachView.activeIndex !== null &&
+        eachView.activeIndex < eachView.items.length - 1));
 
   const archiveName = archive ? archiveDisplayName(archive.path) : null;
   const children = useMemo(
@@ -934,6 +941,7 @@ export function App({ gateway, initialSettings }: AppProps) {
     eachRunningRef.current = true;
     eachInboxRef.current = [];
     eachCancelRequestedRef.current = false;
+    eachBatchConflictRef.current = null;
     setError(null);
     setNotice(null);
     setViewer(null);
@@ -1036,6 +1044,17 @@ export function App({ gateway, initialSettings }: AppProps) {
                 }
               },
               (prompt) => {
+                const batchAction = eachBatchConflictRef.current;
+                if (batchAction !== null) {
+                  void gateway
+                    .resolveConflict(jobId, { action: batchAction, applyAll: true })
+                    .catch(() => {
+                      setEachApplyToAll(false);
+                      setResolvingEachConflict(false);
+                      setEachConflictPrompt(prompt);
+                    });
+                  return;
+                }
                 setEachApplyToAll(false);
                 setResolvingEachConflict(false);
                 setEachConflictPrompt(prompt);
@@ -1169,6 +1188,7 @@ export function App({ gateway, initialSettings }: AppProps) {
     if (jobId === null || !eachConflictPrompt || resolvingEachConflict) return;
     const prompt = eachConflictPrompt;
     const applyAll = eachApplyToAll;
+    if (applyAll) eachBatchConflictRef.current = action;
     setResolvingEachConflict(true);
     setEachConflictPrompt(null);
     setEachApplyToAll(false);
@@ -1176,6 +1196,7 @@ export function App({ gateway, initialSettings }: AppProps) {
       await gateway.resolveConflict(jobId, { action, applyAll });
       setResolvingEachConflict(false);
     } catch (caught) {
+      if (applyAll) eachBatchConflictRef.current = null;
       setResolvingEachConflict(false);
       setEachConflictPrompt((current) => current ?? prompt);
       setError(errorMessage(caught, '충돌 처리 방법을 적용하지 못했습니다.'));
@@ -2006,7 +2027,7 @@ export function App({ gateway, initialSettings }: AppProps) {
                 남은 충돌 {eachConflictPrompt.conflicts.length - 1}개
               </p>
             )}
-            {eachConflictPrompt.conflicts.length > 1 && (
+            {eachCanApplyToAll && (
               <label className="conflict-apply-all">
                 <input
                   type="checkbox"
