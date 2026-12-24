@@ -9,7 +9,7 @@ use serde::Serialize;
 use zip::result::ZipError;
 use zip::{HasZipMetadata, ZipArchive};
 
-use crate::error::AppError;
+use crate::error::{AppError, ErrorCode};
 
 pub(crate) const UTF8_FLAG: u16 = 0x0800;
 
@@ -90,12 +90,16 @@ pub fn list_archive_entries(
     })
 }
 
+pub(crate) fn normalize_password(password: Option<&str>) -> Option<&str> {
+    password.filter(|value| !value.is_empty())
+}
+
 pub(crate) fn list_raw_entries(
     path: &Path,
     format: ArchiveFormat,
     password: Option<&str>,
 ) -> Result<RawListing, AppError> {
-    let password = password.filter(|value| !value.is_empty());
+    let password = normalize_password(password);
     match format {
         ArchiveFormat::Zip => list_zip_entries(path, password),
         ArchiveFormat::SevenZ => list_sevenz_entries(path, password),
@@ -171,7 +175,16 @@ fn list_sevenz_entries(path: &Path, password: Option<&str>) -> Result<RawListing
             .unwrap_or_else(sevenz_rust2::Password::empty),
     ) {
         Ok(reader) => reader,
-        Err(error) => return map_sevenz_open_error(error, password.is_some()),
+        Err(error) => {
+            let error = map_sevenz_error(error, password.is_some());
+            if error.code == ErrorCode::PasswordRequired {
+                return Ok(RawListing {
+                    entries: Vec::new(),
+                    password_required: true,
+                });
+            }
+            return Err(error);
+        }
     };
 
     let archive = reader.archive();
@@ -212,40 +225,13 @@ fn list_sevenz_entries(path: &Path, password: Option<&str>) -> Result<RawListing
     }
 }
 
-fn map_sevenz_open_error(
-    error: sevenz_rust2::Error,
-    password_provided: bool,
-) -> Result<RawListing, AppError> {
-    match error {
-        sevenz_rust2::Error::PasswordRequired => {
-            if password_provided {
-                Err(AppError::wrong_password())
-            } else {
-                Ok(RawListing {
-                    entries: Vec::new(),
-                    password_required: true,
-                })
-            }
-        }
-        sevenz_rust2::Error::MaybeBadPassword(_)
-        | sevenz_rust2::Error::ChecksumVerificationFailed => {
-            if password_provided {
-                Err(AppError::wrong_password())
-            } else {
-                Err(AppError::corrupt_archive())
-            }
-        }
-        _ => Err(AppError::corrupt_archive()),
-    }
-}
-
 fn validate_sevenz_password(
     path: &Path,
     password: &sevenz_rust2::Password,
 ) -> Result<(), AppError> {
     let file = File::open(path).map_err(|_| AppError::io_error())?;
     let mut reader = sevenz_rust2::ArchiveReader::new(file, password.clone())
-        .map_err(map_sevenz_password_error)?;
+        .map_err(|error| map_sevenz_error(error, true))?;
     let encrypted_names: HashSet<String> = reader
         .archive()
         .files
@@ -267,15 +253,27 @@ fn validate_sevenz_password(
     match result {
         Ok(()) if matched => Ok(()),
         Ok(()) => Err(AppError::corrupt_archive()),
-        Err(error) => Err(map_sevenz_password_error(error)),
+        Err(error) => Err(map_sevenz_error(error, true)),
     }
 }
 
-fn map_sevenz_password_error(error: sevenz_rust2::Error) -> AppError {
+pub(crate) fn map_sevenz_error(error: sevenz_rust2::Error, password_provided: bool) -> AppError {
     match error {
-        sevenz_rust2::Error::MaybeBadPassword(_)
-        | sevenz_rust2::Error::PasswordRequired
-        | sevenz_rust2::Error::ChecksumVerificationFailed => AppError::wrong_password(),
+        sevenz_rust2::Error::PasswordRequired | sevenz_rust2::Error::MaybeBadPassword(_) => {
+            if password_provided {
+                AppError::wrong_password()
+            } else {
+                AppError::password_required()
+            }
+        }
+        // 7z checks the password through a CRC, so a wrong password can surface as a CRC error.
+        sevenz_rust2::Error::ChecksumVerificationFailed => {
+            if password_provided {
+                AppError::wrong_password()
+            } else {
+                AppError::corrupt_archive()
+            }
+        }
         _ => AppError::corrupt_archive(),
     }
 }
@@ -288,7 +286,16 @@ fn list_rar_entries(path: &Path, password: Option<&str>) -> Result<RawListing, A
     };
     let mut archive = match archive_result {
         Ok(archive) => archive,
-        Err(error) => return map_rar_open_error(error, password.is_some()),
+        Err(error) => {
+            let error = map_rar_error(error, password.is_some());
+            if error.code == ErrorCode::PasswordRequired {
+                return Ok(RawListing {
+                    entries: Vec::new(),
+                    password_required: true,
+                });
+            }
+            return Err(error);
+        }
     };
 
     let mut entries = Vec::new();
@@ -309,11 +316,13 @@ fn list_rar_entries(path: &Path, password: Option<&str>) -> Result<RawListing, A
         });
     }
 
-    if let (Some(_), Some(id)) = (password, first_encrypted) {
-        let mut sink = io::sink();
-        archive
-            .copy_entry_to_with(id, &mut sink, rar_rs::ReadOptions::default())
-            .map_err(map_rar_read_error)?;
+    if password.is_some() {
+        if let Some(id) = first_encrypted {
+            let mut sink = io::sink();
+            archive
+                .copy_entry_to_with(id, &mut sink, rar_rs::ReadOptions::default())
+                .map_err(|error| map_rar_error(error, true))?;
+        }
         Ok(RawListing {
             entries,
             password_required: false,
@@ -326,35 +335,20 @@ fn list_rar_entries(path: &Path, password: Option<&str>) -> Result<RawListing, A
     }
 }
 
-fn map_rar_open_error(
-    error: rar_rs::RarError,
-    password_provided: bool,
-) -> Result<RawListing, AppError> {
+pub(crate) fn map_rar_error(error: rar_rs::RarError, password_provided: bool) -> AppError {
     match error.code() {
         rar_rs::ErrorCode::WrongPassword | rar_rs::ErrorCode::Encrypted => {
             if password_provided {
-                Err(AppError::wrong_password())
+                AppError::wrong_password()
             } else {
-                Ok(RawListing {
-                    entries: Vec::new(),
-                    password_required: true,
-                })
+                AppError::password_required()
             }
-        }
-        _ => Err(AppError::corrupt_archive()),
-    }
-}
-
-fn map_rar_read_error(error: rar_rs::RarError) -> AppError {
-    match error.code() {
-        rar_rs::ErrorCode::WrongPassword | rar_rs::ErrorCode::Encrypted => {
-            AppError::wrong_password()
         }
         _ => AppError::corrupt_archive(),
     }
 }
 
-fn map_zip_error(error: ZipError) -> AppError {
+pub(crate) fn map_zip_error(error: ZipError) -> AppError {
     match error {
         ZipError::InvalidPassword => AppError::wrong_password(),
         ZipError::UnsupportedArchive(message) if message == ZipError::PASSWORD_REQUIRED => {

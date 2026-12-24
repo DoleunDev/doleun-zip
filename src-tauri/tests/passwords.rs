@@ -107,9 +107,6 @@ fn lists_password_protected_archives_and_rejects_missing_or_wrong_passwords() {
         let listing = list_archive(archive.to_string_lossy().to_string(), None).unwrap();
         assert!(listing.password_required, "archive: {label}");
 
-        let missing = list_archive(archive.to_string_lossy().to_string(), None).unwrap();
-        assert!(missing.password_required, "archive: {label}");
-
         let wrong = list_archive(
             archive.to_string_lossy().to_string(),
             Some("wrong".to_string()),

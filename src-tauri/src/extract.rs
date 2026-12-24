@@ -12,7 +12,10 @@ use serde::{Deserialize, Serialize};
 use tar::Archive as TarArchive;
 use zip::ZipArchive;
 
-use crate::archive::{detect_format, list_raw_entries, normalize_path, ArchiveFormat};
+use crate::archive::{
+    detect_format, list_raw_entries, map_rar_error, map_sevenz_error, map_zip_error,
+    normalize_password, normalize_path, ArchiveFormat,
+};
 use crate::conflict::{apply_conflict_action, ConflictAction, ConflictPrompt, ConflictResolution};
 use crate::error::AppError;
 
@@ -130,10 +133,7 @@ where
 {
     let archive_path = Path::new(&request.archive_path);
     let format = detect_format(archive_path).ok_or_else(AppError::unsupported_format)?;
-    let password = request
-        .password
-        .as_deref()
-        .filter(|value| !value.is_empty());
+    let password = normalize_password(request.password.as_deref());
     let listing = list_raw_entries(archive_path, format, password)?;
     if listing.password_required {
         return Err(AppError::password_required());
@@ -274,7 +274,7 @@ where
             Some(password) => archive.by_index_decrypt(target.index, password.as_bytes()),
             None => archive.by_index(target.index),
         }
-        .map_err(map_zip_unlock_error);
+        .map_err(map_zip_error);
         let mut zip_file = match zip_result {
             Ok(file) => file,
             Err(error) => return RunOutcome::Failed(error),
@@ -286,18 +286,6 @@ where
         }
     }
     RunOutcome::Completed
-}
-
-fn map_zip_unlock_error(error: zip::result::ZipError) -> AppError {
-    match error {
-        zip::result::ZipError::InvalidPassword => AppError::wrong_password(),
-        zip::result::ZipError::UnsupportedArchive(message)
-            if message == zip::result::ZipError::PASSWORD_REQUIRED =>
-        {
-            AppError::password_required()
-        }
-        _ => AppError::corrupt_archive(),
-    }
 }
 
 fn extract_sevenz_targets<F>(
@@ -325,9 +313,7 @@ where
             .unwrap_or_else(sevenz_rust2::Password::empty),
     ) {
         Ok(reader) => reader,
-        Err(error) => {
-            return RunOutcome::Failed(map_sevenz_extract_error(error, password.is_some()))
-        }
+        Err(error) => return RunOutcome::Failed(map_sevenz_error(error, password.is_some())),
     };
     let mut targets_by_name: HashMap<String, VecDeque<PlannedTarget>> = HashMap::new();
     for target in planned.into_iter().flatten() {
@@ -368,29 +354,8 @@ where
         Ok(()) => RunOutcome::Failed(AppError::corrupt_archive()),
         Err(_) if cancel.load(Ordering::SeqCst) => RunOutcome::Cancelled,
         Err(error) => RunOutcome::Failed(
-            failure.unwrap_or_else(|| map_sevenz_extract_error(error, password.is_some())),
+            failure.unwrap_or_else(|| map_sevenz_error(error, password.is_some())),
         ),
-    }
-}
-
-fn map_sevenz_extract_error(error: sevenz_rust2::Error, password_provided: bool) -> AppError {
-    match error {
-        sevenz_rust2::Error::PasswordRequired => {
-            if password_provided {
-                AppError::wrong_password()
-            } else {
-                AppError::password_required()
-            }
-        }
-        sevenz_rust2::Error::MaybeBadPassword(_)
-        | sevenz_rust2::Error::ChecksumVerificationFailed => {
-            if password_provided {
-                AppError::wrong_password()
-            } else {
-                AppError::password_required()
-            }
-        }
-        _ => AppError::corrupt_archive(),
     }
 }
 
@@ -416,7 +381,7 @@ where
     };
     let mut archive = match archive_result {
         Ok(archive) => archive,
-        Err(error) => return RunOutcome::Failed(map_rar_extract_error(error, password.is_some())),
+        Err(error) => return RunOutcome::Failed(map_rar_error(error, password.is_some())),
     };
     let ids: Vec<RarEntryId> = archive.entries().map(|entry| entry.id()).collect();
     for target in planned.into_iter().flatten() {
@@ -426,26 +391,19 @@ where
         let Some(&id) = ids.get(target.index) else {
             return RunOutcome::Failed(AppError::corrupt_archive());
         };
-        match write_rar_entry(&mut archive, id, &target.output_path, cancel) {
+        match write_rar_entry(
+            &mut archive,
+            id,
+            &target.output_path,
+            cancel,
+            password.is_some(),
+        ) {
             EntryOutcome::Completed => run.complete_entry(target.entry_path),
             EntryOutcome::Cancelled => return RunOutcome::Cancelled,
             EntryOutcome::Failed(error) => return RunOutcome::Failed(error),
         }
     }
     RunOutcome::Completed
-}
-
-fn map_rar_extract_error(error: rar_rs::RarError, password_provided: bool) -> AppError {
-    match error.code() {
-        rar_rs::ErrorCode::WrongPassword | rar_rs::ErrorCode::Encrypted => {
-            if password_provided {
-                AppError::wrong_password()
-            } else {
-                AppError::password_required()
-            }
-        }
-        _ => AppError::corrupt_archive(),
-    }
 }
 
 fn extract_tar_targets<F>(
@@ -605,6 +563,7 @@ fn write_rar_entry(
     id: RarEntryId,
     output_path: &Path,
     cancel: &AtomicBool,
+    password_provided: bool,
 ) -> EntryOutcome {
     if let Some(parent) = output_path.parent() {
         if fs::create_dir_all(parent).is_err() {
@@ -634,7 +593,7 @@ fn write_rar_entry(
         EntryOutcome::Failed(AppError::io_error())
     } else {
         match result {
-            Err(error) => EntryOutcome::Failed(map_rar_extract_error(error, true)),
+            Err(error) => EntryOutcome::Failed(map_rar_error(error, password_provided)),
             Ok(_) => EntryOutcome::Failed(AppError::io_error()),
         }
     }

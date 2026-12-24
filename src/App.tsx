@@ -38,6 +38,10 @@ function createJobId(): string {
   return `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 }
 
+function createArchiveView(path: string, entries: ArchiveEntry[]): ArchiveView {
+  return { path, entries, currentDir: [], selectedPaths: [] };
+}
+
 function errorMessage(caught: unknown, fallback: string): string {
   return caught instanceof Error ? caught.message : fallback;
 }
@@ -106,7 +110,7 @@ export function App({ gateway }: AppProps) {
         showPasswordPrompt({ kind: 'open', path: picked }, null);
         return;
       }
-      setArchive({ path: picked, entries: listing.entries, currentDir: [], selectedPaths: [] });
+      setArchive(createArchiveView(picked, listing.entries));
       setArchivePassword(null);
       setCompletion(null);
       closePasswordPrompt();
@@ -141,12 +145,7 @@ export function App({ gateway }: AppProps) {
     try {
       if (prompt.kind === 'open') {
         const listing = await gateway.listArchive(prompt.path, password);
-        setArchive({
-          path: prompt.path,
-          entries: listing.entries,
-          currentDir: [],
-          selectedPaths: [],
-        });
+        setArchive(createArchiveView(prompt.path, listing.entries));
         setArchivePassword(password);
         setCompletion(null);
         closePasswordPrompt();
