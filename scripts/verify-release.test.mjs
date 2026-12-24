@@ -123,7 +123,17 @@ describe('verifyRelease', () => {
     expect(result.errors).toContainEqual(expect.stringContaining('windows-x86_64.signature'));
   });
 
-  it('rejects malformed latest.json and download URLs from another release', () => {
+  it('rejects malformed latest.json', () => {
+    const { latestPath, bundleDir } = createRelease();
+    writeFileSync(latestPath, '{not json');
+
+    const result = verifyRelease({ ...baseOptions, latestPath, bundleDir });
+
+    expect(result.ok).toBe(false);
+    expect(result.errors).toContainEqual(expect.stringContaining('latest.json을 읽을 수 없습니다'));
+  });
+
+  it('rejects a download URL that does not belong to the release', () => {
     const { latestPath, bundleDir } = createRelease({
       platforms: {
         'windows-x86_64-nsis': {
@@ -132,21 +142,9 @@ describe('verifyRelease', () => {
         },
       },
     });
-    writeFileSync(latestPath, '{not json');
 
-    let result = verifyRelease({ ...baseOptions, latestPath, bundleDir });
-    expect(result.ok).toBe(false);
-    expect(result.errors).toContainEqual(expect.stringContaining('latest.json을 읽을 수 없습니다'));
+    const result = verifyRelease({ ...baseOptions, latestPath, bundleDir });
 
-    const valid = createRelease({
-      platforms: {
-        'windows-x86_64-nsis': {
-          signature: SIGNATURE,
-          url: 'https://example.com/Doleun_Zip_1.2.3_x64-setup.exe',
-        },
-      },
-    });
-    result = verifyRelease({ ...baseOptions, ...valid });
     expect(result.ok).toBe(false);
     expect(result.errors).toContainEqual(expect.stringContaining('설치 파일 주소가 아닙니다'));
   });

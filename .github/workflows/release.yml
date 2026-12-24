@@ -71,13 +71,18 @@ jobs:
           "version=$version" >> $env:GITHUB_OUTPUT
           "tag=$tag" >> $env:GITHUB_OUTPUT
 
-      - name: Check signing key
+      - name: Check signing configuration
         shell: pwsh
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
         run: |
           if ([string]::IsNullOrWhiteSpace($env:TAURI_SIGNING_PRIVATE_KEY)) {
             throw 'GitHub 저장소 비밀값 TAURI_SIGNING_PRIVATE_KEY가 없습니다. 릴리스 서명 키를 등록한 뒤 다시 실행하세요.'
+          }
+          $config = Get-Content -Raw -Encoding UTF8 'src-tauri/tauri.conf.json' | ConvertFrom-Json
+          $pubkey = $config.plugins.updater.pubkey
+          if ([string]::IsNullOrWhiteSpace($pubkey) -or $pubkey -eq 'REPLACE_WITH_TAURI_SIGNER_PUBLIC_KEY') {
+            throw 'src-tauri/tauri.conf.json의 plugins.updater.pubkey에 서명 공개키(.key.pub 내용)를 넣은 뒤 다시 실행하세요.'
           }
 
       - name: Run checks
@@ -104,10 +109,16 @@ jobs:
 
       - name: Verify release artifacts and latest.json
         shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          $releaseDir = Join-Path $env:RUNNER_TEMP 'release-check'
+          New-Item -ItemType Directory -Force -Path $releaseDir | Out-Null
+          gh release download "${{ steps.meta.outputs.tag }}" --repo "${{ github.repository }}" --dir $releaseDir --clobber
+          $latest = Join-Path $releaseDir 'latest.json'
           node scripts/verify-release.mjs `
-            --latest latest.json `
-            --bundle-dir src-tauri/target/release/bundle/nsis `
+            --latest $latest `
+            --bundle-dir $releaseDir `
             --version "${{ steps.meta.outputs.version }}" `
             --tag "${{ steps.meta.outputs.tag }}" `
             --repo "${{ github.repository }}"

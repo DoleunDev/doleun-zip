@@ -157,6 +157,9 @@ export function verifyRelease({ latestPath, bundleDir, version, tag, repo }) {
   return { ok: errors.length === 0, errors };
 }
 
+const USAGE =
+  '사용법: node scripts/verify-release.mjs --latest <latest.json> --bundle-dir <nsis 폴더> --version <버전> --tag <태그> --repo <owner/repo>';
+
 function parseArgs(argv) {
   const result = {};
   const keys = {
@@ -168,19 +171,11 @@ function parseArgs(argv) {
   };
   for (let i = 0; i < argv.length; i += 1) {
     const key = keys[argv[i]];
-    if (!key || i + 1 >= argv.length) {
-      throw new Error(
-        '사용법: node scripts/verify-release.mjs --latest <latest.json> --bundle-dir <nsis 폴더> --version <버전> --tag <태그> --repo <owner/repo>',
-      );
-    }
+    if (!key || i + 1 >= argv.length) throw new Error(USAGE);
     result[key] = argv[i + 1];
     i += 1;
   }
-  if (Object.keys(keys).some((flag) => !result[keys[flag]])) {
-    throw new Error(
-      '사용법: node scripts/verify-release.mjs --latest <latest.json> --bundle-dir <nsis 폴더> --version <버전> --tag <태그> --repo <owner/repo>',
-    );
-  }
+  if (Object.keys(keys).some((flag) => !result[keys[flag]])) throw new Error(USAGE);
   return result;
 }
 
