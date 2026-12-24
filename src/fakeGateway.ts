@@ -5,11 +5,17 @@ import {
   type ArchiveErrorPayload,
   type ConflictPrompt,
   type ConflictResolution,
+  type CreateProgress,
+  type CreateResult,
+  type CreateZipRequest,
   type ExtractProgress,
   type ExtractRequest,
   type ExtractResult,
   type Gateway,
+  type PathInfo,
+  type ReadingPosition,
 } from './contract';
+import { archiveDisplayName, directoryName, isArchiveName, joinPath } from './format';
 import { DEFAULT_SETTINGS, normalizeSettings } from './settings';
 
 export interface FakeArchiveFailure {
@@ -21,11 +27,14 @@ export interface FakeArchiveSuccess {
   password?: string;
   passwordRequiredForList?: boolean;
   images?: Record<string, string>;
+  archiveSize?: number;
+  archiveModifiedMs?: number;
 }
 
 export type FakeArchive = FakeArchiveSuccess | FakeArchiveFailure;
 
 const SETTINGS_KEY = 'doleun-zip.settings';
+const POSITIONS_KEY = 'doleun-zip.reading-positions';
 
 const PASSWORD_REQUIRED_MESSAGE = '비밀번호가 필요한 압축 파일입니다. 비밀번호를 입력해 주세요.';
 const WRONG_PASSWORD_MESSAGE = '비밀번호가 올바르지 않습니다. 다시 입력해 주세요.';
@@ -36,6 +45,14 @@ export interface FakeExtractConfig {
   failure?: ArchiveErrorPayload;
   delayMs?: number;
   conflicts?: string[];
+}
+
+export interface FakeCreateConfig {
+  startError?: ArchiveErrorPayload;
+  failAfter?: number;
+  failure?: ArchiveErrorPayload;
+  delayMs?: number;
+  fileCount?: number;
 }
 
 export interface FakeConflictDecision {
@@ -55,7 +72,11 @@ export interface FakeConfig {
   pickFolder?: string | null;
   archives?: Record<string, FakeArchive>;
   extract?: Record<string, FakeExtractConfig>;
+  create?: FakeCreateConfig;
   settings?: Partial<AppSettings>;
+  folders?: string[];
+  files?: string[];
+  existingPaths?: string[];
 }
 
 declare global {
@@ -65,6 +86,8 @@ declare global {
     __DOLEUN_FAKE_EXTRACT_REQUESTS__?: ExtractRequest[];
     __DOLEUN_FAKE_CONFLICT_DECISIONS__?: FakeConflictDecision[];
     __DOLEUN_FAKE_READ_REQUESTS__?: FakeReadRequest[];
+    __DOLEUN_FAKE_CREATE_REQUESTS__?: CreateZipRequest[];
+    __DOLEUN_FAKE_CREATE_RESULTS__?: CreateResult[];
     __DOLEUN_FAKE_CLOSED__?: boolean;
   }
 }
@@ -92,6 +115,54 @@ function loadStoredSettings(config: FakeConfig): AppSettings {
   return normalizeSettings(config.settings ?? DEFAULT_SETTINGS);
 }
 
+interface StoredPosition {
+  archiveSize: number;
+  archiveModifiedMs: number;
+  entryPath: string;
+  page: number;
+}
+
+function loadStoredPositions(): Record<string, StoredPosition> {
+  try {
+    const saved = window.localStorage.getItem(POSITIONS_KEY);
+    if (saved === null) return {};
+    const parsed: unknown = JSON.parse(saved);
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return {};
+    return parsed as Record<string, StoredPosition>;
+  } catch {
+    return {};
+  }
+}
+
+function writeStoredPositions(positions: Record<string, StoredPosition>): void {
+  try {
+    window.localStorage.setItem(POSITIONS_KEY, JSON.stringify(positions));
+  } catch {
+    // 저장소를 쓸 수 없어도 이번 실행에는 계속 쓴다.
+  }
+}
+
+function fingerprint(archive: FakeArchive | undefined): { archiveSize: number; archiveModifiedMs: number } | null {
+  if (!archive || 'error' in archive) return null;
+  return {
+    archiveSize: archive.archiveSize ?? 1000,
+    archiveModifiedMs: archive.archiveModifiedMs ?? 1000,
+  };
+}
+
+function uniqueFakePath(path: string, isTaken: (candidate: string) => boolean): string {
+  if (!isTaken(path)) return path;
+  const dir = directoryName(path);
+  const name = archiveDisplayName(path);
+  const dot = name.lastIndexOf('.');
+  const stem = dot > 0 ? name.slice(0, dot) : name;
+  const extension = dot > 0 ? name.slice(dot) : '';
+  for (let number = 1; ; number += 1) {
+    const candidate = joinPath(dir, `${stem} (${number})${extension}`);
+    if (!isTaken(candidate)) return candidate;
+  }
+}
+
 function normalizeSelectionPath(raw: string): string {
   const replaced = raw.replace(/\\/g, '/');
   const trimmed = replaced.replace(/\/+$/, '');
@@ -115,6 +186,15 @@ function result(
   return { destination, extractedCount, status, error };
 }
 
+function createResult(
+  outputPath: string,
+  addedCount: number,
+  status: CreateResult['status'],
+  error: ArchiveErrorPayload | null = null,
+): CreateResult {
+  return { outputPath, addedCount, status, error };
+}
+
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -123,6 +203,15 @@ export function createFakeGateway(config: FakeConfig = {}): Gateway {
   const archives = config.archives ?? {};
   const cancelled = new Set<string>();
   const pendingConflicts = new Map<string, (resolution: ConflictResolution) => void>();
+  const existingOutputs = new Set(
+    (config.existingPaths ?? []).map((path) => path.toLowerCase()),
+  );
+
+  function recordCreateResult(value: CreateResult) {
+    window.__DOLEUN_FAKE_CREATE_RESULTS__ = window.__DOLEUN_FAKE_CREATE_RESULTS__ ?? [];
+    window.__DOLEUN_FAKE_CREATE_RESULTS__.push(value);
+    return value;
+  }
 
   async function sleepUnlessCancelled(ms: number, jobId: string): Promise<boolean> {
     let elapsed = 0;
@@ -320,6 +409,174 @@ export function createFakeGateway(config: FakeConfig = {}): Gateway {
         pendingConflicts.delete(jobId);
         resolve({ action: 'skip', applyAll: false });
       }
+    },
+    async createZip(
+      request: CreateZipRequest,
+      onProgress?: (progress: CreateProgress) => void,
+      onConflict?: (prompt: ConflictPrompt) => void,
+    ) {
+      window.__DOLEUN_FAKE_CREATE_REQUESTS__ = window.__DOLEUN_FAKE_CREATE_REQUESTS__ ?? [];
+      window.__DOLEUN_FAKE_CREATE_REQUESTS__.push({
+        ...request,
+        sources: [...request.sources],
+      });
+
+      const behavior = config.create ?? {};
+      if (behavior.startError) {
+        throw new ArchiveError(behavior.startError);
+      }
+
+      const total = behavior.fileCount ?? Math.max(1, request.sources.length);
+      const emit = (completed: number, currentEntry: string | null) => {
+        onProgress?.({ jobId: request.jobId, completed, total, currentEntry });
+      };
+      const isTaken = (candidate: string) => existingOutputs.has(candidate.toLowerCase());
+
+      try {
+        emit(0, null);
+        let outputPath = request.outputPath;
+        if (isTaken(outputPath)) {
+          let resolution: ConflictResolution;
+          if (onConflict) {
+            const prompt: ConflictPrompt = {
+              jobId: request.jobId,
+              conflicts: [outputPath],
+            };
+            resolution = await new Promise<ConflictResolution>((resolve) => {
+              pendingConflicts.set(request.jobId, resolve);
+              onConflict(prompt);
+            });
+            if (cancelled.has(request.jobId)) {
+              return recordCreateResult(createResult(outputPath, 0, 'cancelled'));
+            }
+            window.__DOLEUN_FAKE_CONFLICT_DECISIONS__ =
+              window.__DOLEUN_FAKE_CONFLICT_DECISIONS__ ?? [];
+            window.__DOLEUN_FAKE_CONFLICT_DECISIONS__.push({
+              jobId: request.jobId,
+              file: outputPath,
+              resolution,
+            });
+          } else {
+            resolution = { action: 'overwrite', applyAll: false };
+          }
+          if (resolution.action === 'skip') {
+            return recordCreateResult(createResult(outputPath, 0, 'cancelled'));
+          }
+          if (resolution.action === 'rename') {
+            outputPath = uniqueFakePath(outputPath, isTaken);
+          }
+        }
+
+        let completed = 0;
+        for (let index = 0; index < total; index += 1) {
+          const delay = behavior.delayMs ?? 10;
+          const wasCancelled = await sleepUnlessCancelled(delay, request.jobId);
+          if (wasCancelled) {
+            return recordCreateResult(createResult(outputPath, 0, 'cancelled'));
+          }
+          if (behavior.failAfter !== undefined && completed === behavior.failAfter) {
+            return recordCreateResult(
+              createResult(
+                outputPath,
+                0,
+                'failed',
+                behavior.failure ?? {
+                  code: 'extraction_failed',
+                  message: '압축하는 중 오류가 발생했습니다.',
+                },
+              ),
+            );
+          }
+          completed += 1;
+          const sourceName = archiveDisplayName(request.sources[0] ?? '');
+          emit(completed, total > 0 ? `${sourceName}/${index + 1}` : sourceName);
+        }
+        existingOutputs.add(outputPath.toLowerCase());
+        return recordCreateResult(createResult(outputPath, completed, 'completed'));
+      } finally {
+        pendingConflicts.delete(request.jobId);
+        cancelled.delete(request.jobId);
+      }
+    },
+    async cancelCreate(jobId: string) {
+      cancelled.add(jobId);
+      const resolve = pendingConflicts.get(jobId);
+      if (resolve) {
+        pendingConflicts.delete(jobId);
+        resolve({ action: 'skip', applyAll: false });
+      }
+    },
+    async inspectPaths(paths: string[]) {
+      const folders = new Set(config.folders ?? []);
+      const files = new Set(config.files ?? []);
+      return paths.map((path): PathInfo => {
+        const name = archiveDisplayName(path);
+        let isDir: boolean;
+        if (folders.has(path)) {
+          isDir = true;
+        } else if (Object.hasOwn(archives, path) || files.has(path) || isArchiveName(name)) {
+          isDir = false;
+        } else {
+          isDir = true;
+        }
+        return { path, name, isDir };
+      });
+    },
+    async onFileDrop(listener: (paths: string[]) => void) {
+      const handleDrop = (event: Event) => {
+        const transfer = (event as DragEvent).dataTransfer;
+        if (!transfer) return;
+        const custom = transfer.getData('application/x-doleun-paths');
+        const plain = custom || transfer.getData('text/plain');
+        if (!plain) return;
+        event.preventDefault();
+        let paths: string[];
+        try {
+          const parsed: unknown = JSON.parse(plain);
+          paths = Array.isArray(parsed)
+            ? parsed.map((value) => String(value))
+            : plain.split(/\r?\n/).map((value) => value.trim()).filter(Boolean);
+        } catch {
+          paths = plain.split(/\r?\n/).map((value) => value.trim()).filter(Boolean);
+        }
+        if (paths.length > 0) listener(paths);
+      };
+      const preventDefault = (event: Event) => event.preventDefault();
+      window.addEventListener('drop', handleDrop);
+      window.addEventListener('dragover', preventDefault);
+      return () => {
+        window.removeEventListener('drop', handleDrop);
+        window.removeEventListener('dragover', preventDefault);
+      };
+    },
+    async getReadingPosition(archivePath: string) {
+      const record = loadStoredPositions()[archivePath.toLowerCase()];
+      if (!record) return null;
+      const current = fingerprint(archives[archivePath]);
+      if (!current) return null;
+      if (
+        record.archiveSize !== current.archiveSize ||
+        record.archiveModifiedMs !== current.archiveModifiedMs ||
+        !record.entryPath ||
+        !(record.page > 0)
+      ) {
+        return null;
+      }
+      return { entryPath: record.entryPath, page: record.page } satisfies ReadingPosition;
+    },
+    async saveReadingPosition(archivePath: string, position: ReadingPosition) {
+      const current = fingerprint(archives[archivePath]);
+      if (!current || !position.entryPath || !(position.page > 0)) {
+        throw new ArchiveError({ code: 'io_error', message: '읽던 위치를 저장하지 못했습니다.' });
+      }
+      const positions = loadStoredPositions();
+      positions[archivePath.toLowerCase()] = {
+        archiveSize: current.archiveSize,
+        archiveModifiedMs: current.archiveModifiedMs,
+        entryPath: position.entryPath,
+        page: position.page,
+      };
+      writeStoredPositions(positions);
     },
     async revealFolder(path: string) {
       window.__DOLEUN_FAKE_REVEALED__ = window.__DOLEUN_FAKE_REVEALED__ ?? [];

@@ -1,6 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
+import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow';
 import { open } from '@tauri-apps/plugin-dialog';
 import {
   ArchiveError,
@@ -10,11 +11,16 @@ import {
   type ArchiveListing,
   type ConflictPrompt,
   type ConflictResolution,
+  type CreateProgress,
+  type CreateResult,
+  type CreateZipRequest,
   type ErrorCode,
   type ExtractProgress,
   type ExtractRequest,
   type ExtractResult,
   type Gateway,
+  type PathInfo,
+  type ReadingPosition,
 } from './contract';
 
 function isErrorCode(value: unknown): value is ErrorCode {
@@ -103,6 +109,51 @@ export function createTauriGateway(): Gateway {
     },
     async cancelExtract(jobId: string) {
       await invokeOrThrow<void>('cancel_extract', { jobId });
+    },
+    async createZip(
+      request: CreateZipRequest,
+      onProgress?: (progress: CreateProgress) => void,
+      onConflict?: (prompt: ConflictPrompt) => void,
+    ) {
+      const unlisteners: UnlistenFn[] = [];
+      if (onProgress) {
+        unlisteners.push(
+          await listen<CreateProgress>('create-progress', (event) => {
+            if (event.payload.jobId === request.jobId) onProgress(event.payload);
+          }),
+        );
+      }
+      if (onConflict) {
+        unlisteners.push(
+          await listen<ConflictPrompt>('create-conflict', (event) => {
+            if (event.payload.jobId === request.jobId) onConflict(event.payload);
+          }),
+        );
+      }
+      try {
+        return await invokeOrThrow<CreateResult>('create_zip', { request });
+      } finally {
+        for (const unlisten of unlisteners) unlisten();
+      }
+    },
+    async cancelCreate(jobId: string) {
+      await invokeOrThrow<void>('cancel_create', { jobId });
+    },
+    async inspectPaths(paths: string[]) {
+      return invokeOrThrow<PathInfo[]>('inspect_paths', { paths });
+    },
+    async onFileDrop(listener: (paths: string[]) => void) {
+      return getCurrentWebviewWindow().onDragDropEvent((event) => {
+        if (event.payload.type === 'drop') listener(event.payload.paths);
+      });
+    },
+    async getReadingPosition(archivePath: string) {
+      return invokeOrThrow<ReadingPosition | null>('get_reading_position', {
+        path: archivePath,
+      });
+    },
+    async saveReadingPosition(archivePath: string, position: ReadingPosition) {
+      await invokeOrThrow<void>('save_reading_position', { path: archivePath, position });
     },
     async revealFolder(path: string) {
       await invokeOrThrow<void>('reveal_folder', { path });

@@ -81,9 +81,46 @@ export type ThemePreference = 'system' | 'light' | 'dark';
 
 export type CompletionAction = 'show_completion' | 'open_folder' | 'close_silently';
 
+export type DoublePageDirection = 'left_to_right' | 'right_to_left';
+
 export interface AppSettings {
   theme: ThemePreference;
   completionAction: CompletionAction;
+  doublePageDirection: DoublePageDirection;
+}
+
+export interface ReadingPosition {
+  entryPath: string;
+  page: number;
+}
+
+export interface PathInfo {
+  path: string;
+  name: string;
+  isDir: boolean;
+}
+
+export interface CreateZipRequest {
+  jobId: string;
+  outputPath: string;
+  sources: string[];
+  password?: string | null;
+}
+
+export interface CreateProgress {
+  jobId: string;
+  completed: number;
+  total: number;
+  currentEntry: string | null;
+}
+
+export type CreateStatus = 'completed' | 'cancelled' | 'failed';
+
+export interface CreateResult {
+  outputPath: string;
+  addedCount: number;
+  status: CreateStatus;
+  error?: ArchiveErrorPayload | null;
 }
 
 export interface Gateway {
@@ -98,6 +135,16 @@ export interface Gateway {
   ): Promise<ExtractResult>;
   resolveConflict(jobId: string, resolution: ConflictResolution): Promise<void>;
   cancelExtract(jobId: string): Promise<void>;
+  createZip(
+    request: CreateZipRequest,
+    onProgress?: (progress: CreateProgress) => void,
+    onConflict?: (prompt: ConflictPrompt) => void,
+  ): Promise<CreateResult>;
+  cancelCreate(jobId: string): Promise<void>;
+  inspectPaths(paths: string[]): Promise<PathInfo[]>;
+  onFileDrop(listener: (paths: string[]) => void): Promise<() => void>;
+  getReadingPosition(archivePath: string): Promise<ReadingPosition | null>;
+  saveReadingPosition(archivePath: string, position: ReadingPosition): Promise<void>;
   revealFolder(path: string): Promise<void>;
   getSettings(): Promise<AppSettings>;
   saveSettings(settings: AppSettings): Promise<AppSettings>;

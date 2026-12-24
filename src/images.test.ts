@@ -35,15 +35,31 @@ describe('image formats', () => {
 describe('settings normalization', () => {
   it('defaults unknown or missing values', () => {
     expect(normalizeSettings(null)).toEqual(DEFAULT_SETTINGS);
-    expect(normalizeSettings({ theme: 'purple', completionAction: 'explode' })).toEqual(
-      DEFAULT_SETTINGS,
-    );
+    expect(
+      normalizeSettings({
+        theme: 'purple',
+        completionAction: 'explode',
+        doublePageDirection: 'diagonal',
+      }),
+    ).toEqual(DEFAULT_SETTINGS);
   });
 
-  it('keeps valid theme and completion action values', () => {
+  it('keeps valid theme, completion action, and double-page direction values', () => {
+    expect(
+      normalizeSettings({
+        theme: 'dark',
+        completionAction: 'open_folder',
+        doublePageDirection: 'right_to_left',
+      }),
+    ).toEqual({
+      theme: 'dark',
+      completionAction: 'open_folder',
+      doublePageDirection: 'right_to_left',
+    });
     expect(normalizeSettings({ theme: 'dark', completionAction: 'open_folder' })).toEqual({
       theme: 'dark',
       completionAction: 'open_folder',
+      doublePageDirection: 'left_to_right',
     });
   });
 });

@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from 'react';
-import type { Gateway } from './contract';
+import { useEffect, useRef, useState, type RefObject } from 'react';
+import type { DoublePageDirection, Gateway } from './contract';
 import { imageMimeType } from './images';
 
 export interface ViewerImage {
@@ -13,34 +13,44 @@ interface ViewerProps {
   password: string | null;
   images: ViewerImage[];
   startIndex: number;
+  doublePageDirection: DoublePageDirection;
   onClose: () => void;
+  onPositionChange?: (position: { entryPath: string; page: number }) => void;
 }
 
 type FitMode = 'width' | 'height';
+type ViewMode = 'single' | 'double' | 'vertical';
 
 function shiftIndex(current: number, delta: number, total: number): number {
   if (total <= 0) return 0;
   return Math.min(Math.max(0, current + delta), total - 1);
 }
 
-export function Viewer({
+function clampIndex(current: number, total: number): number {
+  if (total <= 0) return 0;
+  return Math.min(Math.max(0, current), total - 1);
+}
+
+interface ViewerPageProps {
+  gateway: Gateway;
+  archivePath: string;
+  password: string | null;
+  image: ViewerImage;
+  fitMode: FitMode;
+  cacheRef: RefObject<Map<string, Promise<Uint8Array>>>;
+}
+
+function ViewerPage({
   gateway,
   archivePath,
   password,
-  images,
-  startIndex,
-  onClose,
-}: ViewerProps) {
-  const [index, setIndex] = useState(startIndex);
+  image,
+  fitMode,
+  cacheRef,
+}: ViewerPageProps) {
   const [imageUrl, setImageUrl] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [fitMode, setFitMode] = useState<FitMode>('width');
-  const [fullscreen, setFullscreen] = useState(false);
-  const containerRef = useRef<HTMLElement | null>(null);
-  const pendingRef = useRef<{ key: string; promise: Promise<Uint8Array> } | null>(null);
-
-  const current = images[index];
 
   useEffect(() => {
     let cancelled = false;
@@ -48,32 +58,27 @@ export function Viewer({
     setLoading(true);
     setLoadError(null);
     setImageUrl(null);
-    if (!current) {
-      setLoading(false);
-      return;
-    }
-    const requestKey = `${archivePath}\u0000${current.path}\u0000${password ?? ''}`;
-    let request: Promise<Uint8Array>;
-    if (pendingRef.current?.key === requestKey) {
-      request = pendingRef.current.promise;
-    } else {
-      request = gateway.readArchiveEntry(archivePath, current.path, password ?? undefined);
-      pendingRef.current = { key: requestKey, promise: request };
+    const requestKey = `${archivePath}\u0000${image.path}\u0000${password ?? ''}`;
+    const cache = cacheRef.current;
+    let request = cache.get(requestKey);
+    if (!request) {
+      request = gateway.readArchiveEntry(archivePath, image.path, password ?? undefined);
+      cache.set(requestKey, request);
     }
     request
       .then((bytes) => {
         if (cancelled) return;
         const data = new Uint8Array(bytes.byteLength);
         data.set(bytes);
-        const blob = new Blob([data], { type: imageMimeType(current.name) });
+        const blob = new Blob([data], { type: imageMimeType(image.name) });
         objectUrl = URL.createObjectURL(blob);
         setImageUrl(objectUrl);
         setLoading(false);
       })
       .catch((caught: unknown) => {
         if (cancelled) return;
-        if (pendingRef.current?.promise === request) {
-          pendingRef.current = null;
+        if (cache.get(requestKey) === request) {
+          cache.delete(requestKey);
         }
         setLoadError(caught instanceof Error ? caught.message : '이미지를 읽지 못했습니다.');
         setLoading(false);
@@ -82,29 +87,144 @@ export function Viewer({
       cancelled = true;
       if (objectUrl !== null) URL.revokeObjectURL(objectUrl);
     };
-  }, [archivePath, current, gateway, password]);
+  }, [archivePath, cacheRef, gateway, image.name, image.path, password]);
+
+  return (
+    <>
+      {loading && <p className="viewer-status">불러오는 중…</p>}
+      {!loading && loadError !== null && (
+        <p className="viewer-status viewer-error" role="alert">
+          {loadError}
+        </p>
+      )}
+      {!loading && loadError === null && imageUrl !== null && (
+        <img
+          className="viewer-image"
+          data-fit={fitMode}
+          src={imageUrl}
+          alt={image.name}
+          onError={() => setLoadError('이미지를 표시하지 못했습니다.')}
+        />
+      )}
+    </>
+  );
+}
+
+export function Viewer({
+  gateway,
+  archivePath,
+  password,
+  images,
+  startIndex,
+  doublePageDirection,
+  onClose,
+  onPositionChange,
+}: ViewerProps) {
+  const [index, setIndex] = useState(() => clampIndex(startIndex, images.length));
+  const [mode, setMode] = useState<ViewMode>('single');
+  const [fitMode, setFitMode] = useState<FitMode>('width');
+  const [fullscreen, setFullscreen] = useState(false);
+  const containerRef = useRef<HTMLElement | null>(null);
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const cacheRef = useRef<Map<string, Promise<Uint8Array>>>(new Map());
+  const positionCallbackRef = useRef(onPositionChange);
+  positionCallbackRef.current = onPositionChange;
+
+  const current = images[index];
+  const spreadStart = mode === 'double' ? index - (index % 2) : index;
+  const lastSpreadStart = Math.max(0, Math.floor((images.length - 1) / 2) * 2);
+  const spreadImages =
+    mode === 'double'
+      ? [images[spreadStart], images[spreadStart + 1]].filter(
+          (image): image is ViewerImage => image !== undefined,
+        )
+      : [];
+
+  useEffect(() => {
+    if (!current) return;
+    positionCallbackRef.current?.({ entryPath: current.path, page: index + 1 });
+  }, [current, index]);
+
+  useEffect(() => {
+    if (mode !== 'vertical') return;
+    const container = scrollRef.current;
+    if (!container) return;
+    const target = container.querySelector<HTMLElement>(`[data-page-index="${index}"]`);
+    if (!target) return;
+    const delta = target.getBoundingClientRect().top - container.getBoundingClientRect().top;
+    container.scrollTop += delta;
+  }, [mode]);
+
+  function changeMode(next: ViewMode) {
+    if (next === mode) return;
+    if (next === 'double') {
+      setIndex((value) => value - (value % 2));
+    }
+    setMode(next);
+  }
 
   function goPrevious() {
-    setIndex((value) => shiftIndex(value, -1, images.length));
+    setIndex((value) => {
+      if (mode === 'double') {
+        const start = value - (value % 2);
+        return Math.max(0, start - 2);
+      }
+      return shiftIndex(value, -1, images.length);
+    });
   }
 
   function goNext() {
-    setIndex((value) => shiftIndex(value, 1, images.length));
+    setIndex((value) => {
+      if (mode === 'double') {
+        const start = value - (value % 2);
+        return Math.min(lastSpreadStart, start + 2);
+      }
+      return shiftIndex(value, 1, images.length);
+    });
   }
 
   useEffect(() => {
     function handleKeyDown(event: KeyboardEvent) {
-      if (event.key === 'ArrowLeft') {
-        event.preventDefault();
-        setIndex((value) => shiftIndex(value, -1, images.length));
-      } else if (event.key === 'ArrowRight') {
-        event.preventDefault();
-        setIndex((value) => shiftIndex(value, 1, images.length));
+      if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+      if (mode === 'vertical') return;
+      event.preventDefault();
+      if (mode === 'double' && doublePageDirection === 'right_to_left') {
+        if (event.key === 'ArrowLeft') goNext();
+        else goPrevious();
+      } else if (event.key === 'ArrowLeft') {
+        goPrevious();
+      } else {
+        goNext();
       }
     }
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [images.length]);
+  });
+
+  function handleScroll() {
+    if (mode !== 'vertical') return;
+    const container = scrollRef.current;
+    if (!container) return;
+    const pages = container.querySelectorAll<HTMLElement>('[data-page-index]');
+    if (pages.length === 0) return;
+    const containerRect = container.getBoundingClientRect();
+    const viewportCenter = containerRect.top + containerRect.height / 2;
+    let bestIndex = index;
+    let bestDistance = Number.POSITIVE_INFINITY;
+    pages.forEach((page, fallbackIndex) => {
+      const rect = page.getBoundingClientRect();
+      const center = (rect.top + rect.bottom) / 2;
+      const distance = Math.abs(center - viewportCenter);
+      if (distance < bestDistance) {
+        bestDistance = distance;
+        const raw = Number(page.dataset.pageIndex);
+        bestIndex = Number.isFinite(raw) ? raw : fallbackIndex;
+      }
+    });
+    if (bestIndex !== index) {
+      setIndex(bestIndex);
+    }
+  }
 
   useEffect(() => {
     function handleFullscreenChange() {
@@ -140,6 +260,23 @@ export function Viewer({
     }
   }
 
+  let pageLabel = `${images.length === 0 ? 0 : index + 1} / ${images.length}`;
+  if (mode === 'double' && images.length > 0) {
+    const start = spreadStart;
+    const end = Math.min(start + 2, images.length);
+    pageLabel =
+      start + 1 === end
+        ? `${end} / ${images.length}`
+        : `${start + 1}-${end} / ${images.length}`;
+  }
+
+  const previousDisabled =
+    mode === 'double' ? spreadStart === 0 : index === 0 || images.length === 0;
+  const nextDisabled =
+    mode === 'double'
+      ? spreadStart >= lastSpreadStart || images.length === 0
+      : index === images.length - 1 || images.length === 0;
+
   return (
     <section ref={containerRef} className="viewer" aria-label="내부 뷰어">
       <header className="viewer-bar">
@@ -148,11 +285,35 @@ export function Viewer({
         </button>
         <div className="viewer-info">
           <span className="viewer-page" aria-label="페이지 위치">
-            {index + 1} / {images.length}
+            {pageLabel}
           </span>
           <span className="viewer-name">{current?.name}</span>
         </div>
         <div className="viewer-actions">
+          <button
+            type="button"
+            className="topbar-action"
+            aria-pressed={mode === 'single'}
+            onClick={() => changeMode('single')}
+          >
+            한 장 보기
+          </button>
+          <button
+            type="button"
+            className="topbar-action"
+            aria-pressed={mode === 'double'}
+            onClick={() => changeMode('double')}
+          >
+            두 장 보기
+          </button>
+          <button
+            type="button"
+            className="topbar-action"
+            aria-pressed={mode === 'vertical'}
+            onClick={() => changeMode('vertical')}
+          >
+            세로 스크롤
+          </button>
           <button
             type="button"
             className="topbar-action"
@@ -175,43 +336,77 @@ export function Viewer({
         </div>
       </header>
 
-      <div className="viewer-stage">
-        <button
-          type="button"
-          className="viewer-nav viewer-prev"
-          aria-label="이전 이미지"
-          onClick={goPrevious}
-          disabled={index === 0}
-        >
-          ‹
-        </button>
-        <div className="viewer-frame">
-          {loading && <p className="viewer-status">불러오는 중…</p>}
-          {!loading && loadError !== null && (
-            <p className="viewer-status viewer-error" role="alert">
-              {loadError}
-            </p>
-          )}
-          {!loading && loadError === null && imageUrl !== null && current && (
-            <img
-              className="viewer-image"
-              data-fit={fitMode}
-              src={imageUrl}
-              alt={current.name}
-              onError={() => setLoadError('이미지를 표시하지 못했습니다.')}
-            />
-          )}
+      {mode === 'vertical' ? (
+        <div className="viewer-stage" data-mode="vertical">
+          <div
+            ref={scrollRef}
+            className="viewer-scroll"
+            aria-label="세로 연속 스크롤"
+            onScroll={handleScroll}
+          >
+            {images.map((image, pageIndex) => (
+              <div key={image.path} className="viewer-scroll-page" data-page-index={pageIndex}>
+                <ViewerPage
+                  gateway={gateway}
+                  archivePath={archivePath}
+                  password={password}
+                  image={image}
+                  fitMode={fitMode}
+                  cacheRef={cacheRef}
+                />
+              </div>
+            ))}
+          </div>
         </div>
-        <button
-          type="button"
-          className="viewer-nav viewer-next"
-          aria-label="다음 이미지"
-          onClick={goNext}
-          disabled={index === images.length - 1}
-        >
-          ›
-        </button>
-      </div>
+      ) : (
+        <div className="viewer-stage" data-mode={mode}>
+          <button
+            type="button"
+            className="viewer-nav viewer-prev"
+            aria-label="이전 이미지"
+            onClick={goPrevious}
+            disabled={previousDisabled}
+          >
+            ‹
+          </button>
+          <div className="viewer-frame">
+            {mode === 'double' ? (
+              <div className="viewer-spread" data-direction={doublePageDirection}>
+                {spreadImages.map((image) => (
+                  <div key={image.path} className="viewer-slot">
+                    <ViewerPage
+                      gateway={gateway}
+                      archivePath={archivePath}
+                      password={password}
+                      image={image}
+                      fitMode={fitMode}
+                      cacheRef={cacheRef}
+                    />
+                  </div>
+                ))}
+              </div>
+            ) : current ? (
+              <ViewerPage
+                gateway={gateway}
+                archivePath={archivePath}
+                password={password}
+                image={current}
+                fitMode={fitMode}
+                cacheRef={cacheRef}
+              />
+            ) : null}
+          </div>
+          <button
+            type="button"
+            className="viewer-nav viewer-next"
+            aria-label="다음 이미지"
+            onClick={goNext}
+            disabled={nextDisabled}
+          >
+            ›
+          </button>
+        </div>
+      )}
     </section>
   );
 }

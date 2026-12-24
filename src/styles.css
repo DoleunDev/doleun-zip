@@ -151,6 +151,54 @@ button {
   font-size: 14px;
 }
 
+.home-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+
+.continue-row {
+  margin-bottom: 12px;
+}
+
+.selection-panel {
+  padding: 24px;
+}
+
+.selection-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 12px;
+}
+
+.selection-header h1 {
+  margin: 0;
+  font-size: 22px;
+  line-height: 1.3;
+  font-weight: 700;
+}
+
+.selection-header p {
+  margin: 4px 0 0;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.selection-panel .entry-list {
+  padding: 0;
+}
+
+.zip-location {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+  word-break: break-all;
+}
+
 .primary-button {
   border: none;
   background: var(--accent);
@@ -670,6 +718,70 @@ button {
   display: flex;
   align-items: center;
   justify-content: center;
+}
+
+.viewer-spread {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+
+.viewer-spread[data-direction='right_to_left'] {
+  flex-direction: row-reverse;
+}
+
+.viewer-slot {
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.viewer-slot .viewer-image[data-fit='height'] {
+  max-width: 100%;
+  max-height: 100%;
+  height: auto;
+  width: auto;
+}
+
+.viewer-stage[data-mode='vertical'] {
+  padding: 0;
+  gap: 0;
+}
+
+.viewer-scroll {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+}
+
+.viewer-scroll-page {
+  width: 100%;
+  max-width: 860px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.viewer-scroll-page .viewer-image,
+.viewer-scroll-page .viewer-image[data-fit='height'] {
+  width: 100%;
+  max-width: 100%;
+  height: auto;
+  max-height: none;
 }
 
 .viewer-status {

@@ -1,20 +1,34 @@
-import { Fragment, useEffect, useMemo, useState } from 'react';
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArchiveError,
   type AppSettings,
   type ArchiveEntry,
   type ConflictAction,
   type ConflictPrompt,
+  type CreateProgress,
+  type CreateResult,
+  type CreateZipRequest,
   type ExtractProgress,
   type ExtractResult,
   type Gateway,
+  type ReadingPosition,
 } from './contract';
-import { archiveDisplayName, defaultExtractDestination, formatSize } from './format';
+import {
+  archiveDisplayName,
+  defaultExtractDestination,
+  directoryName,
+  fileStem,
+  formatSize,
+  isArchiveName,
+  joinPath,
+  parentFolderName,
+} from './format';
 import { listChildren, type FolderChild } from './folderView';
 import { isImageName } from './images';
 import {
   COMPLETION_OPTIONS,
   DEFAULT_SETTINGS,
+  DOUBLE_PAGE_DIRECTION_OPTIONS,
   THEME_OPTIONS,
   normalizeSettings,
 } from './settings';
@@ -40,6 +54,19 @@ interface ArchiveView {
 
 interface ActiveJob {
   jobId: string;
+}
+
+interface ZipDraft {
+  sources: string[];
+  parentDir: string;
+  defaultName: string;
+}
+
+interface ContinueTarget {
+  dir: string[];
+  images: ViewerImage[];
+  startIndex: number;
+  page: number;
 }
 
 type PasswordPrompt =
@@ -68,6 +95,27 @@ function isPasswordError(caught: unknown): caught is ArchiveError {
   );
 }
 
+function resolveContinueTarget(
+  entries: ArchiveEntry[],
+  position: ReadingPosition | null,
+): ContinueTarget | null {
+  if (!position || position.entryPath.length === 0) return null;
+  const segments = position.entryPath.split('/').filter(Boolean);
+  if (segments.length === 0) return null;
+  const dir = segments.slice(0, -1);
+  const images = listChildren(entries, dir)
+    .filter((child) => !child.isDir && isImageName(child.name))
+    .map((child) => ({ path: child.path, name: child.name }));
+  const startIndex = images.findIndex((image) => image.path === position.entryPath);
+  if (startIndex < 0) return null;
+  return { dir, images, startIndex, page: startIndex + 1 };
+}
+
+function revealTargetForOutput(outputPath: string): string {
+  const dir = directoryName(outputPath).replace(/[\\/]+$/, '');
+  return dir.length > 0 ? dir : outputPath;
+}
+
 export function App({ gateway, initialSettings }: AppProps) {
   const [archive, setArchive] = useState<ArchiveView | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -89,10 +137,26 @@ export function App({ gateway, initialSettings }: AppProps) {
   const [applyToAll, setApplyToAll] = useState(false);
   const [resolvingConflict, setResolvingConflict] = useState(false);
   const [archivePassword, setArchivePassword] = useState<string | null>(null);
+  const [readingPosition, setReadingPosition] = useState<ReadingPosition | null>(null);
+  const [droppedArchives, setDroppedArchives] = useState<string[] | null>(null);
   const [passwordPrompt, setPasswordPrompt] = useState<PasswordPrompt | null>(null);
   const [passwordInput, setPasswordInput] = useState('');
   const [passwordError, setPasswordError] = useState<string | null>(null);
   const [passwordBusy, setPasswordBusy] = useState(false);
+  const [zipDraft, setZipDraft] = useState<ZipDraft | null>(null);
+  const [zipName, setZipName] = useState('');
+  const [zipPassword, setZipPassword] = useState('');
+  const [zipPasswordConfirm, setZipPasswordConfirm] = useState('');
+  const [zipError, setZipError] = useState<string | null>(null);
+  const [createJob, setCreateJob] = useState<ActiveJob | null>(null);
+  const [createProgress, setCreateProgress] = useState<CreateProgress | null>(null);
+  const [createCompletion, setCreateCompletion] = useState<CreateResult | null>(null);
+  const [createCancelling, setCreateCancelling] = useState(false);
+  const [createConflictPrompt, setCreateConflictPrompt] = useState<ConflictPrompt | null>(null);
+  const [resolvingCreateConflict, setResolvingCreateConflict] = useState(false);
+
+  const archivePathRef = useRef<string | null>(null);
+  const dropHandlerRef = useRef<(paths: string[]) => void>(() => undefined);
 
   useEffect(() => {
     setTheme(applyThemePreference(settings.theme));
@@ -111,16 +175,36 @@ export function App({ gateway, initialSettings }: AppProps) {
     return undefined;
   }, [settings.theme]);
 
+  useEffect(() => {
+    let cancelled = false;
+    let unsubscribe: (() => void) | null = null;
+    gateway
+      .onFileDrop((paths) => dropHandlerRef.current(paths))
+      .then((off) => {
+        if (cancelled) off();
+        else unsubscribe = off;
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+      unsubscribe?.();
+    };
+  }, [gateway]);
+
   const archiveName = archive ? archiveDisplayName(archive.path) : null;
   const children = useMemo(
     () => (archive ? listChildren(archive.entries, archive.currentDir) : []),
     [archive],
   );
+  const continueTarget = useMemo(
+    () => (archive ? resolveContinueTarget(archive.entries, readingPosition) : null),
+    [archive, readingPosition],
+  );
 
-  function showPasswordPrompt(prompt: PasswordPrompt, error: string | null) {
+  function showPasswordPrompt(prompt: PasswordPrompt, errorText: string | null) {
     setPasswordPrompt(prompt);
     setPasswordInput('');
-    setPasswordError(error);
+    setPasswordError(errorText);
     setPasswordBusy(false);
   }
 
@@ -144,40 +228,75 @@ export function App({ gateway, initialSettings }: AppProps) {
     }
   }
 
-  async function handleOpen() {
+  function loadReadingPosition(path: string) {
+    gateway
+      .getReadingPosition(path)
+      .then((position) => {
+        if (archivePathRef.current === path) setReadingPosition(position);
+      })
+      .catch(() => {
+        if (archivePathRef.current === path) setReadingPosition(null);
+      });
+  }
+
+  function applyOpenedArchive(path: string, entries: ArchiveEntry[], password: string | null) {
+    archivePathRef.current = path;
+    setArchive(createArchiveView(path, entries));
+    setArchivePassword(password);
+    setCompletion(null);
+    setCreateCompletion(null);
+    setDroppedArchives(null);
+    setReadingPosition(null);
+    loadReadingPosition(path);
+  }
+
+  async function openArchivePath(path: string) {
     setError(null);
     setNotice(null);
     setViewer(null);
     setScreen('main');
-    setBusy(true);
-    let picked: string | null = null;
+    setDroppedArchives(null);
     try {
-      picked = await gateway.pickArchive();
-      if (picked === null) return;
-      const listing = await gateway.listArchive(picked);
+      const listing = await gateway.listArchive(path);
       if (listing.passwordRequired) {
+        archivePathRef.current = null;
         setArchive(null);
         setCompletion(null);
         setArchivePassword(null);
-        showPasswordPrompt({ kind: 'open', path: picked }, null);
+        setReadingPosition(null);
+        showPasswordPrompt({ kind: 'open', path }, null);
         return;
       }
-      setArchive(createArchiveView(picked, listing.entries));
-      setArchivePassword(null);
-      setCompletion(null);
+      applyOpenedArchive(path, listing.entries, null);
       closePasswordPrompt();
     } catch (caught) {
+      archivePathRef.current = null;
       setArchive(null);
       setCompletion(null);
       setArchivePassword(null);
-      if (picked !== null && isPasswordError(caught)) {
+      setReadingPosition(null);
+      if (isPasswordError(caught)) {
         showPasswordPrompt(
-          { kind: 'open', path: picked },
+          { kind: 'open', path },
           errorMessage(caught, '비밀번호를 입력해 주세요.'),
         );
         return;
       }
       setError(errorMessage(caught, '파일을 열지 못했습니다.'));
+    }
+  }
+
+  async function handleOpen() {
+    setError(null);
+    setNotice(null);
+    setViewer(null);
+    setScreen('main');
+    setDroppedArchives(null);
+    setBusy(true);
+    try {
+      const picked = await gateway.pickArchive();
+      if (picked === null) return;
+      await openArchivePath(picked);
     } finally {
       setBusy(false);
     }
@@ -197,9 +316,7 @@ export function App({ gateway, initialSettings }: AppProps) {
     try {
       if (prompt.kind === 'open') {
         const listing = await gateway.listArchive(prompt.path, password);
-        setArchive(createArchiveView(prompt.path, listing.entries));
-        setArchivePassword(password);
-        setCompletion(null);
+        applyOpenedArchive(prompt.path, listing.entries, password);
         setNotice(null);
         setScreen('main');
         closePasswordPrompt();
@@ -221,6 +338,11 @@ export function App({ gateway, initialSettings }: AppProps) {
     setResolvingConflict(false);
   }
 
+  function showCreateConflictPrompt(prompt: ConflictPrompt | null) {
+    setCreateConflictPrompt(prompt);
+    setResolvingCreateConflict(false);
+  }
+
   async function applyCompletionAction(result: ExtractResult) {
     if (result.status !== 'completed') {
       setCompletion(result);
@@ -234,6 +356,31 @@ export function App({ gateway, initialSettings }: AppProps) {
     if (settings.completionAction === 'open_folder') {
       try {
         await gateway.revealFolder(result.destination);
+      } catch (caught) {
+        setError(errorMessage(caught, '폴더를 열지 못했습니다.'));
+      }
+      return;
+    }
+    try {
+      await gateway.closeWindow();
+    } catch (caught) {
+      setError(errorMessage(caught, '창을 닫지 못했습니다.'));
+    }
+  }
+
+  async function applyCreateCompletionAction(result: CreateResult) {
+    if (result.status !== 'completed') {
+      setCreateCompletion(result);
+      return;
+    }
+    if (settings.completionAction === 'show_completion') {
+      setCreateCompletion(result);
+      return;
+    }
+    setCreateCompletion(null);
+    if (settings.completionAction === 'open_folder') {
+      try {
+        await gateway.revealFolder(revealTargetForOutput(result.outputPath));
       } catch (caught) {
         setError(errorMessage(caught, '폴더를 열지 못했습니다.'));
       }
@@ -340,6 +487,185 @@ export function App({ gateway, initialSettings }: AppProps) {
     }
   }
 
+  async function handleCreateReveal() {
+    if (!createCompletion) return;
+    try {
+      await gateway.revealFolder(revealTargetForOutput(createCompletion.outputPath));
+    } catch (caught) {
+      setError(errorMessage(caught, '폴더를 열지 못했습니다.'));
+    }
+  }
+
+  async function handleCancelCreate() {
+    if (!createJob || createCancelling) return;
+    setCreateCancelling(true);
+    try {
+      await gateway.cancelCreate(createJob.jobId);
+    } catch (caught) {
+      setCreateCancelling(false);
+      setError(errorMessage(caught, '취소하지 못했습니다.'));
+    }
+  }
+
+  async function handleResolveCreateConflict(action: ConflictAction) {
+    if (!createJob || !createConflictPrompt || resolvingCreateConflict) return;
+    setResolvingCreateConflict(true);
+    try {
+      await gateway.resolveConflict(createJob.jobId, { action, applyAll: false });
+    } catch (caught) {
+      setResolvingCreateConflict(false);
+      setError(errorMessage(caught, '충돌 처리 방법을 적용하지 못했습니다.'));
+    }
+  }
+
+  async function startCreateZip(request: CreateZipRequest) {
+    if (createJob !== null) return;
+    setError(null);
+    setNotice(null);
+    setCreateCompletion(null);
+    setCreateCancelling(false);
+    showCreateConflictPrompt(null);
+    setCreateJob({ jobId: request.jobId });
+    setCreateProgress({ jobId: request.jobId, completed: 0, total: 0, currentEntry: null });
+    try {
+      const result = await gateway.createZip(
+        request,
+        (update) => setCreateProgress(update),
+        (prompt) => showCreateConflictPrompt(prompt),
+      );
+      setCreateJob(null);
+      setCreateProgress(null);
+      await applyCreateCompletionAction(result);
+    } catch (caught) {
+      setCreateJob(null);
+      setCreateProgress(null);
+      setError(errorMessage(caught, '압축하지 못했습니다.'));
+    } finally {
+      showCreateConflictPrompt(null);
+    }
+  }
+
+  function openZipDialog(sources: string[], parentDir: string, defaultName: string) {
+    setZipDraft({ sources, parentDir, defaultName });
+    setZipName(defaultName);
+    setZipPassword('');
+    setZipPasswordConfirm('');
+    setZipError(null);
+    setViewer(null);
+    setScreen('main');
+    setDroppedArchives(null);
+  }
+
+  async function handleDroppedPaths(paths: string[]) {
+    if (paths.length === 0) return;
+    if (job !== null || createJob !== null) {
+      setError('다른 작업이 진행 중입니다.');
+      return;
+    }
+    setError(null);
+    setNotice(null);
+    try {
+      const infos = await gateway.inspectPaths(paths);
+      if (infos.length === 0) return;
+      const allArchives = infos.every((info) => !info.isDir && isArchiveName(info.name));
+      if (allArchives) {
+        if (infos.length === 1) {
+          await openArchivePath(infos[0].path);
+        } else {
+          setViewer(null);
+          setScreen('main');
+          setDroppedArchives(infos.map((info) => info.path));
+        }
+        return;
+      }
+      const first = infos[0];
+      let defaultName: string;
+      if (infos.length === 1 && first.isDir) {
+        defaultName = `${first.name}.zip`;
+      } else if (infos.length > 1) {
+        const parent = parentFolderName(first.path);
+        defaultName = `${parent || 'archive'}.zip`;
+      } else {
+        defaultName = `${fileStem(first.name)}.zip`;
+      }
+      openZipDialog(
+        infos.map((info) => info.path),
+        directoryName(first.path),
+        defaultName,
+      );
+    } catch (caught) {
+      setError(errorMessage(caught, '끌어다 놓은 항목을 읽지 못했습니다.'));
+    }
+  }
+
+  dropHandlerRef.current = (paths) => {
+    void handleDroppedPaths(paths);
+  };
+
+  async function handlePickFolderForZip() {
+    if (job !== null || createJob !== null) return;
+    setError(null);
+    setNotice(null);
+    try {
+      const folder = await gateway.pickFolder();
+      if (folder === null) return;
+      await handleDroppedPaths([folder]);
+    } catch (caught) {
+      setError(errorMessage(caught, '폴더를 선택하지 못했습니다.'));
+    }
+  }
+
+  function closeZipDialog() {
+    setZipDraft(null);
+    setZipName('');
+    setZipPassword('');
+    setZipPasswordConfirm('');
+    setZipError(null);
+  }
+
+  async function handleZipSubmit(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!zipDraft) return;
+    const trimmedName = zipName.trim();
+    if (
+      trimmedName.length === 0 ||
+      /[\\/]/.test(trimmedName) ||
+      trimmedName === '.' ||
+      trimmedName === '..'
+    ) {
+      setZipError('압축 파일 이름을 입력해 주세요.');
+      return;
+    }
+    const finalName = /\.zip$/i.test(trimmedName) ? trimmedName : `${trimmedName}.zip`;
+    if (zipPassword !== zipPasswordConfirm) {
+      setZipError('비밀번호가 일치하지 않습니다.');
+      return;
+    }
+    const outputPath = joinPath(zipDraft.parentDir, finalName);
+    const request: CreateZipRequest = {
+      jobId: createJobId(),
+      outputPath,
+      sources: [...zipDraft.sources],
+      password: zipPassword.length > 0 ? zipPassword : null,
+    };
+    closeZipDialog();
+    await startCreateZip(request);
+  }
+
+  function handleContinueReading() {
+    if (!archive || !continueTarget) return;
+    setArchive({ ...archive, currentDir: continueTarget.dir });
+    setNotice(null);
+    setError(null);
+    setViewer({ images: continueTarget.images, startIndex: continueTarget.startIndex });
+  }
+
+  function handleViewerPositionChange(position: ReadingPosition) {
+    if (!archive) return;
+    setReadingPosition(position);
+    gateway.saveReadingPosition(archive.path, position).catch(() => undefined);
+  }
+
   function enterFolder(child: FolderChild) {
     if (!archive) return;
     setArchive({
@@ -399,6 +725,108 @@ export function App({ gateway, initialSettings }: AppProps) {
     const nextTheme = resolved === 'dark' ? 'light' : 'dark';
     void updateSettings({ ...settings, theme: nextTheme });
   }
+
+  const createProgressContent =
+    createJob !== null ? (
+      <section className="status-card" aria-label="압축 진행">
+        <h1>압축하는 중</h1>
+        <p className="progress-count">
+          {createProgress ? `${createProgress.completed} / ${createProgress.total}` : '준비 중…'}
+        </p>
+        {createProgress && (
+          <div
+            className="progress-bar"
+            role="progressbar"
+            aria-label="압축 진행률"
+            aria-valuemin={0}
+            aria-valuemax={createProgress.total}
+            aria-valuenow={createProgress.completed}
+          >
+            <span
+              style={{
+                width: `${createProgress.total > 0 ? Math.round((createProgress.completed / createProgress.total) * 100) : 0}%`,
+              }}
+            />
+          </div>
+        )}
+        {createProgress?.currentEntry && (
+          <p className="progress-entry">{createProgress.currentEntry}</p>
+        )}
+        <button
+          type="button"
+          className="secondary-button"
+          onClick={handleCancelCreate}
+          disabled={createCancelling}
+        >
+          {createCancelling ? '취소 중…' : '취소'}
+        </button>
+      </section>
+    ) : createCompletion !== null ? (
+      <section className="status-card" aria-label="압축 결과">
+        <h1>{createCompletion.status === 'completed' ? '압축 완료' : '압축 중단됨'}</h1>
+        {createCompletion.status === 'completed' ? (
+          <p>{createCompletion.addedCount}개 항목을 압축했습니다.</p>
+        ) : createCompletion.status === 'cancelled' ? (
+          <p>중단됨: 압축 파일을 만들지 않았습니다.</p>
+        ) : (
+          <p>압축을 완료하지 못했습니다.</p>
+        )}
+        {createCompletion.status === 'failed' && createCompletion.error && (
+          <p className="completion-error" role="alert">
+            {createCompletion.error.message}
+          </p>
+        )}
+        <p className="completion-destination">위치: {createCompletion.outputPath}</p>
+        <div className="status-actions">
+          <button type="button" className="primary-button" onClick={handleCreateReveal}>
+            폴더 열기
+          </button>
+          <button
+            type="button"
+            className="secondary-button"
+            onClick={() => setCreateCompletion(null)}
+          >
+            목록으로
+          </button>
+        </div>
+      </section>
+    ) : null;
+
+  const droppedArchivesContent =
+    droppedArchives !== null ? (
+      <section className="panel selection-panel" aria-label="압축 파일 선택">
+        <div className="selection-header">
+          <div>
+            <h1>압축 파일 선택</h1>
+            <p>여러 압축 파일 중 열 파일을 골라 주세요.</p>
+          </div>
+          <button
+            type="button"
+            className="secondary-button"
+            onClick={() => setDroppedArchives(null)}
+          >
+            취소
+          </button>
+        </div>
+        <ul className="entry-list" aria-label="끌어다 놓은 압축 파일 목록">
+          {droppedArchives.map((path) => (
+            <li key={path} className="entry-item">
+              <button
+                type="button"
+                className="entry-row"
+                aria-label={archiveDisplayName(path)}
+                onClick={() => void openArchivePath(path)}
+              >
+                <span className="entry-icon" aria-hidden="true">
+                  ·
+                </span>
+                <span className="entry-name">{archiveDisplayName(path)}</span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      </section>
+    ) : null;
 
   const archiveContent = archive ? (
     job !== null ? (
@@ -540,6 +968,14 @@ export function App({ gateway, initialSettings }: AppProps) {
           ))}
         </nav>
 
+        {continueTarget !== null && (
+          <div className="continue-row">
+            <button type="button" className="primary-button" onClick={handleContinueReading}>
+              이어서 보기 ({continueTarget.page}쪽)
+            </button>
+          </div>
+        )}
+
         <div className="archive-actions">
           <button type="button" className="primary-button" onClick={handleExtractAll}>
             전체 풀기
@@ -599,11 +1035,28 @@ export function App({ gateway, initialSettings }: AppProps) {
     <section className="home-card" aria-label="시작">
       <h1>압축 파일 열기</h1>
       <p>컴퓨터에서 압축 파일을 골라 안에 든 항목을 확인하세요.</p>
-      <button type="button" className="primary-button" onClick={handleOpen} disabled={busy}>
-        {busy ? '여는 중…' : '압축 파일 열기'}
-      </button>
+      <div className="home-actions">
+        <button type="button" className="primary-button" onClick={handleOpen} disabled={busy}>
+          {busy ? '여는 중…' : '압축 파일 열기'}
+        </button>
+        <button
+          type="button"
+          className="secondary-button"
+          onClick={() => void handlePickFolderForZip()}
+          disabled={busy || createJob !== null}
+        >
+          ZIP으로 압축하기
+        </button>
+      </div>
     </section>
   );
+
+  const mainContent =
+    droppedArchivesContent !== null
+      ? droppedArchivesContent
+      : createJob !== null || createCompletion !== null
+        ? createProgressContent
+        : archiveContent;
 
   const settingsContent = (
     <section className="settings-card" aria-label="설정">
@@ -649,6 +1102,25 @@ export function App({ gateway, initialSettings }: AppProps) {
           ))}
         </div>
       </fieldset>
+      <fieldset className="settings-group">
+        <legend>두 장 보기 방향</legend>
+        <div className="settings-options">
+          {DOUBLE_PAGE_DIRECTION_OPTIONS.map((option) => (
+            <label key={option.value} className="settings-option">
+              <input
+                type="radio"
+                name="double-page-direction"
+                value={option.value}
+                checked={settings.doublePageDirection === option.value}
+                onChange={() =>
+                  void updateSettings({ ...settings, doublePageDirection: option.value })
+                }
+              />
+              <span>{option.label}</span>
+            </label>
+          ))}
+        </div>
+      </fieldset>
     </section>
   );
 
@@ -661,7 +1133,9 @@ export function App({ gateway, initialSettings }: AppProps) {
           password={archivePassword}
           images={viewer.images}
           startIndex={viewer.startIndex}
+          doublePageDirection={settings.doublePageDirection}
           onClose={() => setViewer(null)}
+          onPositionChange={handleViewerPositionChange}
         />
       </div>
     );
@@ -688,13 +1162,18 @@ export function App({ gateway, initialSettings }: AppProps) {
                 setScreen('settings');
                 setNotice(null);
               }}
-              disabled={job !== null}
+              disabled={job !== null || createJob !== null}
             >
               설정
             </button>
           )}
           {archive !== null && (
-            <button type="button" className="topbar-action" onClick={handleOpen} disabled={busy || job !== null}>
+            <button
+              type="button"
+              className="topbar-action"
+              onClick={handleOpen}
+              disabled={busy || job !== null || createJob !== null}
+            >
               다른 파일 열기
             </button>
           )}
@@ -715,10 +1194,114 @@ export function App({ gateway, initialSettings }: AppProps) {
                 {notice}
               </div>
             )}
-            {archiveContent}
+            {mainContent}
           </>
         )}
       </main>
+      {createProgressContent !== null && createConflictPrompt !== null && (
+        <div className="dialog-backdrop">
+          <section
+            className="conflict-dialog"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="create-conflict-title"
+          >
+            <h1 id="create-conflict-title">같은 이름의 ZIP 파일이 있습니다</h1>
+            <p>이미 같은 이름의 ZIP 파일이 있습니다. 어떻게 처리할지 선택해 주세요.</p>
+            <p className="conflict-name">
+              {archiveDisplayName(createConflictPrompt.conflicts[0] ?? '')}
+            </p>
+            <div className="dialog-actions">
+              <button
+                type="button"
+                className="primary-button"
+                onClick={() => void handleResolveCreateConflict('overwrite')}
+                disabled={resolvingCreateConflict}
+              >
+                덮어쓰기
+              </button>
+              <button
+                type="button"
+                className="secondary-button"
+                onClick={() => void handleResolveCreateConflict('rename')}
+                disabled={resolvingCreateConflict}
+              >
+                이름 바꿔 저장
+              </button>
+              <button
+                type="button"
+                className="secondary-button"
+                onClick={() => void handleCancelCreate()}
+                disabled={resolvingCreateConflict || createCancelling}
+              >
+                취소
+              </button>
+            </div>
+          </section>
+        </div>
+      )}
+      {zipDraft !== null && (
+        <div className="dialog-backdrop">
+          <section
+            className="conflict-dialog zip-dialog"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="zip-dialog-title"
+          >
+            <h1 id="zip-dialog-title">ZIP으로 압축하기</h1>
+            <p>압축 파일 이름과 선택적 비밀번호를 확인해 주세요.</p>
+            <form className="password-form" onSubmit={handleZipSubmit}>
+              <label className="password-label" htmlFor="zip-name">
+                압축 파일 이름
+              </label>
+              <input
+                id="zip-name"
+                className="password-input"
+                value={zipName}
+                onChange={(event) => setZipName(event.target.value)}
+                autoComplete="off"
+                autoFocus
+              />
+              <p className="zip-location">저장 위치: {zipDraft.parentDir}</p>
+              <label className="password-label" htmlFor="zip-password">
+                비밀번호 (선택)
+              </label>
+              <input
+                id="zip-password"
+                className="password-input"
+                type="password"
+                value={zipPassword}
+                onChange={(event) => setZipPassword(event.target.value)}
+                autoComplete="new-password"
+              />
+              <label className="password-label" htmlFor="zip-password-confirm">
+                비밀번호 확인
+              </label>
+              <input
+                id="zip-password-confirm"
+                className="password-input"
+                type="password"
+                value={zipPasswordConfirm}
+                onChange={(event) => setZipPasswordConfirm(event.target.value)}
+                autoComplete="new-password"
+              />
+              {zipError !== null && (
+                <p className="password-error" role="alert">
+                  {zipError}
+                </p>
+              )}
+              <div className="dialog-actions">
+                <button type="button" className="secondary-button" onClick={closeZipDialog}>
+                  취소
+                </button>
+                <button type="submit" className="primary-button">
+                  압축하기
+                </button>
+              </div>
+            </form>
+          </section>
+        </div>
+      )}
       {passwordPrompt !== null && (
         <div className="dialog-backdrop">
           <section

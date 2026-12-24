@@ -22,3 +22,37 @@ export function defaultExtractDestination(archivePath: string): string {
   }
   return `${directory}${stem}`;
 }
+
+export function directoryName(path: string): string {
+  const separator = Math.max(path.lastIndexOf('\\'), path.lastIndexOf('/'));
+  return separator >= 0 ? path.slice(0, separator + 1) : '';
+}
+
+export function parentFolderName(path: string): string {
+  const trimmed = path.replace(/[\\/]+$/, '');
+  const separator = Math.max(trimmed.lastIndexOf('\\'), trimmed.lastIndexOf('/'));
+  const parent = separator >= 0 ? trimmed.slice(0, separator) : '';
+  return archiveDisplayName(parent);
+}
+
+export function joinPath(directory: string, fileName: string): string {
+  if (directory.length === 0) return fileName;
+  if (directory.endsWith('\\') || directory.endsWith('/')) return `${directory}${fileName}`;
+  const separator = directory.includes('\\') ? '\\' : '/';
+  return `${directory}${separator}${fileName}`;
+}
+
+export function fileStem(fileName: string): string {
+  const lower = fileName.toLowerCase();
+  if (lower.endsWith('.tar.gz')) return fileName.slice(0, -7);
+  const dot = fileName.lastIndexOf('.');
+  return dot > 0 ? fileName.slice(0, dot) : fileName;
+}
+
+export function isArchiveName(name: string): boolean {
+  const lower = name.toLowerCase();
+  if (lower.endsWith('.tar.gz')) return true;
+  if (/\.(zip|7z|rar|tar|gz|z01|001)$/.test(lower)) return true;
+  if (/\.part\d+\.rar$/.test(lower)) return true;
+  return false;
+}

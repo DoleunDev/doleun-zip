@@ -9,8 +9,16 @@ use tauri::{Emitter, Manager};
 
 use crate::archive::{list_archive_entries, read_entry, ArchiveListing};
 use crate::conflict::{ConflictAction, ConflictResolution};
+use crate::create::{
+    create_zip_with_conflict, inspect_paths as inspect_path_infos, CreateResult, CreateZipRequest,
+    PathInfo,
+};
 use crate::error::AppError;
 use crate::extract::{extract_archive_with_conflict, ExtractRequest, ExtractResult};
+use crate::reading::{
+    load_reading_position, reading_positions_file, save_reading_position as store_reading_position,
+    ReadingPosition,
+};
 use crate::settings::{load_settings_from, save_settings_to, settings_file, Settings};
 
 struct Job {
@@ -128,6 +136,81 @@ pub fn save_settings(app: tauri::AppHandle, settings: Settings) -> Result<Settin
     let path = settings_path(&app)?;
     save_settings_to(&path, &settings)?;
     Ok(load_settings_from(&path))
+}
+
+fn reading_positions_path(app: &tauri::AppHandle) -> Result<PathBuf, AppError> {
+    let dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|_| AppError::io_error())?;
+    Ok(reading_positions_file(&dir))
+}
+
+#[tauri::command]
+pub fn get_reading_position(
+    app: tauri::AppHandle,
+    path: String,
+) -> Result<Option<ReadingPosition>, AppError> {
+    let file = reading_positions_path(&app)?;
+    Ok(load_reading_position(&file, Path::new(&path)))
+}
+
+#[tauri::command]
+pub fn save_reading_position(
+    app: tauri::AppHandle,
+    path: String,
+    position: ReadingPosition,
+) -> Result<(), AppError> {
+    let file = reading_positions_path(&app)?;
+    store_reading_position(&file, Path::new(&path), &position)
+}
+
+#[tauri::command]
+pub fn inspect_paths(paths: Vec<String>) -> Result<Vec<PathInfo>, AppError> {
+    inspect_path_infos(&paths)
+}
+
+#[tauri::command]
+pub async fn create_zip(
+    app: tauri::AppHandle,
+    jobs: tauri::State<'_, JobRegistry>,
+    request: CreateZipRequest,
+) -> Result<CreateResult, AppError> {
+    let registry = jobs.inner().clone();
+    let cancel = Arc::new(AtomicBool::new(false));
+    let (conflict_tx, conflict_rx) = mpsc::channel();
+    let job_id = request.job_id.clone();
+    registry.register(&job_id, cancel.clone(), conflict_tx);
+    let app_handle = app.clone();
+
+    let outcome = tauri::async_runtime::spawn_blocking(move || {
+        let cancel_for_conflict = cancel.clone();
+        create_zip_with_conflict(
+            &request,
+            cancel.as_ref(),
+            |progress| {
+                let _ = app_handle.emit("create-progress", progress);
+            },
+            |prompt| {
+                let _ = app_handle.emit("create-conflict", prompt);
+                Ok(wait_for_conflict(
+                    &conflict_rx,
+                    cancel_for_conflict.as_ref(),
+                ))
+            },
+        )
+    })
+    .await
+    .unwrap_or_else(|_| Err(AppError::extraction_failed()));
+
+    registry.unregister(&job_id);
+    outcome
+}
+
+#[tauri::command]
+pub fn cancel_create(jobs: tauri::State<'_, JobRegistry>, job_id: String) -> Result<(), AppError> {
+    jobs.cancel(&job_id);
+    Ok(())
 }
 
 #[tauri::command]

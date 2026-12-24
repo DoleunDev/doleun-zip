@@ -1,8 +1,14 @@
-import type { AppSettings, CompletionAction, ThemePreference } from './contract';
+import type {
+  AppSettings,
+  CompletionAction,
+  DoublePageDirection,
+  ThemePreference,
+} from './contract';
 
 export const DEFAULT_SETTINGS: AppSettings = {
   theme: 'system',
   completionAction: 'show_completion',
+  doublePageDirection: 'left_to_right',
 };
 
 export const THEME_OPTIONS: { value: ThemePreference; label: string }[] = [
@@ -17,6 +23,14 @@ export const COMPLETION_OPTIONS: { value: CompletionAction; label: string }[] = 
   { value: 'close_silently', label: '조용히 닫기' },
 ];
 
+export const DOUBLE_PAGE_DIRECTION_OPTIONS: {
+  value: DoublePageDirection;
+  label: string;
+}[] = [
+  { value: 'left_to_right', label: '왼쪽 → 오른쪽' },
+  { value: 'right_to_left', label: '오른쪽 → 왼쪽 (일본 만화)' },
+];
+
 function isThemePreference(value: unknown): value is ThemePreference {
   return value === 'system' || value === 'light' || value === 'dark';
 }
@@ -25,13 +39,24 @@ function isCompletionAction(value: unknown): value is CompletionAction {
   return value === 'show_completion' || value === 'open_folder' || value === 'close_silently';
 }
 
+function isDoublePageDirection(value: unknown): value is DoublePageDirection {
+  return value === 'left_to_right' || value === 'right_to_left';
+}
+
 export function normalizeSettings(value: unknown): AppSettings {
   if (typeof value !== 'object' || value === null) return { ...DEFAULT_SETTINGS };
-  const candidate = value as { theme?: unknown; completionAction?: unknown };
+  const candidate = value as {
+    theme?: unknown;
+    completionAction?: unknown;
+    doublePageDirection?: unknown;
+  };
   return {
     theme: isThemePreference(candidate.theme) ? candidate.theme : DEFAULT_SETTINGS.theme,
     completionAction: isCompletionAction(candidate.completionAction)
       ? candidate.completionAction
       : DEFAULT_SETTINGS.completionAction,
+    doublePageDirection: isDoublePageDirection(candidate.doublePageDirection)
+      ? candidate.doublePageDirection
+      : DEFAULT_SETTINGS.doublePageDirection,
   };
 }

@@ -23,11 +23,20 @@ pub enum CompletionAction {
     CloseSilently,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum DoublePageDirection {
+    #[default]
+    LeftToRight,
+    RightToLeft,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Settings {
     pub theme: ThemePreference,
     pub completion_action: CompletionAction,
+    pub double_page_direction: DoublePageDirection,
 }
 
 pub fn settings_file(app_data_dir: &Path) -> PathBuf {
@@ -36,6 +45,7 @@ pub fn settings_file(app_data_dir: &Path) -> PathBuf {
 
 const THEME_KEY: &str = "theme";
 const COMPLETION_ACTION_KEY: &str = "completionAction";
+const DOUBLE_PAGE_DIRECTION_KEY: &str = "doublePageDirection";
 
 /// 저장 파일이 없거나 일부 설정 값이 없거나 손상되어도 기본값으로 안전하게 읽는다.
 /// 이후 추가되는 설정 키는 같은 JSON 객체에 늘려 간다.
@@ -60,6 +70,11 @@ pub fn load_settings_from(path: &Path) -> Settings {
             settings.completion_action = parsed;
         }
     }
+    if let Some(direction) = object.get(DOUBLE_PAGE_DIRECTION_KEY) {
+        if let Ok(parsed) = serde_json::from_value::<DoublePageDirection>(direction.clone()) {
+            settings.double_page_direction = parsed;
+        }
+    }
     settings
 }
 
@@ -78,6 +93,10 @@ pub fn save_settings_to(path: &Path, settings: &Settings) -> Result<(), AppError
         COMPLETION_ACTION_KEY.to_string(),
         serde_json::to_value(settings.completion_action).map_err(|_| AppError::io_error())?,
     );
+    object.insert(
+        DOUBLE_PAGE_DIRECTION_KEY.to_string(),
+        serde_json::to_value(settings.double_page_direction).map_err(|_| AppError::io_error())?,
+    );
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|_| AppError::io_error())?;
     }
@@ -95,5 +114,9 @@ mod tests {
         let settings = Settings::default();
         assert_eq!(settings.theme, ThemePreference::System);
         assert_eq!(settings.completion_action, CompletionAction::ShowCompletion);
+        assert_eq!(
+            settings.double_page_direction,
+            DoublePageDirection::LeftToRight
+        );
     }
 }
