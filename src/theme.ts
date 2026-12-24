@@ -34,3 +34,14 @@ export function applyThemePreference(preference: ThemePreference): Theme {
   writeThemeCache(preference, resolved);
   return resolved;
 }
+
+/// 설정 저장소가 생기기 전 버전의 테마 선택을 한 번만 옮겨 온다.
+export function readLegacyThemePreference(): ThemePreference | null {
+  try {
+    if (window.localStorage.getItem(PREFERENCE_KEY) !== null) return null;
+    const saved = window.localStorage.getItem(THEME_KEY);
+    return saved === 'light' || saved === 'dark' ? saved : null;
+  } catch {
+    return null;
+  }
+}

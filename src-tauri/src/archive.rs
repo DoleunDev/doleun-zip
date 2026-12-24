@@ -360,7 +360,7 @@ pub(crate) fn map_rar_error(
         }
         rar_rs::ErrorCode::MissingVolume => match next_rar_part_name(archive_path) {
             Some(name) => AppError::missing_part(&name),
-            None => AppError::missing_part("다음 조각"),
+            None => AppError::missing_part_unnamed(),
         },
         _ => AppError::corrupt_archive(),
     }

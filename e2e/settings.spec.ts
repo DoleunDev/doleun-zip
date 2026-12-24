@@ -112,6 +112,29 @@ test('저장된 테마를 화면을 그리기 전에 적용해 첫 화면이 깜
   expect(first?.rootMounted).toBe(false);
 });
 
+test('예전 버전의 테마 저장값을 설정으로 옮겨 첫 화면부터 유지한다', async ({ page }) => {
+  await setupFake(page, {
+    pick: ARCHIVE_PATH,
+    archives: { [ARCHIVE_PATH]: { entries } },
+  });
+  await page.evaluate(() => {
+    localStorage.clear();
+    localStorage.setItem('doleun-zip.theme', 'dark');
+  });
+
+  await page.reload();
+
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+  await expect
+    .poll(() =>
+      page.evaluate(() => {
+        const saved = localStorage.getItem('doleun-zip.settings');
+        return saved ? JSON.parse(saved).theme : null;
+      }),
+    )
+    .toBe('dark');
+});
+
 test('풀기 완료 동작을 폴더 자동 열기로 고르면 완료 후 폴더가 열리고 설정이 유지된다', async ({
   page,
 }) => {

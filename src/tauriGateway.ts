@@ -70,7 +70,7 @@ export function createTauriGateway(): Gateway {
         entryPath,
         password: password ?? null,
       });
-      return result instanceof ArrayBuffer ? new Uint8Array(result) : new Uint8Array(result);
+      return result instanceof ArrayBuffer ? new Uint8Array(result) : Uint8Array.from(result);
     },
     async extractArchive(
       request: ExtractRequest,

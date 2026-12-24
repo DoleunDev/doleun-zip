@@ -93,6 +93,14 @@ impl AppError {
             ),
         }
     }
+
+    pub fn missing_part_unnamed() -> Self {
+        Self {
+            code: ErrorCode::MissingPart,
+            message: "분할 압축 조각이 일부 빠져 있습니다. 모든 조각을 같은 폴더에 모아 주세요."
+                .to_string(),
+        }
+    }
 }
 
 impl std::fmt::Display for AppError {

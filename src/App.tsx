@@ -711,7 +711,7 @@ export function App({ gateway, initialSettings }: AppProps) {
         ) : (
           <>
             {notice !== null && (
-              <div className="alert" role="alert">
+              <div className="notice" role="alert">
                 {notice}
               </div>
             )}

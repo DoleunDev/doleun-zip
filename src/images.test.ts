@@ -19,7 +19,14 @@ describe('image formats', () => {
   });
 
   it('rejects non-image entries', () => {
-    for (const name of ['readme.md', 'archive.zip', 'noext', 'folder.png/file', '.png']) {
+    for (const name of [
+      'readme.md',
+      'archive.zip',
+      'noext',
+      'folder.png/file',
+      '.png',
+      'a.constructor',
+    ]) {
       expect(isImageName(name), name).toBe(false);
     }
   });

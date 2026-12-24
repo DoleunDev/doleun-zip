@@ -9,7 +9,7 @@ use crate::error::AppError;
 /// 압축 파일을 이루는 실제 경로 목록. 단일 파일은 조각이 하나다.
 pub(crate) struct ArchiveSource {
     pub format: ArchiveFormat,
-    pub parts: Vec<PathBuf>,
+    parts: Vec<PathBuf>,
 }
 
 impl ArchiveSource {
@@ -61,10 +61,22 @@ pub(crate) fn resolve_archive(path: &Path) -> Result<ArchiveSource, AppError> {
     if let Some((base, number, width)) = parse_rar_part(name) {
         let index = DirectoryIndex::read(parent);
         let parts = rar_parts(&index, &base, number, width)?;
+        // RAR은 첫 조각 경로만 넘기면 라이브러리가 나머지 조각을 직접 찾는다.
         return Ok(ArchiveSource {
             format: ArchiveFormat::Rar,
             parts: vec![parts[0].clone()],
         });
+    }
+
+    if ascii_ends_with(name, ".rar") && parse_rar_part(name).is_none() {
+        let index = DirectoryIndex::read(parent);
+        let base = &name[..name.len() - 4];
+        if let Some(first) = legacy_rar_first_if_present(&index, base)? {
+            return Ok(ArchiveSource {
+                format: ArchiveFormat::Rar,
+                parts: vec![first],
+            });
+        }
     }
 
     if let Some((base, number, width)) = parse_zip_volume(name) {
@@ -270,6 +282,10 @@ fn numbered_parts(
             }
         }
     }
+    if format == ArchiveFormat::Zip && !zip_has_eocd(&parts[parts.len() - 1]) {
+        let missing = format!("{base}.{number:0width$}", number = max + 1, width = width);
+        return Err(AppError::missing_part(&missing));
+    }
     Ok(parts)
 }
 
@@ -298,7 +314,7 @@ fn sevenz_expected_total(first_part: &Path) -> Option<u64> {
     )
 }
 
-fn zip_expected_total(last_part: &Path) -> Option<u64> {
+fn read_zip_tail(last_part: &Path) -> Option<Vec<u8>> {
     let mut file = File::open(last_part).ok()?;
     let size = file.metadata().ok()?.len();
     let read_len = size.min(65_557) as usize;
@@ -306,6 +322,20 @@ fn zip_expected_total(last_part: &Path) -> Option<u64> {
     file.seek(SeekFrom::Start(start)).ok()?;
     let mut tail = vec![0u8; read_len];
     file.read_exact(&mut tail).ok()?;
+    Some(tail)
+}
+
+fn zip_has_eocd(last_part: &Path) -> bool {
+    read_zip_tail(last_part)
+        .map(|tail| {
+            tail.windows(4)
+                .any(|window| window == [0x50, 0x4b, 0x05, 0x06])
+        })
+        .unwrap_or(false)
+}
+
+fn zip_expected_total(last_part: &Path) -> Option<u64> {
+    let tail = read_zip_tail(last_part)?;
     let position = tail
         .windows(4)
         .rposition(|window| window == [0x50, 0x4b, 0x05, 0x06])?;
@@ -326,24 +356,121 @@ fn zip_expected_total(last_part: &Path) -> Option<u64> {
     Some(cd_offset as u64 + cd_size as u64 + 22 + comment_len as u64)
 }
 
+/// 구형 RAR(`{base}.rar`, `{base}.r00`...)의 첫 조각이 있으면 조각 누락을 확인하고 돌려준다.
+fn legacy_rar_first_if_present(
+    index: &DirectoryIndex,
+    base: &str,
+) -> Result<Option<PathBuf>, AppError> {
+    let max = index
+        .names
+        .iter()
+        .filter_map(|name| {
+            if ascii_ends_with(name, ".rar") && name.len() > 4 {
+                let candidate = &name[..name.len() - 4];
+                if candidate.eq_ignore_ascii_case(base) {
+                    return Some(1u64);
+                }
+            }
+            legacy_rar_volume_number(name)
+                .filter(|(candidate, _)| candidate.eq_ignore_ascii_case(base))
+                .map(|(_, number)| number)
+        })
+        .max()
+        .unwrap_or(0);
+    if max <= 1 {
+        return Ok(None);
+    }
+    for number in 1..=max {
+        let expected = legacy_rar_part_name(base, number);
+        if index.get(&expected).is_none() {
+            return Err(AppError::missing_part(&expected));
+        }
+    }
+    Ok(index.get(&format!("{base}.rar")).cloned())
+}
+
+fn legacy_rar_volume_number(name: &str) -> Option<(String, u64)> {
+    let lower = name.to_ascii_lowercase();
+    if lower.len() < 5 {
+        return None;
+    }
+    let bytes = lower.as_bytes();
+    let dot = bytes.len() - 4;
+    if bytes[dot] != b'.' {
+        return None;
+    }
+    let letter = bytes[dot + 1];
+    if !(b'r'..=b'z').contains(&letter)
+        || !bytes[dot + 2].is_ascii_digit()
+        || !bytes[dot + 3].is_ascii_digit()
+    {
+        return None;
+    }
+    let number = lower[dot + 2..].parse::<u64>().ok()?;
+    let base = &name[..dot];
+    if base.is_empty() {
+        return None;
+    }
+    Some((
+        base.to_string(),
+        2 + u64::from(letter - b'r') * 100 + number,
+    ))
+}
+
+fn legacy_rar_part_name(base: &str, number: u64) -> String {
+    if number <= 1 {
+        return format!("{base}.rar");
+    }
+    let index = number - 2;
+    let letter = (b'r' + (index / 100) as u8) as char;
+    let suffix = index % 100;
+    format!("{base}.{letter}{suffix:02}")
+}
+
 /// 분할 RAR의 마지막 조각이 빠졌을 때 다음 조각 이름을 만든다.
 pub(crate) fn next_rar_part_name(path: &Path) -> Option<String> {
     let name = path.file_name()?.to_str()?;
-    let (base, _number, width) = parse_rar_part(name)?;
     let parent = path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
     let index = DirectoryIndex::read(parent);
+    if let Some((base, _number, width)) = parse_rar_part(name) {
+        let max = index
+            .names
+            .iter()
+            .filter_map(|candidate| parse_rar_part(candidate))
+            .filter(|(candidate, _, _)| candidate.eq_ignore_ascii_case(&base))
+            .map(|(_, number, _)| number)
+            .max()
+            .unwrap_or(1);
+        return Some(rar_part_name(&base, max + 1, width));
+    }
+    let base = if ascii_ends_with(name, ".rar") {
+        name[..name.len() - 4].to_string()
+    } else {
+        legacy_rar_volume_number(name)?.0
+    };
     let max = index
         .names
         .iter()
-        .filter_map(|candidate| parse_rar_part(candidate))
-        .filter(|(candidate, _, _)| candidate.eq_ignore_ascii_case(&base))
-        .map(|(_, number, _)| number)
+        .filter_map(|candidate| {
+            if ascii_ends_with(candidate, ".rar") && candidate.len() > 4 {
+                let candidate_base = &candidate[..candidate.len() - 4];
+                if candidate_base.eq_ignore_ascii_case(&base) {
+                    return Some(1u64);
+                }
+            }
+            legacy_rar_volume_number(candidate)
+                .filter(|(candidate_base, _)| candidate_base.eq_ignore_ascii_case(&base))
+                .map(|(_, number)| number)
+        })
         .max()
-        .unwrap_or(1);
-    Some(rar_part_name(&base, max + 1, width))
+        .unwrap_or(0);
+    if max <= 1 {
+        return None;
+    }
+    Some(legacy_rar_part_name(&base, max + 1))
 }
 
 /// 여러 조각 파일을 하나의 연속된 파일처럼 읽고 찾는다.

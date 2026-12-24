@@ -93,6 +93,21 @@ fn write_multi_volume_rar(dir: &Path, base: &str, files: &[(&str, &[u8])]) -> Pa
     report.primary_path().to_path_buf()
 }
 
+fn write_legacy_multi_volume_rar(dir: &Path, base: &str, files: &[(&str, &[u8])]) -> PathBuf {
+    let path = dir.join(format!("{base}.rar"));
+    let options = rar_rs::WriterOptions::new()
+        .compression(rar_rs::ArchiveVersion::V29)
+        .old_numbering(true)
+        .volume_size(30_000);
+    let mut writer = rar_rs::ArchiveWriter::create_with(&path, options).unwrap();
+    for (name, data) in files {
+        writer.add_bytes(name, data).unwrap();
+    }
+    let report = writer.finish().unwrap();
+    assert!(report.count() > 1, "precondition: legacy multi-volume RAR");
+    report.primary_path().to_path_buf()
+}
+
 fn split_zip_in_dir(dir: &Path, base: &str, files: &[(&str, &[u8])]) -> PathBuf {
     let original = dir.join(format!("{base}.orig.zip"));
     write_zip(&original, files);
@@ -177,6 +192,22 @@ fn reports_the_missing_split_part_name_in_korean() {
     assert_eq!(error.code, ErrorCode::MissingPart);
     assert!(error.message.contains("book.7z.002"), "{}", error.message);
 
+    let last_zip_orig = dir.join("chunk.orig.zip");
+    write_zip(&last_zip_orig, files);
+    let last_zip_first = dir.join("chunk.zip.001");
+    split_bytes(
+        &last_zip_orig,
+        &[
+            last_zip_first.clone(),
+            dir.join("chunk.zip.002"),
+            dir.join("chunk.zip.003"),
+        ],
+    );
+    fs::remove_file(dir.join("chunk.zip.003")).unwrap();
+    let error = list_archive(last_zip_first.to_string_lossy().to_string(), None).unwrap_err();
+    assert_eq!(error.code, ErrorCode::MissingPart);
+    assert!(error.message.contains("chunk.zip.003"), "{}", error.message);
+
     let last_only_7z = dir.join("last7z.orig.7z");
     write_7z(&last_only_7z, files);
     let last_7z_first = dir.join("last7z.7z.001");
@@ -203,6 +234,17 @@ fn reports_the_missing_split_part_name_in_korean() {
         "{}",
         error.message
     );
+
+    let legacy_bytes = patterned(120_000);
+    let legacy_first = write_legacy_multi_volume_rar(&dir, "oldrar", &[("big.bin", &legacy_bytes)]);
+    assert!(
+        dir.join("oldrar.r00").exists(),
+        "precondition: legacy naming"
+    );
+    fs::remove_file(dir.join("oldrar.r00")).unwrap();
+    let error = list_archive(legacy_first.to_string_lossy().to_string(), None).unwrap_err();
+    assert_eq!(error.code, ErrorCode::MissingPart);
+    assert!(error.message.contains("oldrar.r00"), "{}", error.message);
 
     let final_missing = dir.join("comic.zip");
     let original = dir.join("comic.orig.zip");

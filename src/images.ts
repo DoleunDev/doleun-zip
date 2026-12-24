@@ -13,14 +13,16 @@ export function imageExtension(name: string): string | null {
   return name.slice(dot + 1).toLowerCase();
 }
 
-export function isImageName(name: string): boolean {
+function imageType(name: string): string | undefined {
   const extension = imageExtension(name);
-  return extension !== null && extension in IMAGE_MIME_TYPES;
+  if (extension === null || !Object.hasOwn(IMAGE_MIME_TYPES, extension)) return undefined;
+  return IMAGE_MIME_TYPES[extension];
+}
+
+export function isImageName(name: string): boolean {
+  return imageType(name) !== undefined;
 }
 
 export function imageMimeType(name: string): string {
-  const extension = imageExtension(name);
-  return extension && extension in IMAGE_MIME_TYPES
-    ? IMAGE_MIME_TYPES[extension]
-    : 'application/octet-stream';
+  return imageType(name) ?? 'application/octet-stream';
 }

@@ -34,8 +34,11 @@ pub fn settings_file(app_data_dir: &Path) -> PathBuf {
     app_data_dir.join("settings.json")
 }
 
-/// 저장 파일이 없거나 일부 항목이 없거나 손상되어도 기본값으로 안전하게 읽는다.
-/// 이후 추가되는 설정 항목은 같은 JSON 객체의 키로 늘려 간다.
+const THEME_KEY: &str = "theme";
+const COMPLETION_ACTION_KEY: &str = "completionAction";
+
+/// 저장 파일이 없거나 일부 설정 값이 없거나 손상되어도 기본값으로 안전하게 읽는다.
+/// 이후 추가되는 설정 키는 같은 JSON 객체에 늘려 간다.
 pub fn load_settings_from(path: &Path) -> Settings {
     let Ok(bytes) = fs::read(path) else {
         return Settings::default();
@@ -47,12 +50,12 @@ pub fn load_settings_from(path: &Path) -> Settings {
         return Settings::default();
     };
     let mut settings = Settings::default();
-    if let Some(theme) = object.get("theme") {
+    if let Some(theme) = object.get(THEME_KEY) {
         if let Ok(parsed) = serde_json::from_value::<ThemePreference>(theme.clone()) {
             settings.theme = parsed;
         }
     }
-    if let Some(action) = object.get("completionAction") {
+    if let Some(action) = object.get(COMPLETION_ACTION_KEY) {
         if let Ok(parsed) = serde_json::from_value::<CompletionAction>(action.clone()) {
             settings.completion_action = parsed;
         }
@@ -68,11 +71,11 @@ pub fn save_settings_to(path: &Path, settings: &Settings) -> Result<(), AppError
         .and_then(|value| value.as_object().cloned())
         .unwrap_or_default();
     object.insert(
-        "theme".to_string(),
+        THEME_KEY.to_string(),
         serde_json::to_value(settings.theme).map_err(|_| AppError::io_error())?,
     );
     object.insert(
-        "completionAction".to_string(),
+        COMPLETION_ACTION_KEY.to_string(),
         serde_json::to_value(settings.completion_action).map_err(|_| AppError::io_error())?,
     );
     if let Some(parent) = path.parent() {

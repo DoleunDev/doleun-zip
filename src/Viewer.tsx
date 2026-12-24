@@ -18,6 +18,11 @@ interface ViewerProps {
 
 type FitMode = 'width' | 'height';
 
+function shiftIndex(current: number, delta: number, total: number): number {
+  if (total <= 0) return 0;
+  return Math.min(Math.max(0, current + delta), total - 1);
+}
+
 export function Viewer({
   gateway,
   archivePath,
@@ -80,21 +85,21 @@ export function Viewer({
   }, [archivePath, current, gateway, password]);
 
   function goPrevious() {
-    setIndex((value) => Math.max(0, value - 1));
+    setIndex((value) => shiftIndex(value, -1, images.length));
   }
 
   function goNext() {
-    setIndex((value) => Math.min(images.length - 1, value + 1));
+    setIndex((value) => shiftIndex(value, 1, images.length));
   }
 
   useEffect(() => {
     function handleKeyDown(event: KeyboardEvent) {
       if (event.key === 'ArrowLeft') {
         event.preventDefault();
-        setIndex((value) => Math.max(0, value - 1));
+        setIndex((value) => shiftIndex(value, -1, images.length));
       } else if (event.key === 'ArrowRight') {
         event.preventDefault();
-        setIndex((value) => Math.min(images.length - 1, value + 1));
+        setIndex((value) => shiftIndex(value, 1, images.length));
       }
     }
     window.addEventListener('keydown', handleKeyDown);
@@ -116,25 +121,27 @@ export function Viewer({
 
   async function toggleFullscreen() {
     const next = !fullscreen;
-    setFullscreen(next);
     try {
       if (next) {
-        await containerRef.current?.requestFullscreen();
-      } else if (document.fullscreenElement) {
-        await document.exitFullscreen();
+        const element = containerRef.current;
+        if (element && typeof element.requestFullscreen === 'function') {
+          await element.requestFullscreen();
+          setFullscreen(true);
+        } else {
+          // 전체화면 API가 없는 환경에서도 뷰어는 화면 전체를 채운다.
+          setFullscreen(true);
+        }
+      } else {
+        if (document.fullscreenElement) await document.exitFullscreen();
+        setFullscreen(false);
       }
     } catch {
-      // 전체화면 API를 쓸 수 없어도 화면 전체 보기 상태는 유지한다.
+      setFullscreen(document.fullscreenElement !== null);
     }
   }
 
   return (
-    <section
-      ref={containerRef}
-      className="viewer"
-      data-fullscreen={fullscreen}
-      aria-label="내부 뷰어"
-    >
+    <section ref={containerRef} className="viewer" aria-label="내부 뷰어">
       <header className="viewer-bar">
         <button type="button" className="topbar-action" onClick={onClose}>
           목록으로
