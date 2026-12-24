@@ -17,10 +17,13 @@
 - `./docs/` — ADR, 에이전트용 이슈 트래커·도메인 문서
 - 파일 검색 시 `src-tauri/target/`와 `node_modules/`는 제외하고 `src`, `e2e`, `src-tauri/src`, `src-tauri/tests`처럼 범위를 좁혀 찾는다.
 - 새 압축 형식·비밀번호·충돌 정책을 바꿀 때는 `src-tauri/src/archive.rs`, `src-tauri/src/extract.rs`, `src/contract.ts`, `src/tauriGateway.ts`, `src/fakeGateway.ts`, `src/App.tsx`를 함께 확인한다.
+- 게이트웨이·설정·테마 계약을 바꿀 때는 `src/contract.ts`, `src/tauriGateway.ts`, `src/fakeGateway.ts`, `src/App.tsx`, `src/main.tsx`, `index.html`, `src/theme.ts`, `src-tauri/src/commands.rs`, `src-tauri/src/lib.rs`, `src-tauri/capabilities/default.json`을 함께 확인한다.
 
 ## 구현 규칙
 - 새 입력창·카드는 `--surface` + `--line`을 쓰고, 제목은 `DESIGN.md` 표의 크기만 사용한다.
+- 화면·스타일을 바꿀 때는 `DESIGN.md` 8번 마무리 체크리스트를 확인한다.
 - 형식별 오류 분류는 `src-tauri/src/archive.rs`의 `map_*` 함수 하나만 쓴다.
+- Tauri capability/permission(`src-tauri/capabilities/`) 추가·변경은 실행 전 사용자 확인을 받는다.
 
 ## 건드리지 말 것
 - `auth.json`, `.env`, `*.key`, `*.pem` 등 비밀 파일 (비밀 값은 Doppler로만 관리)
@@ -29,7 +32,7 @@
 ## Done 기준
 - [ ] 요청한 기능·수정이 실제로 동작한다.
 - [ ] 위 실행·테스트 명령이 통과한다.
-- [ ] 관련 문서(`README.md`, `DESIGN.md` 등)가 최신 내용과 맞다.
+- [ ] 관련 문서(`DESIGN.md`, `GLOSSARY.md`, `docs/` 등)가 최신 내용과 맞다.
 - [ ] 비밀 값이 코드·커밋에 들어가지 않았다.
 - 웹 UI(또는 Electron/Tauri) 프로젝트는 Playwright E2E로 390px/1280px·라이트/다크 전환·핵심 동작을 검증한다. (설치 전 확인받기)
 - [ ] 현재 상태, 바꾼 파일, 남은 할 일을 10줄 이내로 요약했다.

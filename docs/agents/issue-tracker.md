@@ -14,6 +14,9 @@
 - **라벨 추가/제거**: `gh issue edit <number> --add-label "..."` / `--remove-label "..."`
 - **닫기**: 설명을 `gh issue comment`로 먼저 남긴 뒤 `gh issue close <number>`
 - **완료 기준 체크**: 코드·자동 테스트로 확실히 검증된 기준만 UTF-8 임시 파일 + `--body-file`로 `[x]` 표시한다. 실제 화면 확인·설치·주관적 판단이 필요한 기준은 체크하지 않고, 이슈 닫기는 사용자 요청 시에만 한다.
+- **Windows PowerShell**: 이슈 본문·댓글은 UTF-8 임시 파일을 만든 뒤 `gh issue edit <number> --body-file <path>`, `gh issue comment <number> --body-file <path>`로 전달한다.
+- PowerShell에서 `--jq`의 따옴표·파이프 인용이 깨지면 `cmd /c`나 UTF-8 파일·`node`로 `--json` 결과를 읽는다.
+- 콘솔 한글 인코딩이 깨질 때는 화면 출력 대신 UTF-8 임시 파일이나 `node`로 `gh issue view <number> --json ...` 결과를 확인한다.
 
 `git remote -v`에서 저장소를 추론한다. `gh`는 저장소 안에서 자동으로 처리한다.
 
