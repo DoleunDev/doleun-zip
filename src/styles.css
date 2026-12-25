@@ -754,6 +754,43 @@ input:focus-visible {
   margin-top: 0;
 }
 
+.progress-window .dialog-backdrop {
+  padding: 4px;
+}
+
+.progress-window .conflict-dialog {
+  max-height: calc(100vh - 8px);
+  padding: 8px 12px;
+  gap: 4px;
+}
+
+.progress-window .conflict-dialog p {
+  font-size: 12px;
+}
+
+.progress-window .conflict-dialog .conflict-name {
+  padding: 4px 8px;
+}
+
+.progress-window .conflict-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.progress-window .password-form {
+  gap: 4px;
+}
+
+.progress-window .password-input {
+  padding: 6px 8px;
+}
+
+.progress-window .conflict-dialog .dialog-actions {
+  margin-top: 0;
+}
+
 .status-card {
   background: var(--surface);
   border: 1px solid var(--line);

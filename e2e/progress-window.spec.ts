@@ -22,6 +22,15 @@ function fakeFlag(page: Page, name: string) {
   }, name);
 }
 
+async function expectProgressDialogFits(page: Page) {
+  const dialog = page.getByRole('dialog');
+  await expect(dialog).toBeVisible();
+  const overflow = await dialog.evaluate(
+    (element) => element.scrollHeight - element.clientHeight,
+  );
+  expect(overflow).toBeLessThanOrEqual(0);
+}
+
 test('진행 중 상태를 보여 주고 완료 화면은 닫기 전까지 유지된다', async ({ page }) => {
   await openProgressWindow(
     page,
@@ -201,6 +210,7 @@ test('Esc는 진행 중인 작업을 취소하고 창을 닫는다', async ({ pa
 });
 
 test('진행 창 안에서 비밀번호가 틀리면 다시 입력받는다', async ({ page }) => {
+  await page.setViewportSize({ width: 400, height: 180 });
   await openProgressWindow(
     page,
     {
@@ -217,12 +227,13 @@ test('진행 창 안에서 비밀번호가 틀리면 다시 입력받는다', as
   );
 
   const dialog = page.getByRole('dialog', { name: '비밀번호가 필요합니다' });
-  await expect(dialog).toBeVisible();
+  await expectProgressDialogFits(page);
   await dialog.getByLabel('비밀번호').fill('wrong');
   await dialog.getByRole('button', { name: '확인' }).click();
   await expect(dialog.getByRole('alert')).toHaveText(
     '비밀번호가 올바르지 않습니다. 다시 입력해 주세요.',
   );
+  await expectProgressDialogFits(page);
   await dialog.getByLabel('비밀번호').fill('secret');
   await dialog.getByRole('button', { name: '확인' }).click();
   await expect(page.getByRole('heading', { name: '풀기 완료' })).toBeVisible();
@@ -241,6 +252,7 @@ test('진행 창 요청을 읽지 못하면 오류를 남기고 닫을 수 있�
 });
 
 test('진행 창 안에서 이름 충돌을 해결한다', async ({ page }) => {
+  await page.setViewportSize({ width: 400, height: 180 });
   await openProgressWindow(
     page,
     {
@@ -259,9 +271,9 @@ test('진행 창 안에서 이름 충돌을 해결한다', async ({ page }) => {
   );
 
   const conflict = page.getByRole('dialog', { name: '같은 이름의 파일이 있습니다' });
-  await expect(conflict).toBeVisible();
+  await expectProgressDialogFits(page);
   await conflict.getByRole('button', { name: '덮어쓰기' }).click();
-  await expect(conflict).toBeVisible();
+  await expectProgressDialogFits(page);
   await conflict.getByRole('button', { name: '덮어쓰기' }).click();
   await expect(page.getByRole('heading', { name: '풀기 완료' })).toBeVisible();
   await expect(page.getByText('2개 항목을 풀었습니다.')).toBeVisible();

@@ -410,7 +410,6 @@ function ProgressWindowRunner({ gateway, request, settings }: ProgressWindowRunn
             aria-labelledby="progress-password-title"
           >
             <h1 id="progress-password-title">비밀번호가 필요합니다</h1>
-            <p>비밀번호로 보호된 압축 파일입니다. 비밀번호를 입력해 주세요.</p>
             <form className="password-form" onSubmit={handlePasswordSubmit}>
               <label className="password-label" htmlFor="progress-password-input">
                 비밀번호
@@ -454,20 +453,20 @@ function ProgressWindowRunner({ gateway, request, settings }: ProgressWindowRunn
             <p>이미 같은 이름의 항목이 있습니다. 어떻게 처리할지 선택해 주세요.</p>
             <p className="conflict-name">{conflictPrompt.conflicts[0]}</p>
             {conflictPrompt.conflicts.length > 1 && (
-              <p className="conflict-remaining">
-                남은 충돌 {conflictPrompt.conflicts.length - 1}개
-              </p>
-            )}
-            {conflictPrompt.conflicts.length > 1 && (
-              <label className="conflict-apply-all">
-                <input
-                  type="checkbox"
-                  checked={applyToAll}
-                  onChange={(event) => setApplyToAll(event.target.checked)}
-                  disabled={resolvingConflict}
-                />
-                모두 적용
-              </label>
+              <div className="conflict-meta">
+                <p className="conflict-remaining">
+                  남은 충돌 {conflictPrompt.conflicts.length - 1}개
+                </p>
+                <label className="conflict-apply-all">
+                  <input
+                    type="checkbox"
+                    checked={applyToAll}
+                    onChange={(event) => setApplyToAll(event.target.checked)}
+                    disabled={resolvingConflict}
+                  />
+                  모두 적용
+                </label>
+              </div>
             )}
             <div className="dialog-actions">
               <button
