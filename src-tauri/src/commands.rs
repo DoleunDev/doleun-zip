@@ -173,6 +173,22 @@ pub fn take_launch_requests(
 }
 
 #[tauri::command]
+pub fn get_progress_request(
+    window: tauri::WebviewWindow,
+    registry: tauri::State<'_, crate::launch::ProgressRegistry>,
+) -> Option<crate::launch::LaunchRequest> {
+    registry.get(window.label())
+}
+
+#[tauri::command]
+pub fn close_progress_window(window: tauri::WebviewWindow) -> Result<(), AppError> {
+    if !window.label().starts_with("progress-") {
+        return Err(AppError::io_error());
+    }
+    window.destroy().map_err(|_| AppError::io_error())
+}
+
+#[tauri::command]
 pub fn open_default_apps_settings() -> Result<(), AppError> {
     crate::windows_integration::open_default_apps_settings()
 }

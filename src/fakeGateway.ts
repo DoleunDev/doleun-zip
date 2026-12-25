@@ -106,6 +106,7 @@ declare global {
     __DOLEUN_FAKE_MAXIMIZE_COUNT__?: number;
     __DOLEUN_FAKE_DRAG_COUNT__?: number;
     __DOLEUN_FAKE_LAUNCH__?: (request: LaunchRequest) => void;
+    __DOLEUN_FAKE_CANCELLED__?: string[];
     __DOLEUN_FAKE_DEFAULT_APPS_OPENED__?: boolean;
     __DOLEUN_FAKE_OPEN_WITH__?: string;
     __DOLEUN_FAKE_UPDATE_CHECKS__?: number;
@@ -451,6 +452,8 @@ export function createFakeGateway(config: FakeConfig = {}): Gateway {
       resolve({ ...resolution });
     },
     async cancelExtract(jobId: string) {
+      window.__DOLEUN_FAKE_CANCELLED__ = window.__DOLEUN_FAKE_CANCELLED__ ?? [];
+      window.__DOLEUN_FAKE_CANCELLED__.push(jobId);
       cancelled.add(jobId);
       const resolve = pendingConflicts.get(jobId);
       if (resolve) {
@@ -547,6 +550,8 @@ export function createFakeGateway(config: FakeConfig = {}): Gateway {
       }
     },
     async cancelCreate(jobId: string) {
+      window.__DOLEUN_FAKE_CANCELLED__ = window.__DOLEUN_FAKE_CANCELLED__ ?? [];
+      window.__DOLEUN_FAKE_CANCELLED__.push(jobId);
       cancelled.add(jobId);
       const resolve = pendingConflicts.get(jobId);
       if (resolve) {
@@ -606,6 +611,22 @@ export function createFakeGateway(config: FakeConfig = {}): Gateway {
     },
     async takeLaunchRequests() {
       return pendingLaunch.splice(0, pendingLaunch.length);
+    },
+    async getProgressRequest() {
+      const params = new URLSearchParams(window.location.search);
+      const action = params.get('progress');
+      if (action !== 'extract_here' && action !== 'extract_each' && action !== 'create_zip') {
+        return null;
+      }
+      const paths = params.getAll('path').filter((path) => path.length > 0);
+      if (paths.length === 0) return null;
+      return { action, paths };
+    },
+    async closeProgressWindow() {
+      window.__DOLEUN_FAKE_CLOSED__ = true;
+    },
+    async onWindowCloseRequested() {
+      return () => undefined;
     },
     async getReadingPosition(archivePath: string) {
       const record = loadStoredPositions()[archivePath.toLowerCase()];

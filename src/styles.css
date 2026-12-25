@@ -724,6 +724,40 @@ input:focus-visible {
   min-width: 0;
 }
 
+.progress-window {
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--bg);
+}
+
+.progress-window-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  padding: 10px 12px;
+  overflow-y: auto;
+}
+
+.progress-window .status-card {
+  width: 100%;
+  padding: 10px 12px;
+  gap: 6px;
+}
+
+.progress-window .status-card h1 {
+  font-size: 15px;
+}
+
+.progress-window .progress-bar {
+  max-width: none;
+}
+
+.progress-window .status-actions {
+  margin-top: 0;
+}
+
 .status-card {
   background: var(--surface);
   border: 1px solid var(--line);

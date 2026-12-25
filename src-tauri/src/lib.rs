@@ -11,34 +11,29 @@ pub mod split;
 pub mod update;
 pub mod windows_integration;
 
-use tauri::Emitter;
-
-use crate::launch::{is_frontend_ready, parse_launch_args, queue_request, LaunchQueue};
+use crate::launch::{handle_launch, parse_launch_args, LaunchQueue, ProgressRegistry};
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
-            if let Some(request) = parse_launch_args(&argv) {
-                queue_request(app, request);
-            }
-            // WebView가 준비되기 전에 이벤트를 보내면 화면 표면이 비어 버릴 수 있어서
-            // 프론트엔드가 준비를 알린 뒤에만 알린다.
-            if is_frontend_ready(app) {
-                let _ = app.emit("launch-request", ());
-            }
+            let request = parse_launch_args(&argv);
+            let app_handle = app.clone();
+            // 단일 인스턴스 콜백은 동기 핸들러라 Windows에서 창 생성이 막히지 않게 비동기로 연다.
+            tauri::async_runtime::spawn(async move {
+                handle_launch(&app_handle, request);
+            });
         }))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(LaunchQueue::default())
         .manage(commands::JobRegistry::default())
+        .manage(ProgressRegistry::default())
         .setup(|app| {
             let args: Vec<String> = std::env::args_os()
                 .map(|arg| arg.to_string_lossy().into_owned())
                 .collect();
-            if let Some(request) = parse_launch_args(&args) {
-                queue_request(app.handle(), request);
-            }
+            handle_launch(app.handle(), parse_launch_args(&args));
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -60,7 +55,9 @@ pub fn run() {
             commands::create_zip,
             commands::cancel_create,
             commands::check_for_update,
-            commands::install_update
+            commands::install_update,
+            commands::get_progress_request,
+            commands::close_progress_window
         ])
         .run(tauri::generate_context!())
         .expect("error while running Doleun_Zip");

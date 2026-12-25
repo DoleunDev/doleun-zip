@@ -1,9 +1,10 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { App } from './App';
+import { ProgressWindow } from './ProgressWindow';
 import { createFakeGateway } from './fakeGateway';
 import { createTauriGateway } from './tauriGateway';
-import type { Gateway } from './contract';
+import type { Gateway, LaunchRequest } from './contract';
 import { DEFAULT_SETTINGS } from './settings';
 import { applyThemePreference, readLegacyThemePreference } from './theme';
 import './styles.css';
@@ -39,10 +40,24 @@ async function start() {
       // 저장하지 못해도 이번 실행에는 옮겨 온 테마를 적용한다.
     }
   }
+  let progressRequest: LaunchRequest | null = null;
+  try {
+    progressRequest = await gateway.getProgressRequest();
+  } catch {
+    // 진행 창 요청을 읽지 못하면 일반 화면으로 연다.
+  }
   applyThemePreference(settings.theme);
   createRoot(document.getElementById('root')!).render(
     <StrictMode>
-      <App gateway={gateway} initialSettings={settings} />
+      {progressRequest !== null ? (
+        <ProgressWindow
+          gateway={gateway}
+          request={progressRequest}
+          initialSettings={settings}
+        />
+      ) : (
+        <App gateway={gateway} initialSettings={settings} />
+      )}
     </StrictMode>,
   );
 }

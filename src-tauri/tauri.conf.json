@@ -10,16 +10,7 @@
     "frontendDist": "../dist"
   },
   "app": {
-    "windows": [
-      {
-        "title": "Doleun_Zip",
-        "width": 1000,
-        "height": 720,
-        "minWidth": 390,
-        "minHeight": 480,
-        "decorations": false
-      }
-    ],
+    "windows": [],
     "security": {
       "csp": null
     }

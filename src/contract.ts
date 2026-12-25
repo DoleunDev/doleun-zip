@@ -171,6 +171,9 @@ export interface Gateway {
   onFileDrop(listener: (paths: string[]) => void): Promise<() => void>;
   onLaunchRequest(listener: (requests: LaunchRequest[]) => void): Promise<() => void>;
   takeLaunchRequests(): Promise<LaunchRequest[]>;
+  getProgressRequest(): Promise<LaunchRequest | null>;
+  closeProgressWindow(): Promise<void>;
+  onWindowCloseRequested(listener: () => void | Promise<void>): Promise<() => void>;
   getReadingPosition(archivePath: string): Promise<ReadingPosition | null>;
   saveReadingPosition(archivePath: string, position: ReadingPosition): Promise<void>;
   revealFolder(path: string): Promise<void>;

@@ -183,6 +183,19 @@ export function createTauriGateway(): Gateway {
     async takeLaunchRequests() {
       return invokeOrThrow<LaunchRequest[]>('take_launch_requests', {});
     },
+    async getProgressRequest() {
+      return invokeOrThrow<LaunchRequest | null>('get_progress_request', {});
+    },
+    async closeProgressWindow() {
+      await invokeOrThrow<void>('close_progress_window', {});
+    },
+    async onWindowCloseRequested(listener) {
+      const unlisten = await getCurrentWindow().onCloseRequested(async (event) => {
+        event.preventDefault();
+        await listener();
+      });
+      return unlisten;
+    },
     async getReadingPosition(archivePath: string) {
       return invokeOrThrow<ReadingPosition | null>('get_reading_position', {
         path: archivePath,
