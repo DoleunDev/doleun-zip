@@ -40,3 +40,11 @@ Get-NetTCPConnection -LocalPort 5173 -State Listen -ErrorAction SilentlyContinue
 ```
 
 정리 후 `Get-Process -Name 'doleun-zip'`와 `Get-NetTCPConnection -LocalPort 5173 -State Listen`로 남은 것이 없는지 확인한다.
+
+## WebView2 하위 프로세스 충돌 흔적
+
+앱이 첫 실행에서 멈추거나 바로 꺼졌는데 Windows 이벤트 로그에 `doleun-zip` 오류가 없으면 WebView2 하위 프로세스(`msedgewebview2.exe`)가 따로 죽었을 수 있다. 이때는 아래를 확인한다.
+
+- `%LOCALAPPDATA%\dev.doleun.zip\EBWebView\Crashpad\reports\*.dmp`
+- 같은 폴더의 `..\watson_metadata`에서 `ModuleName`, `SubCode`, `WV` 확인 (예: `ModuleName=RTSSHooks64.dll`, `WV=doleun-zip.exe`)
+- 실제 사례: `RTSSHooks64.dll`(RivaTuner Statistics Server 오버레이 훅)에서 `0xc0000005` 접근 위반으로 WebView2가 충돌해 첫 실행이 멈췄고, RTSS `Global`의 Application detection level을 `None`으로 바꿔 해결했다.
