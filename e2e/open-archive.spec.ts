@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { toggleThemeFromMenu } from './floating-menu';
+import { openSettingsFromMenu } from './floating-menu';
 
 const ARCHIVE_PATH = 'C:\\Users\\tester\\Downloads\\만화.zip';
 
@@ -96,10 +96,11 @@ test('starts on the home screen and opens a ZIP into an entry list', async ({ pa
 test('navigates into folders with double-click and back via the path', async ({ page }) => {
   await openSampleArchive(page);
 
-  const breadcrumb = page.getByRole('navigation', { name: '현재 경로' });
-  await expect(breadcrumb.getByRole('button', { name: '압축 파일 루트' })).toHaveAttribute('aria-current', 'page');
+  await expect(page.getByRole('navigation', { name: '현재 경로' })).toHaveCount(0);
 
   await page.getByRole('button', { name: '1권' }).dblclick();
+  const breadcrumb = page.getByRole('navigation', { name: '현재 경로' });
+  await expect(breadcrumb.getByRole('button', { name: '압축 파일 루트' })).toBeVisible();
   await expect(page.getByRole('button', { name: '001.jpg' })).toBeVisible();
   await expect(page.getByRole('button', { name: '2화' })).toBeVisible();
   await expect(page.getByRole('button', { name: 'readme.md' })).toHaveCount(0);
@@ -110,6 +111,7 @@ test('navigates into folders with double-click and back via the path', async ({ 
   await expect(breadcrumb.getByRole('button', { name: '2화' })).toHaveAttribute('aria-current', 'page');
 
   await breadcrumb.getByRole('button', { name: '압축 파일 루트' }).click();
+  await expect(page.getByRole('navigation', { name: '현재 경로' })).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'readme.md' })).toBeVisible();
   await expect(page.getByRole('button', { name: '1권' })).toBeVisible();
 });
@@ -174,7 +176,8 @@ test('toggles theme and keeps the choice after reload', async ({ page }, testInf
   const html = page.locator('html');
   await expect(html).toHaveAttribute('data-theme', dark ? 'dark' : 'light');
 
-  await toggleThemeFromMenu(page, dark);
+  await openSettingsFromMenu(page);
+  await page.getByRole('radio', { name: expectedAfterToggle === 'dark' ? '다크' : '라이트' }).click();
 
   await expect(html).toHaveAttribute('data-theme', expectedAfterToggle);
   expect(await page.evaluate(() => getComputedStyle(document.body).backgroundColor)).toBe(expectedBackground);

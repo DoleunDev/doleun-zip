@@ -102,6 +102,7 @@ test('다른 폴더에 풀기 extracts into the folder chosen by the user', asyn
   await page.getByRole('button', { name: '압축 파일 열기' }).click();
   await expect(page.getByRole('heading', { name: '만화.zip' })).toBeVisible();
 
+  await page.getByRole('checkbox', { name: 'readme.md 선택' }).check();
   await page.getByRole('button', { name: '다른 폴더에 풀기' }).click();
 
   await expect(page.getByRole('heading', { name: '풀기 완료' })).toBeVisible();

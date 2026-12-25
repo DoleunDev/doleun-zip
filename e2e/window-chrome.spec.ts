@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { openTitlebarMenu, toggleThemeFromMenu } from './floating-menu';
+import { openTitlebarMenu } from './floating-menu';
 
 const ARCHIVE_PATH = 'C:\\Users\\tester\\Downloads\\만화.zip';
 const entries = [
@@ -94,11 +94,9 @@ test('hamburger menu contains secondary actions and closes on outside click or E
 
   await openTitlebarMenu(page);
   await expect(menu).toBeVisible();
+  await expect(menu.getByRole('menuitem')).toHaveCount(2);
   await expect(menu.getByRole('menuitem', { name: '다른 파일 열기' })).toBeVisible();
   await expect(menu.getByRole('menuitem', { name: '설정' })).toBeVisible();
-  await expect(
-    menu.getByRole('menuitem', { name: /라이트 모드로 전환|다크 모드로 전환/ }),
-  ).toBeVisible();
 
   await page.keyboard.press('Escape');
   await expect(menu).toHaveCount(0);
@@ -114,11 +112,6 @@ test('hamburger menu contains secondary actions and closes on outside click or E
 
   await page.getByRole('button', { name: '뒤로' }).click();
   await expect(page.getByRole('heading', { name: '설정' })).toHaveCount(0);
-
-  const html = page.locator('html');
-  const before = await html.getAttribute('data-theme');
-  await toggleThemeFromMenu(page, before === 'dark');
-  await expect(html).toHaveAttribute('data-theme', before === 'dark' ? 'light' : 'dark');
 });
 
 test('archive action bar stays compact and status bar tracks counts and selection', async ({
@@ -127,20 +120,37 @@ test('archive action bar stays compact and status bar tracks counts and selectio
   await openArchive(page);
 
   const actionBar = page.locator('.action-bar');
-  await expect(actionBar.getByRole('button', { name: '전체 풀기' })).toBeVisible();
-  await expect(actionBar.getByRole('button', { name: '선택 항목 풀기' })).toBeVisible();
-  await expect(actionBar.getByRole('button', { name: '다른 폴더에 풀기' })).toBeVisible();
-  await expect(page.getByRole('navigation', { name: '현재 경로' })).toBeVisible();
+  const primary = actionBar.getByRole('button', { name: '전체 풀기' });
+  const selectionActions = actionBar.locator('.selection-actions');
+  await expect(primary).toBeVisible();
+  await expect(selectionActions).toHaveCSS('visibility', 'hidden');
+  await expect(page.getByRole('navigation', { name: '현재 경로' })).toHaveCount(0);
+  const primaryBefore = await primary.boundingBox();
 
   const status = page.locator('.status-bar');
   await expect(status).toContainText('4개 항목');
-  await expect(status).toContainText('총 12 B');
+  await expect(status).toContainText('총 312 B');
+  await expect(status).not.toContainText('선택');
 
   await page.getByRole('checkbox', { name: 'readme.md 선택' }).check();
+  await expect(selectionActions).toHaveCSS('visibility', 'visible');
+  await expect(actionBar.getByRole('button', { name: '선택 항목 풀기' })).toBeVisible();
+  await expect(actionBar.getByRole('button', { name: '다른 폴더에 풀기' })).toBeVisible();
   await expect(status).toContainText('4개 항목 · 1개 선택됨');
+  await expect(status).toContainText('총 312 B · 선택 12 B');
+
+  const primaryAfter = await primary.boundingBox();
+  expect(primaryAfter!.x).toBeCloseTo(primaryBefore!.x, 1);
+  expect(primaryAfter!.y).toBeCloseTo(primaryBefore!.y, 1);
+
   await page.getByRole('checkbox', { name: 'readme.md 선택' }).uncheck();
+  await expect(selectionActions).toHaveCSS('visibility', 'hidden');
   await expect(status).not.toContainText('선택됨');
+  await expect(status).not.toContainText('선택 ');
 
   await page.getByRole('button', { name: '1권' }).dblclick();
+  await expect(page.getByRole('navigation', { name: '현재 경로' })).toBeVisible();
+  await expect(page.getByRole('button', { name: '압축 파일 루트' })).toBeVisible();
   await expect(status).toContainText('1개 항목');
+  await expect(status).toContainText('총 100 B');
 });

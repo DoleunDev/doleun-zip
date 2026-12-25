@@ -7,10 +7,8 @@ import {
   Home,
   Menu,
   Minus,
-  Moon,
   Settings,
   Square,
-  Sun,
   X,
 } from 'lucide-react';
 import {
@@ -50,7 +48,7 @@ import {
   THEME_OPTIONS,
   normalizeSettings,
 } from './settings';
-import { applyThemePreference, resolveTheme, type Theme } from './theme';
+import { applyThemePreference } from './theme';
 import { Icon } from './Icon';
 import { Viewer, type ViewerImage } from './Viewer';
 
@@ -122,6 +120,34 @@ function progressScale(completed: number, total: number): string {
   return `scaleX(${total > 0 ? completed / total : 0})`;
 }
 
+function entryKindLabel(child: FolderChild): string {
+  if (child.isDir) return '폴더';
+  return isImageName(child.name) ? '이미지' : '파일';
+}
+
+function directorySize(entries: ArchiveEntry[], dir: string[]): number {
+  const prefix = dir.length > 0 ? `${dir.join('/')}/` : '';
+  return entries.reduce((sum, entry) => {
+    if (entry.isDir) return sum;
+    if (prefix && !entry.path.startsWith(prefix)) return sum;
+    return sum + entry.size;
+  }, 0);
+}
+
+function selectedSize(entries: ArchiveEntry[], paths: string[]): number {
+  return paths.reduce((total, path) => {
+    const prefix = `${path}/`;
+    return (
+      total +
+      entries.reduce((sum, entry) => {
+        if (entry.isDir) return sum;
+        if (entry.path === path || entry.path.startsWith(prefix)) return sum + entry.size;
+        return sum;
+      }, 0)
+    );
+  }, 0);
+}
+
 function createArchiveView(path: string, entries: ArchiveEntry[]): ArchiveView {
   return { path, entries, currentDir: [], selectedPaths: [] };
 }
@@ -188,9 +214,6 @@ export function App({ gateway, initialSettings }: AppProps) {
   const [settings, setSettings] = useState<AppSettings>(() =>
     normalizeSettings(initialSettings ?? DEFAULT_SETTINGS),
   );
-  const [theme, setTheme] = useState<Theme>(() =>
-    resolveTheme((initialSettings ?? DEFAULT_SETTINGS).theme),
-  );
   const [screen, setScreen] = useState<'main' | 'settings'>('main');
   const [viewer, setViewer] = useState<ViewerState | null>(null);
   const [job, setJob] = useState<ActiveJob | null>(null);
@@ -245,7 +268,7 @@ export function App({ gateway, initialSettings }: AppProps) {
   const titlebarMenuButtonRef = useRef<HTMLButtonElement | null>(null);
 
   useEffect(() => {
-    setTheme(applyThemePreference(settings.theme));
+    applyThemePreference(settings.theme);
   }, [settings.theme]);
 
   useEffect(() => {
@@ -275,7 +298,7 @@ export function App({ gateway, initialSettings }: AppProps) {
     if (settings.theme !== 'system' || typeof window.matchMedia !== 'function') return undefined;
     const media = window.matchMedia('(prefers-color-scheme: dark)');
     const handleChange = () => {
-      setTheme(applyThemePreference('system'));
+      applyThemePreference('system');
     };
     if (typeof media.addEventListener === 'function') {
       media.addEventListener('change', handleChange);
@@ -367,6 +390,10 @@ export function App({ gateway, initialSettings }: AppProps) {
   const archiveName = archive ? archiveDisplayName(archive.path) : null;
   const children = useMemo(
     () => (archive ? listChildren(archive.entries, archive.currentDir) : []),
+    [archive],
+  );
+  const archiveHasImages = useMemo(
+    () => (archive ? archive.entries.some((entry) => !entry.isDir && isImageName(entry.path)) : false),
     [archive],
   );
   const continueTarget = useMemo(
@@ -1331,7 +1358,7 @@ export function App({ gateway, initialSettings }: AppProps) {
 
   function handleContinueReading() {
     if (!archive || !continueTarget) return;
-    setArchive({ ...archive, currentDir: continueTarget.dir });
+    setArchive({ ...archive, currentDir: continueTarget.dir, selectedPaths: [] });
     setNotice(null);
     setError(null);
     setViewer({ images: continueTarget.images, startIndex: continueTarget.startIndex });
@@ -1349,6 +1376,7 @@ export function App({ gateway, initialSettings }: AppProps) {
     setArchive({
       ...archive,
       currentDir: [...archive.currentDir, child.name],
+      selectedPaths: [],
     });
   }
 
@@ -1395,13 +1423,8 @@ export function App({ gateway, initialSettings }: AppProps) {
     setArchive({
       ...archive,
       currentDir: archive.currentDir.slice(0, depth),
+      selectedPaths: [],
     });
-  }
-
-  function handleToggleTheme() {
-    const resolved = resolveTheme(settings.theme);
-    const nextTheme = resolved === 'dark' ? 'light' : 'dark';
-    void updateSettings({ ...settings, theme: nextTheme });
   }
 
   function handleOpenSettingsFromMenu() {
@@ -1414,11 +1437,6 @@ export function App({ gateway, initialSettings }: AppProps) {
   function handleOpenFileFromMenu() {
     setMenuOpen(false);
     void handleOpen();
-  }
-
-  function handleToggleThemeFromMenu() {
-    setMenuOpen(false);
-    handleToggleTheme();
   }
 
   function handleWindowMinimize() {
@@ -1751,92 +1769,124 @@ export function App({ gateway, initialSettings }: AppProps) {
     ) : (
       <section className="archive-section" aria-label="압축 파일 목록">
         <div className="action-bar">
-          <nav className="path-bar" aria-label="현재 경로">
-            <button
-              type="button"
-              className="path-root"
-              onClick={() => goToDir(0)}
-              aria-label="압축 파일 루트"
-              aria-current={archive.currentDir.length === 0 ? 'page' : undefined}
-            >
-              <Icon icon={Home} />
-            </button>
-            {archive.currentDir.map((segment, index) => (
-              <Fragment key={`${segment}-${index}`}>
-                <span className="path-sep" aria-hidden="true">
-                  <Icon icon={ChevronRight} />
-                </span>
-                <button
-                  type="button"
-                  onClick={() => goToDir(index + 1)}
-                  aria-current={index === archive.currentDir.length - 1 ? 'page' : undefined}
-                >
-                  {segment}
-                </button>
-              </Fragment>
-            ))}
-          </nav>
+          {archive.currentDir.length > 0 && (
+            <nav className="path-bar" aria-label="현재 경로">
+              <button
+                type="button"
+                className="path-root"
+                onClick={() => goToDir(0)}
+                aria-label="압축 파일 루트"
+              >
+                <Icon icon={Home} size={16} />
+              </button>
+              {archive.currentDir.map((segment, index) => (
+                <Fragment key={`${segment}-${index}`}>
+                  <span className="path-sep" aria-hidden="true">
+                    <Icon icon={ChevronRight} size={16} />
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => goToDir(index + 1)}
+                    aria-current={index === archive.currentDir.length - 1 ? 'page' : undefined}
+                  >
+                    {segment}
+                  </button>
+                </Fragment>
+              ))}
+            </nav>
+          )}
           <div className="action-bar-actions">
-            {continueTarget !== null && (
-              <button type="button" className="secondary-button" onClick={handleContinueReading}>
+            <div
+              className="selection-actions"
+              data-visible={archive.selectedPaths.length > 0 ? 'true' : 'false'}
+              aria-hidden={archive.selectedPaths.length === 0}
+            >
+              <button
+                type="button"
+                className="secondary-button selection-action"
+                disabled={archive.selectedPaths.length === 0}
+                tabIndex={archive.selectedPaths.length > 0 ? 0 : -1}
+                onClick={() => void handleExtractSelected()}
+              >
+                선택 항목 풀기
+              </button>
+              <button
+                type="button"
+                className="secondary-button selection-action"
+                disabled={archive.selectedPaths.length === 0}
+                tabIndex={archive.selectedPaths.length > 0 ? 0 : -1}
+                onClick={() => void handleExtractToFolder()}
+              >
+                다른 폴더에 풀기
+              </button>
+            </div>
+            {continueTarget !== null && archiveHasImages && (
+              <button
+                type="button"
+                className="secondary-button continue-button"
+                onClick={handleContinueReading}
+              >
                 이어서 보기 ({continueTarget.page}쪽)
               </button>
             )}
             <button type="button" className="primary-button" onClick={handleExtractAll}>
               전체 풀기
             </button>
-            <button
-              type="button"
-              className="secondary-button"
-              onClick={handleExtractSelected}
-              disabled={archive.selectedPaths.length === 0}
-            >
-              선택 항목 풀기
-            </button>
-            <button type="button" className="secondary-button" onClick={handleExtractToFolder}>
-              다른 폴더에 풀기
-            </button>
           </div>
         </div>
 
-        <div className="panel">
+        <div className="panel archive-panel">
           {children.length === 0 ? (
             <div className="empty-state">
               <Icon icon={FolderOpen} />
               <span>이 폴더는 비어 있습니다.</span>
             </div>
           ) : (
-            <ul className="entry-list" aria-label="압축 파일 항목">
-              {children.map((child) => (
-                <li key={child.path} className="entry-item">
-                  <input
-                    type="checkbox"
-                    className="entry-check"
-                    aria-label={`${child.name} 선택`}
-                    checked={archive.selectedPaths.includes(child.path)}
-                    onChange={() => toggleSelected(child.path)}
-                  />
-                  <button
-                    type="button"
-                    className="entry-row"
-                    data-dir={child.isDir}
-                    aria-label={child.name}
-                    onDoubleClick={() => handleEntryDoubleClick(child)}
-                    onKeyDown={(event) => handleEntryKeyDown(event, child)}
-                  >
-                    <span className="entry-icon" aria-hidden="true">
-                      {child.isDir ? (
-                        <Icon icon={Folder} />
+            <>
+              <div className="entry-header" aria-hidden="true">
+                <span>이름</span>
+                <span>크기</span>
+                <span>종류</span>
+              </div>
+              <ul className="entry-list" aria-label="압축 파일 항목">
+                {children.map((child) => (
+                  <li key={child.path} className="entry-item">
+                    <input
+                      type="checkbox"
+                      className="entry-check"
+                      aria-label={`${child.name} 선택`}
+                      checked={archive.selectedPaths.includes(child.path)}
+                      onChange={() => toggleSelected(child.path)}
+                    />
+                    <button
+                      type="button"
+                      className="entry-row"
+                      data-dir={child.isDir}
+                      aria-label={child.name}
+                      onDoubleClick={() => handleEntryDoubleClick(child)}
+                      onKeyDown={(event) => handleEntryKeyDown(event, child)}
+                    >
+                      <span className="entry-name-cell">
+                        <span className="entry-icon" aria-hidden="true">
+                          {child.isDir ? (
+                            <Icon icon={Folder} />
+                          ) : (
+                            <Icon icon={File} />
+                          )}
+                        </span>
+                        <span className="entry-name">{child.name}</span>
+                      </span>
+                      {!child.isDir ? (
+                        <span className="entry-meta">{formatSize(child.size)}</span>
                       ) : (
-                        <Icon icon={File} />
+                        <span className="entry-meta" aria-hidden="true" />
                       )}
-                    </span>
-                    <span className="entry-name">{child.name}</span>
-                    {!child.isDir && <span className="entry-meta">{formatSize(child.size)}</span>}
-                  </button>
-                </li>
-              ))}
-            </ul>
+                      <span className="entry-kind">{entryKindLabel(child)}</span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </>
           )}
         </div>
       </section>
@@ -1962,22 +2012,26 @@ export function App({ gateway, initialSettings }: AppProps) {
     </section>
   );
 
-  const titlebarMenuHasFileActions = archive !== null || screen !== 'settings';
+  const showTitlebarMenu = archive !== null || screen !== 'settings';
   const titlebar = (
     <header className="titlebar" onMouseDown={handleTitlebarMouseDown}>
       <div className="titlebar-left">
-        <button
-          ref={titlebarMenuButtonRef}
-          type="button"
-          className="titlebar-menu-button"
-          aria-label="메뉴"
-          aria-haspopup="menu"
-          aria-controls="titlebar-menu"
-          aria-expanded={menuOpen}
-          onClick={() => setMenuOpen((open) => !open)}
-        >
-          <Icon icon={Menu} />
-        </button>
+        {showTitlebarMenu ? (
+          <button
+            ref={titlebarMenuButtonRef}
+            type="button"
+            className="titlebar-menu-button"
+            aria-label="메뉴"
+            aria-haspopup="menu"
+            aria-controls="titlebar-menu"
+            aria-expanded={menuOpen}
+            onClick={() => setMenuOpen((open) => !open)}
+          >
+            <Icon icon={Menu} />
+          </button>
+        ) : (
+          <span className="titlebar-menu-spacer" aria-hidden="true" />
+        )}
         <span className="brand">Doleun_Zip</span>
       </div>
       <div className="titlebar-center">
@@ -2038,17 +2092,6 @@ export function App({ gateway, initialSettings }: AppProps) {
               설정
             </button>
           )}
-          {titlebarMenuHasFileActions && <div className="titlebar-menu-sep" role="separator" />}
-          <button
-            type="button"
-            role="menuitem"
-            className="titlebar-menu-item"
-            aria-label={theme === 'dark' ? '라이트 모드로 전환' : '다크 모드로 전환'}
-            onClick={handleToggleThemeFromMenu}
-          >
-            <Icon icon={theme === 'dark' ? Sun : Moon} />
-            {theme === 'dark' ? '라이트 모드' : '다크 모드'}
-          </button>
         </div>
       )}
     </header>
@@ -2063,10 +2106,10 @@ export function App({ gateway, initialSettings }: AppProps) {
     createCompletion === null &&
     job === null &&
     completion === null;
-  const archiveListSize = children.reduce(
-    (total, child) => total + (child.isDir ? 0 : child.size),
-    0,
-  );
+  const archiveListSize = archive
+    ? directorySize(archive.entries, archive.currentDir)
+    : 0;
+  const selectionSize = archive ? selectedSize(archive.entries, archive.selectedPaths) : 0;
   const archiveListStatus =
     showArchiveStatus && archive !== null ? (
       <footer className="status-bar" aria-label="목록 상태">
@@ -2074,7 +2117,10 @@ export function App({ gateway, initialSettings }: AppProps) {
           <strong>{children.length}개 항목</strong>
           {archive.selectedPaths.length > 0 ? ` · ${archive.selectedPaths.length}개 선택됨` : ''}
         </span>
-        <span className="mono">총 {formatSize(archiveListSize)}</span>
+        <span className="mono">
+          총 {formatSize(archiveListSize)}
+          {archive.selectedPaths.length > 0 ? ` · 선택 ${formatSize(selectionSize)}` : ''}
+        </span>
       </footer>
     ) : null;
 
@@ -2109,7 +2155,7 @@ export function App({ gateway, initialSettings }: AppProps) {
           이 .{associationIssue} 파일을 열 기본 앱이 Doleun_Zip으로 설정되어 있지 않습니다. 연결하시겠습니까?
         </button>
       )}
-      <main className="main">
+      <main className={showArchiveStatus ? 'main archive-main' : 'main'}>
         {error !== null && (
           <div className="alert" role="alert">
             {error}
