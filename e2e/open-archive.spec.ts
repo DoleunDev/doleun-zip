@@ -153,8 +153,8 @@ test('applies DESIGN tokens, prefers-color-scheme, and avoids horizontal overflo
   });
 
   const dark = testInfo.project.use.colorScheme === 'dark';
-  expect(styles.background).toBe(dark ? 'rgb(15, 15, 17)' : 'rgb(246, 246, 247)');
-  expect(styles.color).toBe(dark ? 'rgb(244, 244, 245)' : 'rgb(24, 24, 27)');
+  expect(styles.background).toBe(dark ? 'rgb(1, 1, 2)' : 'rgb(246, 246, 247)');
+  expect(styles.color).toBe(dark ? 'rgb(247, 248, 248)' : 'rgb(24, 24, 27)');
   expect(styles.topbarPosition).toBe('sticky');
   expect(styles.topbarHeight).toBe('56px');
   expect(styles.overflow).toBeLessThanOrEqual(0);
@@ -168,7 +168,7 @@ test('toggles theme and keeps the choice after reload', async ({ page }, testInf
 
   const dark = testInfo.project.use.colorScheme === 'dark';
   const expectedAfterToggle = dark ? 'light' : 'dark';
-  const expectedBackground = expectedAfterToggle === 'dark' ? 'rgb(15, 15, 17)' : 'rgb(246, 246, 247)';
+  const expectedBackground = expectedAfterToggle === 'dark' ? 'rgb(1, 1, 2)' : 'rgb(246, 246, 247)';
 
   const html = page.locator('html');
   await expect(html).toHaveAttribute('data-theme', dark ? 'dark' : 'light');

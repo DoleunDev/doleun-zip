@@ -45,7 +45,7 @@ test('설정에서 테마를 고르면 즉시 적용되고 다시 열어도 유�
   await page.getByRole('radio', { name: '다크' }).click();
   await expect(html).toHaveAttribute('data-theme', 'dark');
   expect(await page.evaluate(() => getComputedStyle(document.body).backgroundColor)).toBe(
-    'rgb(15, 15, 17)',
+    'rgb(1, 1, 2)',
   );
 
   await page.reload();

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type RefObject } from 'react';
+import { ChevronLeft, ChevronRight } from 'lucide-react';
 import type { DoublePageDirection, Gateway } from './contract';
 import { imageMimeType } from './images';
 
@@ -422,7 +423,7 @@ export function Viewer({
             onClick={leftIsNext ? goNext : goPrevious}
             disabled={leftIsNext ? nextDisabled : previousDisabled}
           >
-            ‹
+            <ChevronLeft size={16} strokeWidth={1.5} aria-hidden="true" />
           </button>
           <div className="viewer-frame">
             {mode === 'double' ? (
@@ -458,7 +459,7 @@ export function Viewer({
             onClick={rightIsNext ? goNext : goPrevious}
             disabled={rightIsNext ? nextDisabled : previousDisabled}
           >
-            ›
+            <ChevronRight size={16} strokeWidth={1.5} aria-hidden="true" />
           </button>
         </div>
       )}

@@ -1,5 +1,14 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ChevronRight,
+  File,
+  Folder,
+  FolderOpen,
+  Moon,
+  Settings,
+  Sun,
+} from 'lucide-react';
+import {
   ArchiveError,
   type AppSettings,
   type ArchiveEntry,
@@ -1377,7 +1386,7 @@ export function App({ gateway, initialSettings }: AppProps) {
           >
             <span
               style={{
-                width: `${createProgress.total > 0 ? Math.round((createProgress.completed / createProgress.total) * 100) : 0}%`,
+                transform: `scaleX(${createProgress.total > 0 ? createProgress.completed / createProgress.total : 0})`,
               }}
             />
           </div>
@@ -1412,6 +1421,7 @@ export function App({ gateway, initialSettings }: AppProps) {
         <p className="completion-destination">위치: {createCompletion.outputPath}</p>
         <div className="status-actions">
           <button type="button" className="primary-button" onClick={handleCreateReveal}>
+            <FolderOpen size={16} strokeWidth={1.5} aria-hidden="true" />
             폴더 열기
           </button>
           <button
@@ -1468,6 +1478,7 @@ export function App({ gateway, initialSettings }: AppProps) {
               </ul>
               <div className="status-actions">
                 <button type="button" className="primary-button" onClick={handleEachReveal}>
+                  <FolderOpen size={16} strokeWidth={1.5} aria-hidden="true" />
                   폴더 열기
                 </button>
                 <button
@@ -1508,7 +1519,7 @@ export function App({ gateway, initialSettings }: AppProps) {
             >
               <span
                 style={{
-                  width: `${eachView.progress.total > 0 ? Math.round((eachView.progress.completed / eachView.progress.total) * 100) : 0}%`,
+                  transform: `scaleX(${eachView.progress.total > 0 ? eachView.progress.completed / eachView.progress.total : 0})`,
                 }}
               />
             </div>
@@ -1551,7 +1562,7 @@ export function App({ gateway, initialSettings }: AppProps) {
                 onClick={() => void openArchivePath(path)}
               >
                 <span className="entry-icon" aria-hidden="true">
-                  ·
+                  <File size={16} strokeWidth={1.5} aria-hidden="true" />
                 </span>
                 <span className="entry-name">{archiveDisplayName(path)}</span>
               </button>
@@ -1580,7 +1591,7 @@ export function App({ gateway, initialSettings }: AppProps) {
             >
               <span
                 style={{
-                  width: `${progress.total > 0 ? Math.round((progress.completed / progress.total) * 100) : 0}%`,
+                  transform: `scaleX(${progress.total > 0 ? progress.completed / progress.total : 0})`,
                 }}
               />
             </div>
@@ -1663,6 +1674,7 @@ export function App({ gateway, initialSettings }: AppProps) {
         <p className="completion-destination">위치: {completion.destination}</p>
         <div className="status-actions">
           <button type="button" className="primary-button" onClick={handleReveal}>
+            <FolderOpen size={16} strokeWidth={1.5} aria-hidden="true" />
             폴더 열기
           </button>
           <button type="button" className="secondary-button" onClick={() => setCompletion(null)}>
@@ -1688,7 +1700,7 @@ export function App({ gateway, initialSettings }: AppProps) {
           {archive.currentDir.map((segment, index) => (
             <Fragment key={`${segment}-${index}`}>
               <span className="breadcrumb-sep" aria-hidden="true">
-                ›
+                <ChevronRight size={16} strokeWidth={1.5} aria-hidden="true" />
               </span>
               <button
                 type="button"
@@ -1703,7 +1715,7 @@ export function App({ gateway, initialSettings }: AppProps) {
 
         {continueTarget !== null && (
           <div className="continue-row">
-            <button type="button" className="primary-button" onClick={handleContinueReading}>
+            <button type="button" className="secondary-button" onClick={handleContinueReading}>
               이어서 보기 ({continueTarget.page}쪽)
             </button>
           </div>
@@ -1731,7 +1743,10 @@ export function App({ gateway, initialSettings }: AppProps) {
 
         <div className="panel">
           {children.length === 0 ? (
-            <div className="empty-state">이 폴더는 비어 있습니다.</div>
+            <div className="empty-state">
+              <FolderOpen size={16} strokeWidth={1.5} aria-hidden="true" />
+              <span>이 폴더는 비어 있습니다.</span>
+            </div>
           ) : (
             <ul className="entry-list" aria-label="압축 파일 항목">
               {children.map((child) => (
@@ -1752,7 +1767,11 @@ export function App({ gateway, initialSettings }: AppProps) {
                     onKeyDown={(event) => handleEntryKeyDown(event, child)}
                   >
                     <span className="entry-icon" aria-hidden="true">
-                      {child.isDir ? '▸' : '·'}
+                      {child.isDir ? (
+                        <Folder size={16} strokeWidth={1.5} aria-hidden="true" />
+                      ) : (
+                        <File size={16} strokeWidth={1.5} aria-hidden="true" />
+                      )}
                     </span>
                     <span className="entry-name">{child.name}</span>
                     {!child.isDir && <span className="entry-meta">{formatSize(child.size)}</span>}
@@ -1913,6 +1932,11 @@ export function App({ gateway, initialSettings }: AppProps) {
             onClick={handleToggleTheme}
             aria-label={theme === 'dark' ? '라이트 모드로 전환' : '다크 모드로 전환'}
           >
+            {theme === 'dark' ? (
+              <Sun size={16} strokeWidth={1.5} aria-hidden="true" />
+            ) : (
+              <Moon size={16} strokeWidth={1.5} aria-hidden="true" />
+            )}
             {theme === 'dark' ? '라이트' : '다크'}
           </button>
           {screen !== 'settings' && (
@@ -1925,6 +1949,7 @@ export function App({ gateway, initialSettings }: AppProps) {
               }}
               disabled={job !== null || createJob !== null || eachInProgress}
             >
+              <Settings size={16} strokeWidth={1.5} aria-hidden="true" />
               설정
             </button>
           )}
