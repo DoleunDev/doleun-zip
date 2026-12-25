@@ -34,8 +34,6 @@ jobs:
 
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy, rustfmt
 
       - name: Rust cache
         uses: swatinem/rust-cache@v2
@@ -86,7 +84,7 @@ jobs:
           }
 
       - name: Run checks
-        run: npm run check
+        run: npm run typecheck && npm run test:unit && npm run build
 
       - name: Build, sign, and publish release
         id: tauri

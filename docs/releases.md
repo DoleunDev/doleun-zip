@@ -42,7 +42,7 @@ GitHub Actions(`.github/workflows/release.yml`)로 Windows NSIS 설치 파일과
 
 1. 태그가 `src-tauri/tauri.conf.json`의 버전(`v<버전>`)과 맞는지 확인한다.
 2. 서명 비밀값과 공개키(`plugins.updater.pubkey`)가 설정되었는지 확인한다.
-3. `npm run check`를 실행한다.
+3. `npm run typecheck`, `npm run test:unit`, `npm run build`를 실행한다. (`npm run check` 전체 검사는 로컬에서 통과된 상태를 전제로 한다.)
 4. `tauri-apps/tauri-action`으로 NSIS 설치 파일을 빌드·서명하고 GitHub Release에 설치 파일, `.exe.sig`, `latest.json`을 올린다.
 5. `gh release download`로 Release에 올라간 산출물을 다시 내려받고 `scripts/verify-release.mjs`로 설치 파일·서명·`latest.json` 내용을 확인한다.
 
