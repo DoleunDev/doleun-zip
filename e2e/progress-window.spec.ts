@@ -228,6 +228,18 @@ test('진행 창 안에서 비밀번호가 틀리면 다시 입력받는다', as
   await expect(page.getByRole('heading', { name: '풀기 완료' })).toBeVisible();
 });
 
+test('진행 창 요청을 읽지 못하면 오류를 남기고 닫을 수 있다', async ({ page }) => {
+  await page.addInitScript((value) => {
+    (window as unknown as { __DOLEUN_FAKE__?: unknown }).__DOLEUN_FAKE__ = value;
+  }, {});
+  await page.goto('/?progress=extract_here');
+
+  await expect(page.getByRole('heading', { name: '풀기 중단됨' })).toBeVisible();
+  await expect(page.getByRole('alert')).toHaveText('진행 창 요청을 읽지 못했습니다.');
+  await page.getByRole('button', { name: '닫기' }).click();
+  await expect.poll(() => fakeFlag(page, '__DOLEUN_FAKE_CLOSED__')).toBe(true);
+});
+
 test('진행 창 안에서 이름 충돌을 해결한다', async ({ page }) => {
   await openProgressWindow(
     page,

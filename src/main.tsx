@@ -40,16 +40,24 @@ async function start() {
       // 저장하지 못해도 이번 실행에는 옮겨 온 테마를 적용한다.
     }
   }
-  let progressRequest: LaunchRequest | null = null;
+  let progressMode = false;
   try {
-    progressRequest = await gateway.getProgressRequest();
+    progressMode = await gateway.isProgressWindow();
   } catch {
-    // 진행 창 요청을 읽지 못하면 일반 화면으로 연다.
+    // 창 종류를 확인하지 못하면 일반 화면으로 연다.
+  }
+  let progressRequest: LaunchRequest | null = null;
+  if (progressMode) {
+    try {
+      progressRequest = await gateway.getProgressRequest();
+    } catch {
+      // 진행 창 요청을 읽지 못하면 진행 창 안에 오류를 보여 준다.
+    }
   }
   applyThemePreference(settings.theme);
   createRoot(document.getElementById('root')!).render(
     <StrictMode>
-      {progressRequest !== null ? (
+      {progressMode ? (
         <ProgressWindow
           gateway={gateway}
           request={progressRequest}

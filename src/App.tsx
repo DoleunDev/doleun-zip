@@ -40,6 +40,7 @@ import {
   joinPath,
   parentFolderName,
 } from './format';
+import { errorMessage, createJobId, isPasswordError, progressScale } from './extraction';
 import { listChildren, type FolderChild } from './folderView';
 import { collectAllImages } from './imageOrder';
 import { isImageName } from './images';
@@ -120,17 +121,6 @@ interface EachExtractState {
   done: boolean;
 }
 
-function createJobId(): string {
-  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
-    return crypto.randomUUID();
-  }
-  return `${Date.now()}-${Math.random().toString(36).slice(2)}`;
-}
-
-function progressScale(completed: number, total: number): string {
-  return `scaleX(${total > 0 ? completed / total : 0})`;
-}
-
 function entryKindLabel(child: FolderChild): string {
   if (child.isDir) return '폴더';
   return isImageName(child.name) ? '이미지' : '파일';
@@ -161,17 +151,6 @@ function selectedSize(entries: ArchiveEntry[], paths: string[]): number {
 
 function createArchiveView(path: string, entries: ArchiveEntry[]): ArchiveView {
   return { path, entries, currentDir: [], selectedPaths: [] };
-}
-
-function errorMessage(caught: unknown, fallback: string): string {
-  return caught instanceof Error ? caught.message : fallback;
-}
-
-function isPasswordError(caught: unknown): caught is ArchiveError {
-  return (
-    caught instanceof ArchiveError &&
-    (caught.code === 'password_required' || caught.code === 'wrong_password')
-  );
 }
 
 function resolveContinueTarget(

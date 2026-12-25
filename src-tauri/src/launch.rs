@@ -7,7 +7,8 @@ use tauri::{Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
 pub const MAIN_WINDOW_LABEL: &str = "main";
 pub const MAIN_WINDOW_TITLE: &str = "Doleun_Zip";
-pub const PROGRESS_WINDOW_TITLE: &str = "Doleun_Zip";
+pub const PROGRESS_WINDOW_TITLE: &str = MAIN_WINDOW_TITLE;
+pub const PROGRESS_WINDOW_LABEL_PREFIX: &str = "progress-";
 pub const PROGRESS_WINDOW_WIDTH: f64 = 400.0;
 pub const PROGRESS_WINDOW_HEIGHT: f64 = 180.0;
 
@@ -145,7 +146,7 @@ pub struct ProgressRegistry {
 impl ProgressRegistry {
     pub fn next_label(&self) -> String {
         let id = self.next_id.fetch_add(1, Ordering::SeqCst) + 1;
-        format!("progress-{id}")
+        format!("{PROGRESS_WINDOW_LABEL_PREFIX}{id}")
     }
 
     pub fn register(&self, label: &str, request: LaunchRequest) {
@@ -245,26 +246,34 @@ pub fn open_progress_window(
     Ok(window)
 }
 
+fn show_main_window(app: &tauri::AppHandle, request: Option<LaunchRequest>) {
+    if let Some(request) = request {
+        queue_request(app, request);
+    }
+    let existing = app.get_webview_window(MAIN_WINDOW_LABEL);
+    let existed = existing.is_some();
+    let window = existing.or_else(|| open_main_window(app).ok());
+    if let Some(window) = window {
+        focus_window(&window);
+        if existed && is_frontend_ready(app) {
+            let _ = app.emit("launch-request", ());
+        }
+    }
+}
+
 /// 우클릭 풀기 요청은 진행 창만 열고, 그 외 요청은 메인 창을 열거나 기존 메인 창에 전달한다.
 pub fn handle_launch(app: &tauri::AppHandle, request: Option<LaunchRequest>) {
-    match plan_launch(request) {
-        LaunchPlan::Main(request) => {
-            if let Some(request) = request {
-                queue_request(app, request);
-            }
-            let existing = app.get_webview_window(MAIN_WINDOW_LABEL);
-            let existed = existing.is_some();
-            let window = existing.or_else(|| open_main_window(app).ok());
-            if let Some(window) = window {
-                focus_window(&window);
-                if existed && is_frontend_ready(app) {
-                    let _ = app.emit("launch-request", ());
+    match plan_launch(request.clone()) {
+        LaunchPlan::Main(request) => show_main_window(app, request),
+        LaunchPlan::Progress(requests) => {
+            let mut opened = false;
+            for request in requests {
+                if open_progress_window(app, request).is_ok() {
+                    opened = true;
                 }
             }
-        }
-        LaunchPlan::Progress(requests) => {
-            for request in requests {
-                let _ = open_progress_window(app, request);
+            if !opened {
+                show_main_window(app, request);
             }
         }
     }

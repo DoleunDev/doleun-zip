@@ -173,6 +173,13 @@ pub fn take_launch_requests(
 }
 
 #[tauri::command]
+pub fn is_progress_window(window: tauri::WebviewWindow) -> bool {
+    window
+        .label()
+        .starts_with(crate::launch::PROGRESS_WINDOW_LABEL_PREFIX)
+}
+
+#[tauri::command]
 pub fn get_progress_request(
     window: tauri::WebviewWindow,
     registry: tauri::State<'_, crate::launch::ProgressRegistry>,
@@ -182,7 +189,10 @@ pub fn get_progress_request(
 
 #[tauri::command]
 pub fn close_progress_window(window: tauri::WebviewWindow) -> Result<(), AppError> {
-    if !window.label().starts_with("progress-") {
+    if !window
+        .label()
+        .starts_with(crate::launch::PROGRESS_WINDOW_LABEL_PREFIX)
+    {
         return Err(AppError::io_error());
     }
     window.destroy().map_err(|_| AppError::io_error())

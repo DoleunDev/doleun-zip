@@ -56,6 +56,7 @@ pub fn run() {
             commands::cancel_create,
             commands::check_for_update,
             commands::install_update,
+            commands::is_progress_window,
             commands::get_progress_request,
             commands::close_progress_window
         ])

@@ -10,52 +10,93 @@ import {
   type Gateway,
   type LaunchRequest,
 } from './contract';
-import {
-  defaultExtractDestination,
-  extractHereDestination,
-} from './format';
+import { createJobId, errorMessage, isPasswordError, progressScale } from './extraction';
+import { defaultExtractDestination, extractHereDestination } from './format';
 import { Icon } from './Icon';
 
 interface ProgressWindowProps {
   gateway: Gateway;
-  request: LaunchRequest;
+  request: LaunchRequest | null;
   initialSettings: AppSettings;
 }
 
-function createJobId(): string {
-  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
-    return crypto.randomUUID();
+interface ProgressWindowRunnerProps {
+  gateway: Gateway;
+  request: LaunchRequest;
+  settings: AppSettings;
+}
+
+function extractionLabels(action: LaunchRequest['action']) {
+  const prefix = action === 'extract_each' ? '파일명 폴더에 풀기' : '풀기';
+  const resultSectionLabel = `${prefix} 결과`;
+  return {
+    progressTitle: `${prefix} 진행 중`,
+    progressBarLabel: `${prefix} 진행률`,
+    progressSectionLabel: `${prefix} 진행`,
+    resultSectionLabel,
+    completedTitle: `${prefix} 완료`,
+    stoppedTitle: action === 'extract_each' ? resultSectionLabel : '풀기 중단됨',
+  };
+}
+
+function ProgressRequestError({ gateway }: { gateway: Gateway }) {
+  async function closeWindow() {
+    try {
+      await gateway.closeProgressWindow();
+    } catch {
+      // 닫을 수 없어도 오류 안내는 그대로 둔다.
+    }
   }
-  return `${Date.now()}-${Math.random().toString(36).slice(2)}`;
-}
 
-function progressScale(completed: number, total: number): string {
-  return `scaleX(${total > 0 ? completed / total : 0})`;
-}
+  useEffect(() => {
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.key !== 'Escape') return;
+      event.preventDefault();
+      void closeWindow();
+    }
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [gateway]);
 
-function errorMessage(caught: unknown, fallback: string): string {
-  return caught instanceof Error ? caught.message : fallback;
-}
-
-function isPasswordError(caught: unknown): caught is ArchiveError {
   return (
-    caught instanceof ArchiveError &&
-    (caught.code === 'password_required' || caught.code === 'wrong_password')
+    <div className="progress-window">
+      <main className="progress-window-body">
+        <section className="status-card" aria-label="진행 창 오류">
+          <h1>풀기 중단됨</h1>
+          <p className="completion-error" role="alert">
+            진행 창 요청을 읽지 못했습니다.
+          </p>
+          <div className="status-actions">
+            <button type="button" className="secondary-button" onClick={() => void closeWindow()}>
+              닫기
+            </button>
+          </div>
+        </section>
+      </main>
+    </div>
   );
 }
 
-export function ProgressWindow({ gateway, request, initialSettings }: ProgressWindowProps) {
-  const settings = initialSettings;
+export function ProgressWindow(props: ProgressWindowProps) {
+  if (props.request === null) {
+    return <ProgressRequestError gateway={props.gateway} />;
+  }
+  return (
+    <ProgressWindowRunner
+      gateway={props.gateway}
+      request={props.request}
+      settings={props.initialSettings}
+    />
+  );
+}
+
+function ProgressWindowRunner({ gateway, request, settings }: ProgressWindowRunnerProps) {
   const archivePath = request.paths[0] ?? '';
   const destination =
     request.action === 'extract_here'
       ? extractHereDestination(archivePath)
       : defaultExtractDestination(archivePath);
-  const isEach = request.action === 'extract_each';
-  const progressTitle = isEach ? '파일명 폴더에 풀기 중' : '풀기 진행 중';
-  const progressBarLabel = isEach ? '파일명 폴더에 풀기 진행률' : '풀기 진행률';
-  const progressSectionLabel = isEach ? '파일명 폴더에 풀기 진행' : '풀기 진행';
-  const resultSectionLabel = isEach ? '파일명 폴더에 풀기 결과' : '풀기 결과';
+  const labels = extractionLabels(request.action);
 
   const [phase, setPhase] = useState<'running' | 'result'>('running');
   const [progress, setProgress] = useState<ExtractProgress | null>(null);
@@ -70,6 +111,8 @@ export function ProgressWindow({ gateway, request, initialSettings }: ProgressWi
   const [revealError, setRevealError] = useState<string | null>(null);
 
   const activeJobIdRef = useRef<string | null>(null);
+  const activeRunRef = useRef<Promise<void> | null>(null);
+  const closingRef = useRef(false);
   const startedRef = useRef(false);
   const closeHandlerRef = useRef<() => void | Promise<void>>(() => undefined);
 
@@ -82,12 +125,25 @@ export function ProgressWindow({ gateway, request, initialSettings }: ProgressWi
   }
 
   async function cancelAndClose() {
+    if (closingRef.current) return;
+    closingRef.current = true;
     const jobId = activeJobIdRef.current;
     if (jobId !== null) {
+      let cancelRequested = false;
       try {
         await gateway.cancelExtract(jobId);
+        cancelRequested = true;
       } catch {
         // 취소 요청이 실패해도 창은 닫는다.
+      }
+      const run = activeRunRef.current;
+      if (cancelRequested && run !== null) {
+        // 진행 중인 풀기가 부분 파일 정리를 마칠 때까지 기다린 뒤 창을 닫는다.
+        try {
+          await run;
+        } catch {
+          // 오류 결과는 이미 화면에 반영되고, 창은 닫는다.
+        }
       }
     }
     await closeWindow();
@@ -99,7 +155,7 @@ export function ProgressWindow({ gateway, request, initialSettings }: ProgressWi
         destination,
         extractedCount: 0,
         status: 'failed',
-        error: { code: 'io_error', message: '풀 압축 파일 경로가 없습니다.' },
+        error: { code: 'io_error', message: '압축 파일 경로가 없습니다.' },
       });
       setPhase('result');
       return;
@@ -182,10 +238,19 @@ export function ProgressWindow({ gateway, request, initialSettings }: ProgressWi
     }
   }
 
+  function startExtraction(password: string | null) {
+    const run = runExtraction(password);
+    activeRunRef.current = run;
+    const clear = () => {
+      if (activeRunRef.current === run) activeRunRef.current = null;
+    };
+    void run.then(clear, clear);
+  }
+
   useEffect(() => {
     if (startedRef.current) return;
     startedRef.current = true;
-    void runExtraction(null);
+    startExtraction(null);
     // 처음 열릴 때 한 번만 시작한다.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -256,7 +321,7 @@ export function ProgressWindow({ gateway, request, initialSettings }: ProgressWi
     setPasswordOpen(false);
     setPasswordInput('');
     setPasswordError(null);
-    void runExtraction(password);
+    startExtraction(password);
   }
 
   async function handleReveal() {
@@ -269,20 +334,14 @@ export function ProgressWindow({ gateway, request, initialSettings }: ProgressWi
   }
 
   const resultTitle =
-    result?.status === 'completed'
-      ? isEach
-        ? '파일명 폴더에 풀기 완료'
-        : '풀기 완료'
-      : isEach
-        ? '파일명 폴더에 풀기 결과'
-        : '풀기 중단됨';
+    result?.status === 'completed' ? labels.completedTitle : labels.stoppedTitle;
 
   return (
     <div className="progress-window">
       <main className="progress-window-body">
         {phase === 'running' ? (
-          <section className="status-card" aria-label={progressSectionLabel}>
-            <h1>{progressTitle}</h1>
+          <section className="status-card" aria-label={labels.progressSectionLabel}>
+            <h1>{labels.progressTitle}</h1>
             <p className="progress-count">
               {progress ? `${progress.completed} / ${progress.total}` : '준비 중…'}
             </p>
@@ -290,7 +349,7 @@ export function ProgressWindow({ gateway, request, initialSettings }: ProgressWi
               <div
                 className="progress-bar"
                 role="progressbar"
-                aria-label={progressBarLabel}
+                aria-label={labels.progressBarLabel}
                 aria-valuemin={0}
                 aria-valuemax={progress.total}
                 aria-valuenow={progress.completed}
@@ -309,7 +368,7 @@ export function ProgressWindow({ gateway, request, initialSettings }: ProgressWi
             </button>
           </section>
         ) : result !== null ? (
-          <section className="status-card" aria-label={resultSectionLabel}>
+          <section className="status-card" aria-label={labels.resultSectionLabel}>
             <h1>{resultTitle}</h1>
             {result.status === 'completed' ? (
               <p>{result.extractedCount}개 항목을 풀었습니다.</p>

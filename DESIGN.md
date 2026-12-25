@@ -249,6 +249,7 @@ UI 마감 티켓(T16)에서 확정한 값이다. 공통 규칙과 다른 부분�
 - 대화상자·패널·뷰어 열림: `opacity` + `translateY(4px)` + `scale(0.98)`; 닫힘은 즉시
 - 선택(`aria-pressed`) 버튼: `::after` 레이어 `opacity` 150ms ease-out
 - 진행 막대: `transform: scaleX(...)` **120ms ease-out**
+- 진행 창은 OS 제목 표시줄이 있는 400×180 크기(항상 위, 크기 조절 불가)로 두고 안쪽은 카드 여백 12px·제목 16px·8px 간격 규칙을 따른다
 - 패키지 없이 순수 CSS
 
 ### 2.8 상태 표시

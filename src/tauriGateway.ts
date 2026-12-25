@@ -183,6 +183,9 @@ export function createTauriGateway(): Gateway {
     async takeLaunchRequests() {
       return invokeOrThrow<LaunchRequest[]>('take_launch_requests', {});
     },
+    async isProgressWindow() {
+      return invokeOrThrow<boolean>('is_progress_window', {});
+    },
     async getProgressRequest() {
       return invokeOrThrow<LaunchRequest | null>('get_progress_request', {});
     },

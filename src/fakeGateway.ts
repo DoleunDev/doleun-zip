@@ -260,6 +260,11 @@ export function createFakeGateway(config: FakeConfig = {}): Gateway {
     return value;
   }
 
+  function recordCancel(jobId: string) {
+    window.__DOLEUN_FAKE_CANCELLED__ = window.__DOLEUN_FAKE_CANCELLED__ ?? [];
+    window.__DOLEUN_FAKE_CANCELLED__.push(jobId);
+  }
+
   async function sleepUnlessCancelled(ms: number, jobId: string): Promise<boolean> {
     let elapsed = 0;
     const step = 10;
@@ -452,8 +457,7 @@ export function createFakeGateway(config: FakeConfig = {}): Gateway {
       resolve({ ...resolution });
     },
     async cancelExtract(jobId: string) {
-      window.__DOLEUN_FAKE_CANCELLED__ = window.__DOLEUN_FAKE_CANCELLED__ ?? [];
-      window.__DOLEUN_FAKE_CANCELLED__.push(jobId);
+      recordCancel(jobId);
       cancelled.add(jobId);
       const resolve = pendingConflicts.get(jobId);
       if (resolve) {
@@ -550,8 +554,7 @@ export function createFakeGateway(config: FakeConfig = {}): Gateway {
       }
     },
     async cancelCreate(jobId: string) {
-      window.__DOLEUN_FAKE_CANCELLED__ = window.__DOLEUN_FAKE_CANCELLED__ ?? [];
-      window.__DOLEUN_FAKE_CANCELLED__.push(jobId);
+      recordCancel(jobId);
       cancelled.add(jobId);
       const resolve = pendingConflicts.get(jobId);
       if (resolve) {
@@ -612,10 +615,13 @@ export function createFakeGateway(config: FakeConfig = {}): Gateway {
     async takeLaunchRequests() {
       return pendingLaunch.splice(0, pendingLaunch.length);
     },
+    async isProgressWindow() {
+      return new URLSearchParams(window.location.search).has('progress');
+    },
     async getProgressRequest() {
       const params = new URLSearchParams(window.location.search);
       const action = params.get('progress');
-      if (action !== 'extract_here' && action !== 'extract_each' && action !== 'create_zip') {
+      if (action !== 'extract_here' && action !== 'extract_each') {
         return null;
       }
       const paths = params.getAll('path').filter((path) => path.length > 0);
