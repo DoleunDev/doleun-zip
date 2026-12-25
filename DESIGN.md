@@ -150,15 +150,15 @@ UI 마감 티켓(T16)에서 확정한 값이다. 공통 규칙과 다른 부분�
 
 ### 2.1 색·테마 토큰
 
-#### 다크 (Linear 원문)
+#### 다크 (Linear 원문 + 캔버스 `#08090a`)
 | 토큰 | 값 | 쓰는 곳 |
 |---|---|---|
-| `--bg` | `#010102` | 전체 배경(canvas) |
-| `--surface` | `#0f1011` | 카드·입력창·패널(surface-1) |
-| `--surface-2` | `#141516` | 다크 목록 행 hover 배경(surface-2) |
+| `--bg` | `#08090a` | 전체 배경(canvas) |
+| `--surface` | `#0f1011` | 타이틀바·카드·입력창·패널(surface-1) |
+| `--surface-2` | `#141516` | 목록 행·타이틀바 메뉴 hover(surface-2) |
 | `--surface-3` | `#18191a` | 표면 3단계(surface-3) |
 | `--surface-4` | `#191a1b` | 표면 4단계(surface-4) |
-| `--header` | `rgba(1, 1, 2, 0.72)` | 상단바 배경(전역 프로스티드 기준 유지, 기존 0.72 알파 유지) |
+| `--header` | `rgba(8, 9, 10, 0.72)` | 뷰어 상단바 배경(프로스티드 기준, 캔버스 0.72 알파) |
 | `--ink` | `#f7f8f8` | 기본 글자 |
 | `--muted` | `#d0d6e0` | 설명·보조 글자(Linear ink-muted) |
 | `--subtle` | `#8a8f98` | 메타·캡션·아이콘(Linear ink-subtle) |
@@ -168,14 +168,14 @@ UI 마감 티켓(T16)에서 확정한 값이다. 공통 규칙과 다른 부분�
 | `--danger` | `#f87171` | 오류 표시(기존 유지) |
 | `--success` | `#4ade80` | 완료 표시(기존 유지) |
 | `--line` | `#23252a` | 1px 구분선·테두리(Linear hairline) |
-| `--line-strong` | `#34343a` | 강조 구분선(Linear hairline-strong) |
+| `--line-strong` | `#34343a` | 강조 구분선·창 닫기 hover(Linear hairline-strong) |
 
 #### 라이트 (기존 유지)
 | 토큰 | 값 | 쓰는 곳 |
 |---|---|---|
 | `--bg` | `#f6f6f7` | 전체 배경 |
-| `--surface` | `#ffffff` | 카드·입력창·패널 |
-| `--header` | `rgba(246, 246, 247, 0.76)` | 상단바 배경 |
+| `--surface` | `#ffffff` | 타이틀바·카드·입력창·패널 |
+| `--header` | `rgba(246, 246, 247, 0.76)` | 뷰어 상단바 배경 |
 | `--ink` | `#18181b` | 기본 글자 |
 | `--muted` | `#52525b` | 보조 글자·설명 |
 | `--subtle` | `var(--muted)` | 메타·캡션(새 색 없음) |
@@ -187,39 +187,54 @@ UI 마감 티켓(T16)에서 확정한 값이다. 공통 규칙과 다른 부분�
 - 라이트 primary hover: `color-mix(in srgb, var(--accent) 88%, #000)` (12% 어둡게)
 - 선택 상태: `--accent` 테두리 + 글자
 - 경고: 새 색을 만들지 않고 neutral 또는 `--danger` 재사용
-- 다크 E2E 토큰 검증 기대값: `rgb(1, 1, 2)`, `rgb(247, 248, 248)`
+- 다크 E2E 토큰 검증 기대값: `rgb(8, 9, 10)`, `rgb(247, 248, 248)`
 
-### 2.2 타이포그래피
-- 공통 1.3 표를 그대로 사용한다: 제목 22px/1.3/700, 섹션 15~16px/1.4/600, 본문 14px/1.55/400, 보조·캡션 12~13px/1.45/400, 코드·숫자 JetBrains Mono 13px/1.55/400
-- 버튼 텍스트: 14px / 500 / 1.2
-- Linear의 별도 표(Linear Display/Text/Mono)는 쓰지 않는다.
+### 2.2 타이포그래피 (컴팩트)
+- 화면·카드 제목: `16px / 1.3 / 600`
+- 본문: `13px / 1.45 / 400`
+- 보조·캡션: `11.5~12.5px / 1.45 / 400`
+- 버튼: `12.5px / 1.2 / 500`
+- 코드·숫자: JetBrains Mono `12px / 1.45 / 400` (`font-variant-numeric: tabular-nums`)
+- 한글 Pretendard, 코드·숫자 JetBrains Mono 유지. Linear의 별도 타이포 표는 쓰지 않는다.
 
-### 2.3 버튼
-- 높이 **36px**, 둥글기 **8px**, padding **8px 14px**
+### 2.3 창 크롬: 커스텀 타이틀바
+- OS 기본 제목 표시줄을 끈다(`decorations: false`).
+- 필요한 창 권한: `core:window:allow-close`, `core:window:allow-minimize`, `core:window:allow-toggle-maximize`, `core:window:allow-start-dragging`
+- 높이 **40px**, 3칸 grid `1fr auto 1fr`
+  - 왼쪽: ☰(`Menu` 아이콘, 28×28) + `Doleun_Zip` (13px/600)
+  - 정중앙: 파일명 1회만 표시 (없으면 빈칸), `max-width: min(360px, 38vw)`, 말줄임
+  - 오른쪽: 최소화(`Minus`)·최대화(`Square`)·닫기(`X`) 버튼, 각 폭 36px·높이 40px, 아이콘 14px
+- 빈 영역(버튼·메뉴 제외)은 왼쪽 버튼 드래그로 창 이동, 더블클릭으로 최대화 토글
+- ☰ 메뉴: `다른 파일 열기`(아카이브를 연 경우), `설정`, 구분선, `테마: 라이트/다크` 전환. 바깥 클릭 또는 Escape로 닫힘
+- 뷰어 상단바는 메뉴 안으로 숨기지 않고 컴팩트 비율만 적용
+
+### 2.4 버튼
+- 높이 **30px**, 둥글기 **6px**, padding **5px 10px**, 글자 `12.5px / 500 / 1.2`
 - primary: `--accent` 배경 + 흰 글자 (다크 hover `#828fff`, pressed `#5e69d1`; 라이트 hover는 `color-mix` 12% 어둡게)
 - secondary: `--surface` 배경 + 1px `var(--line)` 테두리, hover는 `--accent` 테두리
 - 화면당 primary 강조 버튼 1개: 목록 화면은 `전체 풀기` primary, `이어서 보기` secondary
 - 눌림: `transform: scale(0.98)` + primary pressed 색
 - disabled: `opacity: 0.55`, `cursor: default`
 
-### 2.4 레이아웃·목록 밀도
-- 상단바 56px, sticky, `backdrop-filter: blur(16px)`
-- 패널: 1px `var(--line)`, 안쪽 여백 24px, 둥글기 12px
-- 목록 한 줄: **28px** (`min-height: 28px`, 세로 padding 3px, 14px × 1.55 = 21.7px 기준)
-- `entry-list` padding **4px**
-- `entry-item` 왼쪽 padding **4px**
-- `entry-row` 좌우 padding **8px**, 아이콘-글자 간격 **8px**
-- 체크박스 **16px** 유지
-- 아이콘 **16px**, 24×24 테두리 박스 제거; 파일 아이콘 `--muted`, 폴더 아이콘 `--accent`
-- 드래그앤드롭 중 시각 강조는 추가하지 않는다
+### 2.5 레이아웃·목록 밀도
+- `.app`은 `height: 100vh` 세로 flex, 본문 `.main`은 창 폭 전체(`max-width` 없음), padding **12px**, 세로 스크롤
+- 카드·대화상자 안쪽 여백 **12~16px**
+- 파일명은 타이틀바 정중앙에만 1회 표시하고 콘텐츠 헤딩은 제거. 경로는 액션바 왼쪽 `⌂ › 하위 폴더`로 표시(홈 아이콘 버튼이 루트 이동)
+- 아카이브 액션바: `min-height: 38px`, padding `4px 12px`, 좁은 폭 줄바꿈 허용. 왼쪽 경로, 오른쪽 `이어서 보기`·`전체 풀기`·`선택 항목 풀기`·`다른 폴더에 풀기`를 한 줄 정렬
+- 목록은 가운데 박스 없이 창 폭 전체를 채운다. 한 줄 **24px**, 항목 왼쪽 padding **12px**, 행 오른쪽 padding **12px**, 아이콘-글자 간격 **8px**, 체크박스·아이콘 **14px**
+- 목록 행 hover: 다크 `--surface-2`, 라이트 `--bg`. 드래그앤드롭 중 시각 강조는 추가하지 않음
+- 상태바: 아카이브 목록 화면 맨 아래 **26px**, 왼쪽 `n개 항목 · n개 선택됨`, 오른쪽 `총 <용량>`
+- 패널·카드 둥글기 `12px`, 버튼·타이틀바 메뉴 항목 둥글기 `6px`
+- 뷰어 상단바 **38px**, 스테이지·스크롤 padding **8px**, 이전/다음 버튼 높이 30px·최소 폭 36px
 
-### 2.5 아이콘
-- `lucide-react` 사용, `strokeWidth={1.5}`, 크기 16px
+### 2.6 아이콘
+- `lucide-react` 사용, `strokeWidth={1.5}`, 크기 **14px**
 - 기존 텍스트 기호 교체: 파일 `File`, 폴더 `Folder`, 뷰어 이전/다음 `ChevronLeft`/`ChevronRight`, 경로 구분 `ChevronRight`
-- 추가 아이콘+글자: 테마 `Sun`/`Moon`, 설정 `Settings`, 폴더 열기 `FolderOpen`
+- 추가 아이콘: 테마 `Sun`/`Moon`, 설정 `Settings`, 폴더 열기 `FolderOpen`, 경로 루트 `Home`
+- 창 크롬 아이콘: `Menu`, `Minus`, `Square`, `X`
 - 아이콘은 `aria-hidden`, 기존 버튼 접근성 이름 유지; 나머지 버튼은 텍스트만 유지
 
-### 2.6 모션
+### 2.7 모션
 - 원칙: 300ms 미만 ease-out, transform/opacity만 사용, 키보드 반복 이동(뷰어 좌우)과 세로 스크롤 추적에는 모션 없음, `prefers-reduced-motion: reduce` 존중
 - 공통 **150ms ease-out**
 - 버튼 눌림: `transform: scale(0.98)`
@@ -228,21 +243,21 @@ UI 마감 티켓(T16)에서 확정한 값이다. 공통 규칙과 다른 부분�
 - 진행 막대: `transform: scaleX(...)` **120ms ease-out**
 - 패키지 없이 순수 CSS
 
-### 2.7 상태 표시
-- hover: secondary는 `--accent` 테두리, primary는 다크 `#828fff` / 라이트 `color-mix` 12% 어둡게
+### 2.8 상태 표시
+- hover: secondary는 `--accent` 테두리, primary는 다크 `#828fff` / 라이트 `color-mix` 12% 어둡게; 타이틀바 메뉴·창 버튼은 `--surface-2`(라이트는 `--bg`), 닫기 버튼은 `--line-strong`
 - focus-visible: 모든 버튼·입력·목록 행에 `2px solid var(--accent)`, `outline-offset: 1px`
 - disabled: `opacity: 0.55`, `cursor: default`
-- 빈 화면: "이 폴더는 비어 있습니다." 문구 + 16px `FolderOpen` 아이콘
+- 빈 화면: "이 폴더는 비어 있습니다." 문구 + 14px `FolderOpen` 아이콘
 - 로딩/진행: "불러오는 중…"/"준비 중…" 텍스트와 8px 진행 막대 유지, 스피너 추가 없음
 
-### 2.8 doleun-zip 마무리 체크리스트
-- [ ] 다크 Linear 토큰과 라이트 기존 토큰이 위 표와 일치하고, 다크 상단바는 `rgba(1, 1, 2, 0.72)` + blur 16px다.
-- [ ] 라이트 `--subtle: var(--muted)`와 primary hover `color-mix` 12%가 적용됐다.
-- [ ] 버튼 높이 36px·둥글기 8px·padding 8px 14px·눌림 `scale(0.98)`과 화면당 primary 1개 규칙을 지켰다.
-- [ ] 목록 행 28px와 가로 수치(padding 4px/4px/8px, 간격 8px, 아이콘 16px 박스 없음)를 지켰다.
-- [ ] 타이포그래피는 공통 1.3 표를 유지하고 버튼 텍스트만 14px/500/1.2다.
-- [ ] Lucide 16px·1.5px 선 아이콘을 확정된 자리에만 쓰고 나머지 버튼은 텍스트만 유지했다.
+### 2.9 doleun-zip 마무리 체크리스트
+- [ ] 다크 캔버스가 `#08090a`이고 나머지 Linear 다크 토큰·라이트 토큰이 위 표와 일치한다.
+- [ ] 커스텀 타이틀바가 40px·`1fr auto 1fr` grid이고 파일명이 창 정중앙에 1회 표시되며, ☰·앱 이름·최소화·최대화·닫기 버튼과 창 드래그·더블클릭 최대화가 동작한다.
+- [ ] `decorations: false`와 창 권한 4종(`close`, `minimize`, `toggle-maximize`, `start-dragging`)이 설정되어 있다.
+- [ ] ☰ 메뉴에 다른 파일 열기·설정·테마가 들어가고, 바깥 클릭·Escape로 닫힌다.
+- [ ] 버튼 높이 30px·둥글기 6px·padding 5px 10px·눌림 `scale(0.98)`과 화면당 primary 1개 규칙을 지켰다.
+- [ ] 목록 행 24px, 항목·행 padding과 14px 체크박스·아이콘, 창 폭 전체 채움, 상태바 26px가 적용됐다.
+- [ ] 타이포그래피는 2.2 컴팩트 표를 지키고 아이콘은 14px·1.5px 선을 유지한다.
 - [ ] 모션은 150ms ease-out, 진행 막대 `scaleX` 120ms, 선택 `::after` opacity 150ms이며 reduced-motion에서 꺼진다.
-- [ ] hover·focus-visible·disabled·빈 화면·로딩 상태를 확정값대로 적용했다.
-- [ ] `e2e/open-archive.spec.ts`(156-157, 171)와 `e2e/settings.spec.ts`(47-48)의 다크 색 기대값만 새 토큰(`rgb(1, 1, 2)`, `rgb(247, 248, 248)`)으로 바뀌었고 나머지 테스트는 그대로다.
+- [ ] `e2e/open-archive.spec.ts`(156-157, 171)와 `e2e/settings.spec.ts`(47-48)의 다크 배경 기대값이 `rgb(8, 9, 10)`으로 바뀌었고, `e2e/window-chrome.spec.ts`의 타이틀바·메뉴·상태바 테스트가 통과한다.
 - [ ] `npm run check`가 통과했다.

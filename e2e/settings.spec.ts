@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { openSettingsFromMenu } from './floating-menu';
 
 const ARCHIVE_PATH = 'C:\\Users\\tester\\Downloads\\만화.zip';
 const DEFAULT_DESTINATION = 'C:\\Users\\tester\\Downloads\\만화';
@@ -33,7 +34,7 @@ test('설정에서 테마를 고르면 즉시 적용되고 다시 열어도 유�
 
   await expect(html).toHaveAttribute('data-theme', osDark ? 'dark' : 'light');
 
-  await page.getByRole('button', { name: '설정' }).click();
+  await openSettingsFromMenu(page);
   await expect(page.getByRole('heading', { name: '설정' })).toBeVisible();
   await expect(page.getByRole('radio', { name: '시스템 따라가기' })).toBeChecked();
   await expect(page.getByRole('radio', { name: '완료 화면' })).toBeChecked();
@@ -45,12 +46,12 @@ test('설정에서 테마를 고르면 즉시 적용되고 다시 열어도 유�
   await page.getByRole('radio', { name: '다크' }).click();
   await expect(html).toHaveAttribute('data-theme', 'dark');
   expect(await page.evaluate(() => getComputedStyle(document.body).backgroundColor)).toBe(
-    'rgb(1, 1, 2)',
+    'rgb(8, 9, 10)',
   );
 
   await page.reload();
   await expect(html).toHaveAttribute('data-theme', 'dark');
-  await page.getByRole('button', { name: '설정' }).click();
+  await openSettingsFromMenu(page);
   await expect(page.getByRole('radio', { name: '다크' })).toBeChecked();
 
   await page.getByRole('radio', { name: '라이트' }).click();
@@ -68,7 +69,7 @@ test('저장된 테마를 화면을 그리기 전에 적용해 첫 화면이 깜
     pick: ARCHIVE_PATH,
     archives: { [ARCHIVE_PATH]: { entries } },
   });
-  await page.getByRole('button', { name: '설정' }).click();
+  await openSettingsFromMenu(page);
   await page.getByRole('radio', { name: '다크' }).click();
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
 
@@ -142,10 +143,10 @@ test('풀기 완료 동작을 폴더 자동 열기로 고르면 완료 후 폴�
     pick: ARCHIVE_PATH,
     archives: { [ARCHIVE_PATH]: { entries } },
   });
-  await page.getByRole('button', { name: '설정' }).click();
+  await openSettingsFromMenu(page);
   await page.getByRole('radio', { name: '폴더 자동 열기' }).click();
   await page.reload();
-  await page.getByRole('button', { name: '설정' }).click();
+  await openSettingsFromMenu(page);
   await expect(page.getByRole('radio', { name: '폴더 자동 열기' })).toBeChecked();
   await page.getByRole('button', { name: '뒤로' }).click();
 
@@ -170,7 +171,7 @@ test('풀기 완료 동작을 조용히 닫기로 고르면 완료 화면 없이
   page,
 }) => {
   await openArchive(page);
-  await page.getByRole('button', { name: '설정' }).click();
+  await openSettingsFromMenu(page);
   await page.getByRole('radio', { name: '조용히 닫기' }).click();
   await page.getByRole('button', { name: '뒤로' }).click();
 

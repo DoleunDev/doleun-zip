@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { toggleThemeFromMenu } from './floating-menu';
 
 const ARCHIVE_PATH = 'C:\\Users\\tester\\Downloads\\만화.zip';
 
@@ -88,7 +89,7 @@ test('starts on the home screen and opens a ZIP into an entry list', async ({ pa
   await expect(page.getByRole('button', { name: '2권' })).toBeVisible();
   await expect(page.getByRole('button', { name: '빈 폴더' })).toBeVisible();
   await expect(page.getByRole('button', { name: 'readme.md' })).toBeVisible();
-  await expect(page.getByText('12 B')).toBeVisible();
+  await expect(page.getByText('12 B', { exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: '001.jpg' })).toHaveCount(0);
 });
 
@@ -96,7 +97,7 @@ test('navigates into folders with double-click and back via the path', async ({ 
   await openSampleArchive(page);
 
   const breadcrumb = page.getByRole('navigation', { name: '현재 경로' });
-  await expect(breadcrumb.getByRole('button', { name: '만화.zip' })).toHaveAttribute('aria-current', 'page');
+  await expect(breadcrumb.getByRole('button', { name: '압축 파일 루트' })).toHaveAttribute('aria-current', 'page');
 
   await page.getByRole('button', { name: '1권' }).dblclick();
   await expect(page.getByRole('button', { name: '001.jpg' })).toBeVisible();
@@ -108,7 +109,7 @@ test('navigates into folders with double-click and back via the path', async ({ 
   await expect(page.getByRole('button', { name: '003.jpg' })).toBeVisible();
   await expect(breadcrumb.getByRole('button', { name: '2화' })).toHaveAttribute('aria-current', 'page');
 
-  await breadcrumb.getByRole('button', { name: '만화.zip' }).click();
+  await breadcrumb.getByRole('button', { name: '압축 파일 루트' }).click();
   await expect(page.getByRole('button', { name: 'readme.md' })).toBeVisible();
   await expect(page.getByRole('button', { name: '1권' })).toBeVisible();
 });
@@ -142,7 +143,7 @@ test('applies DESIGN tokens, prefers-color-scheme, and avoids horizontal overflo
 
   const styles = await page.evaluate(() => {
     const body = getComputedStyle(document.body);
-    const topbar = getComputedStyle(document.querySelector('.topbar')!);
+    const topbar = getComputedStyle(document.querySelector('.titlebar')!);
     return {
       background: body.backgroundColor,
       color: body.color,
@@ -153,10 +154,10 @@ test('applies DESIGN tokens, prefers-color-scheme, and avoids horizontal overflo
   });
 
   const dark = testInfo.project.use.colorScheme === 'dark';
-  expect(styles.background).toBe(dark ? 'rgb(1, 1, 2)' : 'rgb(246, 246, 247)');
+  expect(styles.background).toBe(dark ? 'rgb(8, 9, 10)' : 'rgb(246, 246, 247)');
   expect(styles.color).toBe(dark ? 'rgb(247, 248, 248)' : 'rgb(24, 24, 27)');
-  expect(styles.topbarPosition).toBe('sticky');
-  expect(styles.topbarHeight).toBe('56px');
+  expect(styles.topbarPosition).toBe('relative');
+  expect(styles.topbarHeight).toBe('40px');
   expect(styles.overflow).toBeLessThanOrEqual(0);
 });
 
@@ -168,12 +169,12 @@ test('toggles theme and keeps the choice after reload', async ({ page }, testInf
 
   const dark = testInfo.project.use.colorScheme === 'dark';
   const expectedAfterToggle = dark ? 'light' : 'dark';
-  const expectedBackground = expectedAfterToggle === 'dark' ? 'rgb(1, 1, 2)' : 'rgb(246, 246, 247)';
+  const expectedBackground = expectedAfterToggle === 'dark' ? 'rgb(8, 9, 10)' : 'rgb(246, 246, 247)';
 
   const html = page.locator('html');
   await expect(html).toHaveAttribute('data-theme', dark ? 'dark' : 'light');
 
-  await page.getByRole('button', { name: dark ? '라이트 모드로 전환' : '다크 모드로 전환' }).click();
+  await toggleThemeFromMenu(page, dark);
 
   await expect(html).toHaveAttribute('data-theme', expectedAfterToggle);
   expect(await page.evaluate(() => getComputedStyle(document.body).backgroundColor)).toBe(expectedBackground);

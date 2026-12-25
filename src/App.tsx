@@ -4,9 +4,14 @@ import {
   File,
   Folder,
   FolderOpen,
+  Home,
+  Menu,
+  Minus,
   Moon,
   Settings,
+  Square,
   Sun,
+  X,
 } from 'lucide-react';
 import {
   ArchiveError,
@@ -219,6 +224,7 @@ export function App({ gateway, initialSettings }: AppProps) {
   const [resolvingEachConflict, setResolvingEachConflict] = useState(false);
   const [associationIssue, setAssociationIssue] = useState<string | null>(null);
   const [openingAssociation, setOpeningAssociation] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
 
   const archivePathRef = useRef<string | null>(null);
   const readingPositionTokenRef = useRef(0);
@@ -235,10 +241,35 @@ export function App({ gateway, initialSettings }: AppProps) {
   const eachCancelRequestedRef = useRef(false);
   const eachPasswordResolverRef = useRef<((value: string | null) => void) | null>(null);
   const eachBatchConflictRef = useRef<ConflictAction | null>(null);
+  const titlebarMenuRef = useRef<HTMLDivElement | null>(null);
+  const titlebarMenuButtonRef = useRef<HTMLButtonElement | null>(null);
 
   useEffect(() => {
     setTheme(applyThemePreference(settings.theme));
   }, [settings.theme]);
+
+  useEffect(() => {
+    if (!menuOpen) return undefined;
+    function handlePointerDown(event: MouseEvent) {
+      const target = event.target as Node;
+      if (
+        titlebarMenuRef.current?.contains(target) ||
+        titlebarMenuButtonRef.current?.contains(target)
+      ) {
+        return;
+      }
+      setMenuOpen(false);
+    }
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.key === 'Escape') setMenuOpen(false);
+    }
+    document.addEventListener('mousedown', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [menuOpen]);
 
   useEffect(() => {
     if (settings.theme !== 'system' || typeof window.matchMedia !== 'function') return undefined;
@@ -1373,6 +1404,46 @@ export function App({ gateway, initialSettings }: AppProps) {
     void updateSettings({ ...settings, theme: nextTheme });
   }
 
+  function handleOpenSettingsFromMenu() {
+    setMenuOpen(false);
+    setViewer(null);
+    setScreen('settings');
+    setNotice(null);
+  }
+
+  function handleOpenFileFromMenu() {
+    setMenuOpen(false);
+    void handleOpen();
+  }
+
+  function handleToggleThemeFromMenu() {
+    setMenuOpen(false);
+    handleToggleTheme();
+  }
+
+  function handleWindowMinimize() {
+    void gateway.minimizeWindow().catch(() => undefined);
+  }
+
+  function handleWindowMaximize() {
+    void gateway.toggleMaximizeWindow().catch(() => undefined);
+  }
+
+  function handleWindowClose() {
+    void gateway.closeWindow().catch(() => undefined);
+  }
+
+  function handleTitlebarMouseDown(event: React.MouseEvent<HTMLElement>) {
+    if (event.button !== 0) return;
+    const target = event.target as HTMLElement;
+    if (target.closest('button, .titlebar-menu')) return;
+    if (event.detail === 2) {
+      void gateway.toggleMaximizeWindow().catch(() => undefined);
+    } else {
+      void gateway.startDraggingWindow().catch(() => undefined);
+    }
+  }
+
   const createProgressContent =
     createJob !== null ? (
       <section className="status-card" aria-label="압축하기 진행">
@@ -1678,62 +1749,54 @@ export function App({ gateway, initialSettings }: AppProps) {
         </div>
       </section>
     ) : (
-      <section aria-label="압축 파일 목록">
-        <div className="archive-header">
-          <h1>{archiveName}</h1>
-          <span className="entry-count">{archive.entries.length}개 항목</span>
-        </div>
-
-        <nav className="breadcrumb" aria-label="현재 경로">
-          <button
-            type="button"
-            onClick={() => goToDir(0)}
-            aria-current={archive.currentDir.length === 0 ? 'page' : undefined}
-          >
-            {archiveName}
-          </button>
-          {archive.currentDir.map((segment, index) => (
-            <Fragment key={`${segment}-${index}`}>
-              <span className="breadcrumb-sep" aria-hidden="true">
-                <Icon icon={ChevronRight} />
-              </span>
-              <button
-                type="button"
-                onClick={() => goToDir(index + 1)}
-                aria-current={index === archive.currentDir.length - 1 ? 'page' : undefined}
-              >
-                {segment}
+      <section className="archive-section" aria-label="압축 파일 목록">
+        <div className="action-bar">
+          <nav className="path-bar" aria-label="현재 경로">
+            <button
+              type="button"
+              className="path-root"
+              onClick={() => goToDir(0)}
+              aria-label="압축 파일 루트"
+              aria-current={archive.currentDir.length === 0 ? 'page' : undefined}
+            >
+              <Icon icon={Home} />
+            </button>
+            {archive.currentDir.map((segment, index) => (
+              <Fragment key={`${segment}-${index}`}>
+                <span className="path-sep" aria-hidden="true">
+                  <Icon icon={ChevronRight} />
+                </span>
+                <button
+                  type="button"
+                  onClick={() => goToDir(index + 1)}
+                  aria-current={index === archive.currentDir.length - 1 ? 'page' : undefined}
+                >
+                  {segment}
+                </button>
+              </Fragment>
+            ))}
+          </nav>
+          <div className="action-bar-actions">
+            {continueTarget !== null && (
+              <button type="button" className="secondary-button" onClick={handleContinueReading}>
+                이어서 보기 ({continueTarget.page}쪽)
               </button>
-            </Fragment>
-          ))}
-        </nav>
-
-        {continueTarget !== null && (
-          <div className="continue-row">
-            <button type="button" className="secondary-button" onClick={handleContinueReading}>
-              이어서 보기 ({continueTarget.page}쪽)
+            )}
+            <button type="button" className="primary-button" onClick={handleExtractAll}>
+              전체 풀기
+            </button>
+            <button
+              type="button"
+              className="secondary-button"
+              onClick={handleExtractSelected}
+              disabled={archive.selectedPaths.length === 0}
+            >
+              선택 항목 풀기
+            </button>
+            <button type="button" className="secondary-button" onClick={handleExtractToFolder}>
+              다른 폴더에 풀기
             </button>
           </div>
-        )}
-
-        <div className="archive-actions">
-          <button type="button" className="primary-button" onClick={handleExtractAll}>
-            전체 풀기
-          </button>
-          <button
-            type="button"
-            className="secondary-button"
-            onClick={handleExtractSelected}
-            disabled={archive.selectedPaths.length === 0}
-          >
-            선택 항목 풀기
-          </button>
-          <button type="button" className="secondary-button" onClick={handleExtractToFolder}>
-            다른 폴더에 풀기
-          </button>
-          {archive.selectedPaths.length > 0 && (
-            <span className="selection-count">{archive.selectedPaths.length}개 선택됨</span>
-          )}
         </div>
 
         <div className="panel">
@@ -1899,9 +1962,126 @@ export function App({ gateway, initialSettings }: AppProps) {
     </section>
   );
 
+  const titlebarMenuHasFileActions = archive !== null || screen !== 'settings';
+  const titlebar = (
+    <header className="titlebar" onMouseDown={handleTitlebarMouseDown}>
+      <div className="titlebar-left">
+        <button
+          ref={titlebarMenuButtonRef}
+          type="button"
+          className="titlebar-menu-button"
+          aria-label="메뉴"
+          aria-haspopup="menu"
+          aria-controls="titlebar-menu"
+          aria-expanded={menuOpen}
+          onClick={() => setMenuOpen((open) => !open)}
+        >
+          <Icon icon={Menu} />
+        </button>
+        <span className="brand">Doleun_Zip</span>
+      </div>
+      <div className="titlebar-center">
+        {archive !== null && (
+          <h1 className="titlebar-filename" title={archiveName ?? undefined}>
+            {archiveName}
+          </h1>
+        )}
+      </div>
+      <div className="titlebar-right">
+        <button
+          type="button"
+          className="window-button"
+          aria-label="최소화"
+          onClick={handleWindowMinimize}
+        >
+          <Icon icon={Minus} />
+        </button>
+        <button
+          type="button"
+          className="window-button"
+          aria-label="최대화"
+          onClick={handleWindowMaximize}
+        >
+          <Icon icon={Square} />
+        </button>
+        <button
+          type="button"
+          className="window-button close"
+          aria-label="닫기"
+          onClick={handleWindowClose}
+        >
+          <Icon icon={X} />
+        </button>
+      </div>
+      {menuOpen && (
+        <div className="titlebar-menu" id="titlebar-menu" role="menu" ref={titlebarMenuRef}>
+          {archive !== null && (
+            <button
+              type="button"
+              role="menuitem"
+              className="titlebar-menu-item"
+              onClick={handleOpenFileFromMenu}
+              disabled={busy || job !== null || createJob !== null || eachInProgress}
+            >
+              다른 파일 열기
+            </button>
+          )}
+          {screen !== 'settings' && (
+            <button
+              type="button"
+              role="menuitem"
+              className="titlebar-menu-item"
+              onClick={handleOpenSettingsFromMenu}
+              disabled={job !== null || createJob !== null || eachInProgress}
+            >
+              <Icon icon={Settings} />
+              설정
+            </button>
+          )}
+          {titlebarMenuHasFileActions && <div className="titlebar-menu-sep" role="separator" />}
+          <button
+            type="button"
+            role="menuitem"
+            className="titlebar-menu-item"
+            aria-label={theme === 'dark' ? '라이트 모드로 전환' : '다크 모드로 전환'}
+            onClick={handleToggleThemeFromMenu}
+          >
+            <Icon icon={theme === 'dark' ? Sun : Moon} />
+            {theme === 'dark' ? '라이트 모드' : '다크 모드'}
+          </button>
+        </div>
+      )}
+    </header>
+  );
+
+  const showArchiveStatus =
+    screen === 'main' &&
+    archive !== null &&
+    eachView === null &&
+    droppedArchives === null &&
+    createJob === null &&
+    createCompletion === null &&
+    job === null &&
+    completion === null;
+  const archiveListSize = children.reduce(
+    (total, child) => total + (child.isDir ? 0 : child.size),
+    0,
+  );
+  const archiveListStatus =
+    showArchiveStatus && archive !== null ? (
+      <footer className="status-bar" aria-label="목록 상태">
+        <span>
+          <strong>{children.length}개 항목</strong>
+          {archive.selectedPaths.length > 0 ? ` · ${archive.selectedPaths.length}개 선택됨` : ''}
+        </span>
+        <span className="mono">총 {formatSize(archiveListSize)}</span>
+      </footer>
+    ) : null;
+
   if (viewer !== null && archive !== null) {
     return (
       <div className="app">
+        {titlebar}
         <Viewer
           gateway={gateway}
           archivePath={archive.path}
@@ -1918,48 +2098,7 @@ export function App({ gateway, initialSettings }: AppProps) {
 
   return (
     <div className="app">
-      <header className="topbar">
-        <span className="brand">Doleun_Zip</span>
-        <div className="topbar-actions">
-          <button
-            type="button"
-            className="topbar-action"
-            onClick={handleToggleTheme}
-            aria-label={theme === 'dark' ? '라이트 모드로 전환' : '다크 모드로 전환'}
-          >
-            {theme === 'dark' ? (
-              <Icon icon={Sun} />
-            ) : (
-              <Icon icon={Moon} />
-            )}
-            {theme === 'dark' ? '라이트' : '다크'}
-          </button>
-          {screen !== 'settings' && (
-            <button
-              type="button"
-              className="topbar-action"
-              onClick={() => {
-                setScreen('settings');
-                setNotice(null);
-              }}
-              disabled={job !== null || createJob !== null || eachInProgress}
-            >
-              <Icon icon={Settings} />
-              설정
-            </button>
-          )}
-          {archive !== null && (
-            <button
-              type="button"
-              className="topbar-action"
-              onClick={handleOpen}
-              disabled={busy || job !== null || createJob !== null || eachInProgress}
-            >
-              다른 파일 열기
-            </button>
-          )}
-        </div>
-      </header>
+      {titlebar}
       {screen !== 'settings' && settings.fileAssociation && associationIssue !== null && (
         <button
           type="button"
@@ -1989,6 +2128,7 @@ export function App({ gateway, initialSettings }: AppProps) {
           </>
         )}
       </main>
+      {archiveListStatus}
       {createProgressContent !== null && createConflictPrompt !== null && (
         <div className="dialog-backdrop">
           <section

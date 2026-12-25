@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { openSettingsFromMenu } from './floating-menu';
 
 const DOWNLOADS = 'C:\\Users\\tester\\Downloads';
 const ARCHIVE_A = `${DOWNLOADS}\\첫.zip`;
@@ -43,7 +44,7 @@ async function extractRequests(page: Page) {
 
 test('설정 화면에서 파일 연결을 끄면 저장되고 다시 열어도 유지된다', async ({ page }) => {
   await setupFake(page, {});
-  await page.getByRole('button', { name: '설정' }).click();
+  await openSettingsFromMenu(page);
   const toggle = page.getByRole('checkbox', {
     name: '지원하는 압축 파일을 Doleun_Zip과 연결',
   });
@@ -60,7 +61,7 @@ test('설정 화면에서 파일 연결을 끄면 저장되고 다시 열어도 
     .toBe(false);
 
   await page.reload();
-  await page.getByRole('button', { name: '설정' }).click();
+  await openSettingsFromMenu(page);
   await expect(
     page.getByRole('checkbox', { name: '지원하는 압축 파일을 Doleun_Zip과 연결' }),
   ).not.toBeChecked();
@@ -68,7 +69,7 @@ test('설정 화면에서 파일 연결을 끄면 저장되고 다시 열어도 
 
 test('설정 화면에서 Windows 기본 앱 설정을 열 수 있다', async ({ page }) => {
   await setupFake(page, {});
-  await page.getByRole('button', { name: '설정' }).click();
+  await openSettingsFromMenu(page);
   await page.getByRole('button', { name: 'Windows 기본 앱 설정 열기' }).click();
   await expect
     .poll(() =>

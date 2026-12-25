@@ -211,5 +211,14 @@ export function createTauriGateway(): Gateway {
     async closeWindow() {
       await getCurrentWindow().close();
     },
+    async minimizeWindow() {
+      await getCurrentWindow().minimize();
+    },
+    async toggleMaximizeWindow() {
+      await getCurrentWindow().toggleMaximize();
+    },
+    async startDraggingWindow() {
+      await getCurrentWindow().startDragging();
+    },
   };
 }

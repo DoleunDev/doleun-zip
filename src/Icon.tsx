@@ -1,7 +1,7 @@
 import type { LucideIcon, LucideProps } from 'lucide-react';
 
 const ICON_PROPS = {
-  size: 16,
+  size: 14,
   strokeWidth: 1.5,
   'aria-hidden': true,
 } as const;

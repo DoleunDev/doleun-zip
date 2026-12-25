@@ -93,6 +93,9 @@ declare global {
     __DOLEUN_FAKE_CREATE_REQUESTS__?: CreateZipRequest[];
     __DOLEUN_FAKE_CREATE_RESULTS__?: CreateResult[];
     __DOLEUN_FAKE_CLOSED__?: boolean;
+    __DOLEUN_FAKE_MINIMIZED__?: boolean;
+    __DOLEUN_FAKE_MAXIMIZE_COUNT__?: number;
+    __DOLEUN_FAKE_DRAG_COUNT__?: number;
     __DOLEUN_FAKE_LAUNCH__?: (request: LaunchRequest) => void;
     __DOLEUN_FAKE_DEFAULT_APPS_OPENED__?: boolean;
     __DOLEUN_FAKE_OPEN_WITH__?: string;
@@ -650,6 +653,15 @@ export function createFakeGateway(config: FakeConfig = {}): Gateway {
     },
     async closeWindow() {
       window.__DOLEUN_FAKE_CLOSED__ = true;
+    },
+    async minimizeWindow() {
+      window.__DOLEUN_FAKE_MINIMIZED__ = true;
+    },
+    async toggleMaximizeWindow() {
+      window.__DOLEUN_FAKE_MAXIMIZE_COUNT__ = (window.__DOLEUN_FAKE_MAXIMIZE_COUNT__ ?? 0) + 1;
+    },
+    async startDraggingWindow() {
+      window.__DOLEUN_FAKE_DRAG_COUNT__ = (window.__DOLEUN_FAKE_DRAG_COUNT__ ?? 0) + 1;
     },
   };
 }

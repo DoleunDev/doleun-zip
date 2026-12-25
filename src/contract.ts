@@ -166,4 +166,7 @@ export interface Gateway {
   getFileAssociationIssue(): Promise<string | null>;
   openWithForExtension(extension: string): Promise<void>;
   closeWindow(): Promise<void>;
+  minimizeWindow(): Promise<void>;
+  toggleMaximizeWindow(): Promise<void>;
+  startDraggingWindow(): Promise<void>;
 }

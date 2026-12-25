@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { openSettingsFromMenu } from './floating-menu';
 
 const PNG_DATA_URL =
   'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
@@ -104,12 +105,12 @@ test('두 장 보기 방향을 오른쪽→왼쪽으로 바꾸면 배치와 넘�
 }) => {
   await setupFake(page);
 
-  await page.getByRole('button', { name: '설정' }).click();
+  await openSettingsFromMenu(page);
   await page.getByRole('radio', { name: '오른쪽 → 왼쪽 (일본 만화)' }).click();
   await expect(page.getByRole('radio', { name: '오른쪽 → 왼쪽 (일본 만화)' })).toBeChecked();
 
   await page.reload();
-  await page.getByRole('button', { name: '설정' }).click();
+  await openSettingsFromMenu(page);
   await expect(page.getByRole('radio', { name: '오른쪽 → 왼쪽 (일본 만화)' })).toBeChecked();
   await page.getByRole('button', { name: '뒤로' }).click();
 
