@@ -8,6 +8,7 @@ pub mod launch;
 pub mod reading;
 pub mod settings;
 pub mod split;
+pub mod update;
 pub mod windows_integration;
 
 use tauri::Emitter;
@@ -28,6 +29,7 @@ pub fn run() {
             }
         }))
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(LaunchQueue::default())
         .manage(commands::JobRegistry::default())
         .setup(|app| {
@@ -56,7 +58,9 @@ pub fn run() {
             commands::save_reading_position,
             commands::inspect_paths,
             commands::create_zip,
-            commands::cancel_create
+            commands::cancel_create,
+            commands::check_for_update,
+            commands::install_update
         ])
         .run(tauri::generate_context!())
         .expect("error while running Doleun_Zip");

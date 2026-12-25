@@ -86,7 +86,13 @@
   },
   "plugins": {
     "updater": {
-      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDJERUZDQzY2MzM3QkRFMDYKUldRRzNuc3pac3p2TFRKU3BuTmU0WTdwRXk4b2VmQ3B0cWdab01iZGpic0FGMWVXa0huZEdteG0K"
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDJERUZDQzY2MzM3QkRFMDYKUldRRzNuc3pac3p2TFRKU3BuTmU0WTdwRXk4b2VmQ3B0cWdab01iZGpic0FGMWVXa0huZEdteG0K",
+      "endpoints": [
+        "https://github.com/DoleunDev/doleun-zip/releases/latest/download/latest.json"
+      ],
+      "windows": {
+        "installMode": "passive"
+      }
     }
   }
 }

@@ -27,6 +27,7 @@ import {
   type LaunchRequest,
   type PathInfo,
   type ReadingPosition,
+  type UpdateInfo,
 } from './contract';
 import {
   archiveDisplayName,
@@ -247,6 +248,8 @@ export function App({ gateway, initialSettings }: AppProps) {
   const [resolvingEachConflict, setResolvingEachConflict] = useState(false);
   const [associationIssue, setAssociationIssue] = useState<string | null>(null);
   const [openingAssociation, setOpeningAssociation] = useState(false);
+  const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
+  const [installingUpdate, setInstallingUpdate] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
 
   const archivePathRef = useRef<string | null>(null);
@@ -356,6 +359,32 @@ export function App({ gateway, initialSettings }: AppProps) {
   }, [gateway]);
 
   useEffect(() => {
+    if (!settings.autoUpdate) {
+      setUpdateInfo(null);
+      return undefined;
+    }
+    let active = true;
+    gateway
+      .checkForUpdate()
+      .then((info) => {
+        if (active) setUpdateInfo(info);
+      })
+      .catch((caught) => {
+        if (active) {
+          setError(
+            errorMessage(
+              caught,
+              '새 버전을 확인하지 못했습니다. 인터넷 연결을 확인한 뒤 다시 시도해 주세요.',
+            ),
+          );
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, [gateway, settings.autoUpdate]);
+
+  useEffect(() => {
     if (!settings.fileAssociation) {
       setAssociationIssue(null);
       return undefined;
@@ -459,6 +488,22 @@ export function App({ gateway, initialSettings }: AppProps) {
       setError(errorMessage(caught, 'Windows 연결 앱 선택 창을 열지 못했습니다.'));
     } finally {
       setOpeningAssociation(false);
+    }
+  }
+
+  async function handleInstallUpdate() {
+    if (installingUpdate) return;
+    setError(null);
+    setInstallingUpdate(true);
+    try {
+      await gateway.installUpdate();
+      setUpdateInfo(null);
+    } catch (caught) {
+      setError(
+        errorMessage(caught, '새 버전을 설치하지 못했습니다. 잠시 후 다시 시도해 주세요.'),
+      );
+    } finally {
+      setInstallingUpdate(false);
     }
   }
 
@@ -1984,6 +2029,22 @@ export function App({ gateway, initialSettings }: AppProps) {
         </div>
       </fieldset>
       <fieldset className="settings-group">
+        <legend>자동 업데이트</legend>
+        <div className="settings-options">
+          <label className="settings-option">
+            <input
+              type="checkbox"
+              checked={settings.autoUpdate}
+              onChange={(event) =>
+                void updateSettings({ ...settings, autoUpdate: event.target.checked })
+              }
+            />
+            <span>자동 업데이트 확인</span>
+          </label>
+        </div>
+        <p className="settings-hint">앱을 켤 때 새 버전이 있는지 조용히 확인합니다.</p>
+      </fieldset>
+      <fieldset className="settings-group">
         <legend>파일 연결</legend>
         <div className="settings-options">
           <label className="settings-option">
@@ -2145,6 +2206,19 @@ export function App({ gateway, initialSettings }: AppProps) {
   return (
     <div className="app">
       {titlebar}
+      {updateInfo !== null && (
+        <div className="update-banner" role="status">
+          <span>새 버전 {updateInfo.version}이 있습니다.</span>
+          <button
+            type="button"
+            className="primary-button"
+            onClick={() => void handleInstallUpdate()}
+            disabled={installingUpdate}
+          >
+            {installingUpdate ? '설치 중…' : '새 버전 설치'}
+          </button>
+        </div>
+      )}
       {screen !== 'settings' && settings.fileAssociation && associationIssue !== null && (
         <button
           type="button"

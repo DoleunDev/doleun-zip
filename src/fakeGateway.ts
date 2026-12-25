@@ -15,6 +15,7 @@ import {
   type LaunchRequest,
   type PathInfo,
   type ReadingPosition,
+  type UpdateInfo,
 } from './contract';
 import { archiveDisplayName, directoryName, isArchiveName, joinPath } from './format';
 import { DEFAULT_SETTINGS, normalizeSettings } from './settings';
@@ -68,6 +69,14 @@ export interface FakeReadRequest {
   password: string | null;
 }
 
+export interface FakeUpdateConfig {
+  available?: UpdateInfo | null;
+  checkError?: string;
+  installError?: string;
+  delayMs?: number;
+  installDelayMs?: number;
+}
+
 export interface FakeConfig {
   pick?: string | null;
   pickFolder?: string | null;
@@ -81,6 +90,7 @@ export interface FakeConfig {
   readDelays?: Record<string, number>;
   launch?: LaunchRequest[];
   unassociatedExtension?: string | null;
+  update?: FakeUpdateConfig;
 }
 
 declare global {
@@ -99,6 +109,9 @@ declare global {
     __DOLEUN_FAKE_LAUNCH__?: (request: LaunchRequest) => void;
     __DOLEUN_FAKE_DEFAULT_APPS_OPENED__?: boolean;
     __DOLEUN_FAKE_OPEN_WITH__?: string;
+    __DOLEUN_FAKE_UPDATE_CHECKS__?: number;
+    __DOLEUN_FAKE_UPDATE_INSTALLS__?: number;
+    __DOLEUN_FAKE_RESTARTED__?: boolean;
   }
 }
 
@@ -662,6 +675,27 @@ export function createFakeGateway(config: FakeConfig = {}): Gateway {
     },
     async startDraggingWindow() {
       window.__DOLEUN_FAKE_DRAG_COUNT__ = (window.__DOLEUN_FAKE_DRAG_COUNT__ ?? 0) + 1;
+    },
+    async checkForUpdate() {
+      window.__DOLEUN_FAKE_UPDATE_CHECKS__ = (window.__DOLEUN_FAKE_UPDATE_CHECKS__ ?? 0) + 1;
+      const behavior = config.update ?? {};
+      if (behavior.delayMs && behavior.delayMs > 0) await sleep(behavior.delayMs);
+      if (behavior.checkError) {
+        throw new ArchiveError({ code: 'update_failed', message: behavior.checkError });
+      }
+      return behavior.available ?? null;
+    },
+    async installUpdate() {
+      window.__DOLEUN_FAKE_UPDATE_INSTALLS__ =
+        (window.__DOLEUN_FAKE_UPDATE_INSTALLS__ ?? 0) + 1;
+      const behavior = config.update ?? {};
+      if (behavior.installDelayMs && behavior.installDelayMs > 0) {
+        await sleep(behavior.installDelayMs);
+      }
+      if (behavior.installError) {
+        throw new ArchiveError({ code: 'update_failed', message: behavior.installError });
+      }
+      window.__DOLEUN_FAKE_RESTARTED__ = true;
     },
   };
 }

@@ -8,6 +8,7 @@ export const ERROR_CODES = [
   'password_required',
   'wrong_password',
   'missing_part',
+  'update_failed',
   'unknown',
 ] as const;
 
@@ -88,6 +89,12 @@ export interface AppSettings {
   completionAction: CompletionAction;
   doublePageDirection: DoublePageDirection;
   fileAssociation: boolean;
+  autoUpdate: boolean;
+}
+
+export interface UpdateInfo {
+  version: string;
+  notes: string | null;
 }
 
 export type LaunchAction =
@@ -169,4 +176,6 @@ export interface Gateway {
   minimizeWindow(): Promise<void>;
   toggleMaximizeWindow(): Promise<void>;
   startDraggingWindow(): Promise<void>;
+  checkForUpdate(): Promise<UpdateInfo | null>;
+  installUpdate(): Promise<void>;
 }

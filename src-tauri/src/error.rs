@@ -12,6 +12,7 @@ pub enum ErrorCode {
     PasswordRequired,
     WrongPassword,
     MissingPart,
+    UpdateFailed,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

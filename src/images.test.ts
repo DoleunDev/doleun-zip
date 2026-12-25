@@ -57,17 +57,24 @@ describe('settings normalization', () => {
       completionAction: 'open_folder',
       doublePageDirection: 'right_to_left',
       fileAssociation: true,
+      autoUpdate: true,
     });
     expect(normalizeSettings({ theme: 'dark', completionAction: 'open_folder' })).toEqual({
       theme: 'dark',
       completionAction: 'open_folder',
       doublePageDirection: 'left_to_right',
       fileAssociation: true,
+      autoUpdate: true,
     });
     expect(normalizeSettings({ fileAssociation: false })).toEqual({
       ...DEFAULT_SETTINGS,
       fileAssociation: false,
     });
+    expect(normalizeSettings({ autoUpdate: false })).toEqual({
+      ...DEFAULT_SETTINGS,
+      autoUpdate: false,
+    });
+    expect(DEFAULT_SETTINGS.autoUpdate).toBe(true);
   });
 });
 

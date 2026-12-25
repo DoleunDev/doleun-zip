@@ -61,6 +61,13 @@ node scripts/verify-release.mjs `
   --repo DoleunDev/doleun-zip
 ```
 
-점검 항목: `latest.json` 형식, 버전·태그 일치, `windows-x86_64` 플랫폼 항목과 다운로드 주소, Tauri 서명 형식, 설치 파일과 `.sig` 존재 및 서명 일치. 여기서 "서명 일치"는 `.sig` 파일 내용과 `latest.json`의 `signature` 문자열이 같은지이며, 실제 서명 검증은 T15(#16) 앱 내 자동 업데이트에서 공개키로 확인한다.
+점검 항목: `latest.json` 형식, 버전·태그 일치, `windows-x86_64` 플랫폼 항목과 다운로드 주소, Tauri 서명 형식, 설치 파일과 `.sig` 존재 및 서명 일치. 여기서 "서명 일치"는 `.sig` 파일 내용과 `latest.json`의 `signature` 문자열이 같은지이며, 실제 서명 검증은 앱이 `src-tauri/tauri.conf.json`의 `plugins.updater.pubkey` 공개키로 수행한다.
+
+## 앱 내 자동 업데이트
+
+- 앱은 `plugins.updater.endpoints`에 설정된 GitHub Releases 최신 `latest.json`(`https://github.com/DoleunDev/doleun-zip/releases/latest/download/latest.json`)을 시작할 때 조용히 확인한다.
+- 새 버전이 있으면 상단에 `새 버전 설치` 버튼을 보여 주고, 누르면 서명을 검증한 뒤 설치하고 다시 시작한다. (Windows NSIS `passive` 모드, 설치 후 자동 재시작)
+- 확인·다운로드·설치 실패는 한국어 오류로 안내하며 앱은 계속 사용할 수 있다.
+- 설정의 `자동 업데이트 확인`(기본 켜짐)을 끄면 시작할 때 확인 요청을 하지 않는다. 설정값은 `settings.json`의 `autoUpdate`에 저장된다.
 
 실제 설치는 [릴리스 수동 점검표](manual-checks/releases.md)를 따른다.

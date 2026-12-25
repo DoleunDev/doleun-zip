@@ -22,6 +22,7 @@ import {
   type LaunchRequest,
   type PathInfo,
   type ReadingPosition,
+  type UpdateInfo,
 } from './contract';
 
 function isErrorCode(value: unknown): value is ErrorCode {
@@ -219,6 +220,12 @@ export function createTauriGateway(): Gateway {
     },
     async startDraggingWindow() {
       await getCurrentWindow().startDragging();
+    },
+    async checkForUpdate() {
+      return invokeOrThrow<UpdateInfo | null>('check_for_update', {});
+    },
+    async installUpdate() {
+      await invokeOrThrow<void>('install_update', {});
     },
   };
 }

@@ -29,6 +29,7 @@ fn defaults_to_system_theme_and_completion_screen_when_no_settings_exist() {
         DoublePageDirection::LeftToRight
     );
     assert!(settings.file_association);
+    assert!(settings.auto_update);
     let _ = fs::remove_dir_all(&dir);
 }
 
@@ -41,6 +42,7 @@ fn saves_and_loads_settings_in_the_app_data_file() {
         completion_action: CompletionAction::OpenFolder,
         double_page_direction: DoublePageDirection::RightToLeft,
         file_association: false,
+        auto_update: false,
     };
 
     save_settings_to(&path, &settings).unwrap();
@@ -52,6 +54,7 @@ fn saves_and_loads_settings_in_the_app_data_file() {
         completion_action: CompletionAction::CloseSilently,
         double_page_direction: DoublePageDirection::LeftToRight,
         file_association: true,
+        auto_update: true,
     };
     save_settings_to(&path, &second).unwrap();
     assert_eq!(load_settings_from(&path), second);
@@ -61,6 +64,7 @@ fn saves_and_loads_settings_in_the_app_data_file() {
     assert!(raw.contains("\"completionAction\": \"close_silently\""));
     assert!(raw.contains("\"doublePageDirection\": \"left_to_right\""));
     assert!(raw.contains("\"fileAssociation\": true"));
+    assert!(raw.contains("\"autoUpdate\": true"));
 
     let _ = fs::remove_dir_all(&dir);
 }
@@ -73,7 +77,7 @@ fn fills_missing_fields_with_defaults_and_keeps_future_keys() {
         &path,
         r#"{
           "theme": "dark",
-          "autoUpdate": false,
+          "futureFlag": false,
           "completionAction": "open_folder"
         }"#,
     )
@@ -87,6 +91,7 @@ fn fills_missing_fields_with_defaults_and_keeps_future_keys() {
         DoublePageDirection::LeftToRight
     );
     assert!(loaded.file_association);
+    assert!(loaded.auto_update);
 
     save_settings_to(
         &path,
@@ -95,6 +100,7 @@ fn fills_missing_fields_with_defaults_and_keeps_future_keys() {
             completion_action: CompletionAction::ShowCompletion,
             double_page_direction: DoublePageDirection::RightToLeft,
             file_association: false,
+            auto_update: false,
         },
     )
     .unwrap();
@@ -105,6 +111,7 @@ fn fills_missing_fields_with_defaults_and_keeps_future_keys() {
     assert_eq!(saved["doublePageDirection"], "right_to_left");
     assert_eq!(saved["fileAssociation"], false);
     assert_eq!(saved["autoUpdate"], false);
+    assert_eq!(saved["futureFlag"], false);
 
     let _ = fs::remove_dir_all(&dir);
 }
@@ -129,6 +136,7 @@ fn falls_back_to_defaults_when_the_settings_file_is_corrupt() {
         DoublePageDirection::LeftToRight
     );
     assert!(settings.file_association);
+    assert!(settings.auto_update);
 
     let _ = fs::remove_dir_all(&dir);
 }

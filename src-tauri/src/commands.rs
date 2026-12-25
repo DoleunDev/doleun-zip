@@ -20,6 +20,9 @@ use crate::reading::{
     ReadingPosition,
 };
 use crate::settings::{load_settings_from, save_settings_to, settings_file, Settings};
+use crate::update::{
+    check_for_update as check_update, install_update_with, TauriUpdateGateway, UpdateInfo,
+};
 
 struct Job {
     cancel: Arc<AtomicBool>,
@@ -144,6 +147,18 @@ pub fn save_settings(app: tauri::AppHandle, settings: Settings) -> Result<Settin
     let mut saved = load_settings_from(&path);
     saved.file_association = crate::windows_integration::file_associations_enabled();
     Ok(saved)
+}
+
+#[tauri::command]
+pub async fn check_for_update(app: tauri::AppHandle) -> Result<Option<UpdateInfo>, AppError> {
+    let gateway = TauriUpdateGateway::new(app);
+    check_update(&gateway).await
+}
+
+#[tauri::command]
+pub async fn install_update(app: tauri::AppHandle) -> Result<(), AppError> {
+    let gateway = TauriUpdateGateway::new(app);
+    install_update_with(&gateway).await
 }
 
 #[tauri::command]
