@@ -21,7 +21,7 @@
 
 ## 구현 규칙
 - 새 입력창·카드는 `--surface` + `--line`을 쓰고, 제목은 `DESIGN.md` 표의 크기만 사용한다.
-- 화면·스타일을 바꿀 때는 `DESIGN.md` 8번 마무리 체크리스트를 확인한다.
+- 화면·스타일을 바꿀 때는 `DESIGN.md` 9번 마무리 체크리스트를 확인한다.
 - 형식별 오류 분류는 `src-tauri/src/archive.rs`의 `map_*` 함수 하나만 쓴다.
 - 로딩·전환이 있는 화면은 가짜 백엔드 지연 옵션으로 중간 상태까지 검증한다.
 - 실제 Tauri 창(WebView2) 문제 조사 방법: `docs/agents/debugging.md`
