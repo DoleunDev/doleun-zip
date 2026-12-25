@@ -73,14 +73,29 @@ button:active:not(:disabled) {
 }
 
 button:focus-visible,
-input:focus-visible,
-.entry-row:focus-visible {
+input:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
 }
 
 .lucide {
   flex: none;
+}
+
+.topbar-action,
+.secondary-button,
+.primary-button,
+.viewer-nav {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  height: 36px;
+  padding: 8px 14px;
+  border-radius: 8px;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 1.2;
 }
 
 .topbar {
@@ -139,19 +154,9 @@ input:focus-visible,
 
 .topbar-action {
   position: relative;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  height: 36px;
-  padding: 8px 14px;
   border: 1px solid var(--line);
-  border-radius: 8px;
   background: var(--surface);
   color: var(--ink);
-  font-size: 14px;
-  font-weight: 500;
-  line-height: 1.2;
 }
 
 .topbar-action:hover:not(:disabled) {
@@ -178,19 +183,9 @@ input:focus-visible,
 }
 
 .secondary-button {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  height: 36px;
-  padding: 8px 14px;
   border: 1px solid var(--line);
-  border-radius: 8px;
   background: var(--surface);
   color: var(--ink);
-  font-size: 14px;
-  font-weight: 500;
-  line-height: 1.2;
 }
 
 .secondary-button:hover:not(:disabled) {
@@ -273,10 +268,6 @@ input:focus-visible,
   font-size: 13px;
 }
 
-.selection-panel .entry-list {
-  padding: 4px;
-}
-
 .zip-location {
   margin: 0;
   color: var(--subtle);
@@ -285,19 +276,9 @@ input:focus-visible,
 }
 
 .primary-button {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  height: 36px;
-  padding: 8px 14px;
   border: none;
-  border-radius: 8px;
   background: var(--accent);
   color: #ffffff;
-  font-size: 14px;
-  font-weight: 500;
-  line-height: 1.2;
 }
 
 .primary-button:hover:not(:disabled) {
@@ -628,11 +609,6 @@ input:focus-visible,
   font-size: 14px;
 }
 
-.password-input:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 1px;
-}
-
 .conflict-dialog .password-error {
   color: var(--danger);
 }
@@ -661,6 +637,10 @@ input:focus-visible,
 
 .entry-row:hover {
   background: var(--bg);
+}
+
+:root[data-theme='dark'] .entry-row:hover {
+  background: var(--surface-2);
 }
 
 .entry-icon {
@@ -845,14 +825,8 @@ input:focus-visible,
 .viewer-nav {
   flex: none;
   align-self: center;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
   min-width: 44px;
-  height: 36px;
-  padding: 8px 14px;
   border: 1px solid var(--line);
-  border-radius: 8px;
   background: var(--surface);
   color: var(--ink);
   line-height: 1;

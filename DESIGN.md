@@ -155,7 +155,7 @@ UI 마감 티켓(T16)에서 확정한 값이다. 공통 규칙과 다른 부분�
 |---|---|---|
 | `--bg` | `#010102` | 전체 배경(canvas) |
 | `--surface` | `#0f1011` | 카드·입력창·패널(surface-1) |
-| `--surface-2` | `#141516` | hover·선택 배경(surface-2) |
+| `--surface-2` | `#141516` | 다크 목록 행 hover 배경(surface-2) |
 | `--surface-3` | `#18191a` | 표면 3단계(surface-3) |
 | `--surface-4` | `#191a1b` | 표면 4단계(surface-4) |
 | `--header` | `rgba(1, 1, 2, 0.72)` | 상단바 배경(전역 프로스티드 기준 유지, 기존 0.72 알파 유지) |
@@ -244,5 +244,5 @@ UI 마감 티켓(T16)에서 확정한 값이다. 공통 규칙과 다른 부분�
 - [ ] Lucide 16px·1.5px 선 아이콘을 확정된 자리에만 쓰고 나머지 버튼은 텍스트만 유지했다.
 - [ ] 모션은 150ms ease-out, 진행 막대 `scaleX` 120ms, 선택 `::after` opacity 150ms이며 reduced-motion에서 꺼진다.
 - [ ] hover·focus-visible·disabled·빈 화면·로딩 상태를 확정값대로 적용했다.
-- [ ] `e2e/open-archive.spec.ts:156-157`의 다크 기대 색 두 줄만 새 토큰 값으로 바뀌었고 나머지 테스트는 그대로다.
+- [ ] `e2e/open-archive.spec.ts`(156-157, 171)와 `e2e/settings.spec.ts`(47-48)의 다크 색 기대값만 새 토큰(`rgb(1, 1, 2)`, `rgb(247, 248, 248)`)으로 바뀌었고 나머지 테스트는 그대로다.
 - [ ] `npm run check`가 통과했다.

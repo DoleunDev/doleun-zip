@@ -46,6 +46,7 @@ import {
   normalizeSettings,
 } from './settings';
 import { applyThemePreference, resolveTheme, type Theme } from './theme';
+import { Icon } from './Icon';
 import { Viewer, type ViewerImage } from './Viewer';
 
 interface AppProps {
@@ -110,6 +111,10 @@ function createJobId(): string {
     return crypto.randomUUID();
   }
   return `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+}
+
+function progressScale(completed: number, total: number): string {
+  return `scaleX(${total > 0 ? completed / total : 0})`;
 }
 
 function createArchiveView(path: string, entries: ArchiveEntry[]): ArchiveView {
@@ -1384,11 +1389,7 @@ export function App({ gateway, initialSettings }: AppProps) {
             aria-valuemax={createProgress.total}
             aria-valuenow={createProgress.completed}
           >
-            <span
-              style={{
-                transform: `scaleX(${createProgress.total > 0 ? createProgress.completed / createProgress.total : 0})`,
-              }}
-            />
+            <span style={{ transform: progressScale(createProgress.completed, createProgress.total) }} />
           </div>
         )}
         {createProgress?.currentEntry && (
@@ -1421,7 +1422,7 @@ export function App({ gateway, initialSettings }: AppProps) {
         <p className="completion-destination">위치: {createCompletion.outputPath}</p>
         <div className="status-actions">
           <button type="button" className="primary-button" onClick={handleCreateReveal}>
-            <FolderOpen size={16} strokeWidth={1.5} aria-hidden="true" />
+            <Icon icon={FolderOpen} />
             폴더 열기
           </button>
           <button
@@ -1478,7 +1479,7 @@ export function App({ gateway, initialSettings }: AppProps) {
               </ul>
               <div className="status-actions">
                 <button type="button" className="primary-button" onClick={handleEachReveal}>
-                  <FolderOpen size={16} strokeWidth={1.5} aria-hidden="true" />
+                  <Icon icon={FolderOpen} />
                   폴더 열기
                 </button>
                 <button
@@ -1518,9 +1519,7 @@ export function App({ gateway, initialSettings }: AppProps) {
               aria-valuenow={eachView.progress.completed}
             >
               <span
-                style={{
-                  transform: `scaleX(${eachView.progress.total > 0 ? eachView.progress.completed / eachView.progress.total : 0})`,
-                }}
+                style={{ transform: progressScale(eachView.progress.completed, eachView.progress.total) }}
               />
             </div>
           )}
@@ -1562,7 +1561,7 @@ export function App({ gateway, initialSettings }: AppProps) {
                 onClick={() => void openArchivePath(path)}
               >
                 <span className="entry-icon" aria-hidden="true">
-                  <File size={16} strokeWidth={1.5} aria-hidden="true" />
+                  <Icon icon={File} />
                 </span>
                 <span className="entry-name">{archiveDisplayName(path)}</span>
               </button>
@@ -1589,11 +1588,7 @@ export function App({ gateway, initialSettings }: AppProps) {
               aria-valuemax={progress.total}
               aria-valuenow={progress.completed}
             >
-              <span
-                style={{
-                  transform: `scaleX(${progress.total > 0 ? progress.completed / progress.total : 0})`,
-                }}
-              />
+              <span style={{ transform: progressScale(progress.completed, progress.total) }} />
             </div>
           )}
           {progress?.currentEntry && <p className="progress-entry">{progress.currentEntry}</p>}
@@ -1674,7 +1669,7 @@ export function App({ gateway, initialSettings }: AppProps) {
         <p className="completion-destination">위치: {completion.destination}</p>
         <div className="status-actions">
           <button type="button" className="primary-button" onClick={handleReveal}>
-            <FolderOpen size={16} strokeWidth={1.5} aria-hidden="true" />
+            <Icon icon={FolderOpen} />
             폴더 열기
           </button>
           <button type="button" className="secondary-button" onClick={() => setCompletion(null)}>
@@ -1700,7 +1695,7 @@ export function App({ gateway, initialSettings }: AppProps) {
           {archive.currentDir.map((segment, index) => (
             <Fragment key={`${segment}-${index}`}>
               <span className="breadcrumb-sep" aria-hidden="true">
-                <ChevronRight size={16} strokeWidth={1.5} aria-hidden="true" />
+                <Icon icon={ChevronRight} />
               </span>
               <button
                 type="button"
@@ -1744,7 +1739,7 @@ export function App({ gateway, initialSettings }: AppProps) {
         <div className="panel">
           {children.length === 0 ? (
             <div className="empty-state">
-              <FolderOpen size={16} strokeWidth={1.5} aria-hidden="true" />
+              <Icon icon={FolderOpen} />
               <span>이 폴더는 비어 있습니다.</span>
             </div>
           ) : (
@@ -1768,9 +1763,9 @@ export function App({ gateway, initialSettings }: AppProps) {
                   >
                     <span className="entry-icon" aria-hidden="true">
                       {child.isDir ? (
-                        <Folder size={16} strokeWidth={1.5} aria-hidden="true" />
+                        <Icon icon={Folder} />
                       ) : (
-                        <File size={16} strokeWidth={1.5} aria-hidden="true" />
+                        <Icon icon={File} />
                       )}
                     </span>
                     <span className="entry-name">{child.name}</span>
@@ -1933,9 +1928,9 @@ export function App({ gateway, initialSettings }: AppProps) {
             aria-label={theme === 'dark' ? '라이트 모드로 전환' : '다크 모드로 전환'}
           >
             {theme === 'dark' ? (
-              <Sun size={16} strokeWidth={1.5} aria-hidden="true" />
+              <Icon icon={Sun} />
             ) : (
-              <Moon size={16} strokeWidth={1.5} aria-hidden="true" />
+              <Icon icon={Moon} />
             )}
             {theme === 'dark' ? '라이트' : '다크'}
           </button>
@@ -1949,7 +1944,7 @@ export function App({ gateway, initialSettings }: AppProps) {
               }}
               disabled={job !== null || createJob !== null || eachInProgress}
             >
-              <Settings size={16} strokeWidth={1.5} aria-hidden="true" />
+              <Icon icon={Settings} />
               설정
             </button>
           )}
