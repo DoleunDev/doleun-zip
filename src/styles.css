@@ -272,6 +272,47 @@ input:focus-visible {
   line-height: 1.4;
 }
 
+.update-banner-text {
+  flex: 1 1 180px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.update-banner-notes {
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.45;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.update-banner .secondary-button {
+  flex: none;
+}
+
+.viewer-top {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface);
+}
+
+.viewer-top .alert {
+  margin-bottom: 0;
+}
+
+.viewer-top .update-banner {
+  padding: 0;
+  border-bottom: none;
+  background: transparent;
+}
+
 .association-banner {
   position: sticky;
   top: var(--titlebar-h);

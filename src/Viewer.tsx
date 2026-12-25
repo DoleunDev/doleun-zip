@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type RefObject } from 'react';
+import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { Icon } from './Icon';
 import type { DoublePageDirection, Gateway } from './contract';
@@ -18,6 +18,7 @@ interface ViewerProps {
   doublePageDirection: DoublePageDirection;
   onClose: () => void;
   onPositionChange?: (position: { entryPath: string; page: number }) => void;
+  topContent?: ReactNode;
 }
 
 type FitMode = 'width' | 'height';
@@ -135,6 +136,7 @@ export function Viewer({
   doublePageDirection,
   onClose,
   onPositionChange,
+  topContent,
 }: ViewerProps) {
   const [index, setIndex] = useState(() => clampIndex(startIndex, images.length));
   const [mode, setMode] = useState<ViewMode>('single');
@@ -332,6 +334,7 @@ export function Viewer({
 
   return (
     <section ref={containerRef} className="viewer" aria-label="내부 뷰어">
+      {topContent ? <div className="viewer-top">{topContent}</div> : null}
       <header className="viewer-bar">
         <button type="button" className="topbar-action" onClick={onClose}>
           목록으로

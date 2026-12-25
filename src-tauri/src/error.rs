@@ -123,6 +123,13 @@ impl AppError {
                 .to_string(),
         }
     }
+
+    pub fn update_failed(message: impl Into<String>) -> Self {
+        Self {
+            code: ErrorCode::UpdateFailed,
+            message: message.into(),
+        }
+    }
 }
 
 impl std::fmt::Display for AppError {

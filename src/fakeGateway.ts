@@ -73,7 +73,6 @@ export interface FakeUpdateConfig {
   available?: UpdateInfo | null;
   checkError?: string;
   installError?: string;
-  delayMs?: number;
   installDelayMs?: number;
 }
 
@@ -679,7 +678,6 @@ export function createFakeGateway(config: FakeConfig = {}): Gateway {
     async checkForUpdate() {
       window.__DOLEUN_FAKE_UPDATE_CHECKS__ = (window.__DOLEUN_FAKE_UPDATE_CHECKS__ ?? 0) + 1;
       const behavior = config.update ?? {};
-      if (behavior.delayMs && behavior.delayMs > 0) await sleep(behavior.delayMs);
       if (behavior.checkError) {
         throw new ArchiveError({ code: 'update_failed', message: behavior.checkError });
       }

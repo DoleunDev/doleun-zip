@@ -65,7 +65,7 @@ node scripts/verify-release.mjs `
 
 ## 앱 내 자동 업데이트
 
-- 앱은 `plugins.updater.endpoints`에 설정된 GitHub Releases 최신 `latest.json`(`https://github.com/DoleunDev/doleun-zip/releases/latest/download/latest.json`)을 시작할 때 조용히 확인한다.
+- 앱은 `plugins.updater.endpoints`에 설정된 GitHub Releases 최신 `latest.json`(`https://github.com/DoleunDev/doleun-zip/releases/latest/download/latest.json`)을 시작할 때 조용히 확인한다. 설정에서 `자동 업데이트 확인`을 켤 때도 확인한다.
 - 새 버전이 있으면 상단에 `새 버전 설치` 버튼을 보여 주고, 누르면 서명을 검증한 뒤 설치하고 다시 시작한다. (Windows NSIS `passive` 모드, 설치 후 자동 재시작)
 - 확인·다운로드·설치 실패는 한국어 오류로 안내하며 앱은 계속 사용할 수 있다.
 - 설정의 `자동 업데이트 확인`(기본 켜짐)을 끄면 시작할 때 확인 요청을 하지 않는다. 설정값은 `settings.json`의 `autoUpdate`에 저장된다.

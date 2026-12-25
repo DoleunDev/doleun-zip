@@ -1,16 +1,20 @@
 use std::future::Future;
 use std::pin::Pin;
+use std::time::Duration;
 
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use tauri::AppHandle;
 use tauri_plugin_updater::{Error as UpdaterError, UpdaterExt};
 
-use crate::error::{AppError, ErrorCode};
+use crate::error::AppError;
 use crate::settings::Settings;
+
+const CHECK_TIMEOUT: Duration = Duration::from_secs(10);
+const INSTALL_TIMEOUT: Duration = Duration::from_secs(60);
 
 pub type UpdateFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct UpdateInfo {
     pub version: String,
     pub notes: Option<String>,
@@ -46,16 +50,7 @@ pub fn map_update_error(stage: UpdateStage, error: &UpdaterError) -> AppError {
             UpdateStage::Install => "새 버전을 설치하지 못했습니다. 잠시 후 다시 시도해 주세요.",
         },
     };
-    AppError {
-        code: ErrorCode::UpdateFailed,
-        message: message.to_string(),
-    }
-}
-
-pub async fn check_for_update<G: UpdateGateway>(
-    gateway: &G,
-) -> Result<Option<UpdateInfo>, AppError> {
-    gateway.check().await
+    AppError::update_failed(message)
 }
 
 pub async fn check_for_update_with<G: UpdateGateway>(
@@ -65,7 +60,7 @@ pub async fn check_for_update_with<G: UpdateGateway>(
     if !settings.auto_update {
         return Ok(None);
     }
-    check_for_update(gateway).await
+    gateway.check().await
 }
 
 pub async fn install_update_with<G: UpdateGateway>(gateway: &G) -> Result<(), AppError> {
@@ -87,7 +82,9 @@ impl UpdateGateway for TauriUpdateGateway {
         Box::pin(async move {
             let updater = self
                 .app
-                .updater()
+                .updater_builder()
+                .timeout(CHECK_TIMEOUT)
+                .build()
                 .map_err(|error| map_update_error(UpdateStage::Check, &error))?;
             let update = updater
                 .check()
@@ -104,24 +101,24 @@ impl UpdateGateway for TauriUpdateGateway {
         Box::pin(async move {
             let updater = self
                 .app
-                .updater()
+                .updater_builder()
+                .timeout(INSTALL_TIMEOUT)
+                .restart_after_install(true)
+                .build()
                 .map_err(|error| map_update_error(UpdateStage::Install, &error))?;
             let Some(update) = updater
                 .check()
                 .await
                 .map_err(|error| map_update_error(UpdateStage::Install, &error))?
             else {
-                return Err(AppError {
-                    code: ErrorCode::UpdateFailed,
-                    message: "설치할 새 버전이 없습니다.".to_string(),
-                });
+                return Err(AppError::update_failed("설치할 새 버전이 없습니다."));
             };
             update
                 .download_and_install(|_, _| {}, || {})
                 .await
                 .map_err(|error| map_update_error(UpdateStage::Install, &error))?;
-            // Windows는 설치 관리자를 실행한 뒤 앱을 종료하고 새 버전을 자동으로 다시 시작한다.
-            self.app.restart();
+            // Windows NSIS 설치 관리자가 /R 인자로 새 버전 앱을 자동으로 다시 시작한다.
+            Ok(())
         })
     }
 }

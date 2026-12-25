@@ -33,6 +33,7 @@ test('자동 업데이트가 켜져 있으면 새 버전 배너를 보여 주고
   await setupFake(page, { update: { available: UPDATE } });
 
   await expect(page.getByText('새 버전 0.2.0이 있습니다.')).toBeVisible();
+  await expect(page.getByText('새 버전 기능')).toBeVisible();
   const installButton = page.getByRole('button', { name: '새 버전 설치' });
   await expect(installButton).toBeVisible();
 
@@ -72,6 +73,30 @@ test('새 버전 설치에 실패하면 한국어 오류를 보여 주고 다시
   await expect(page.getByRole('button', { name: '압축 파일 열기' })).toBeEnabled();
   expect(await fakeCounter(page, '__DOLEUN_FAKE_UPDATE_INSTALLS__')).toBe(1);
   expect(await fakeRestarted(page)).toBe(false);
+
+  await page.evaluate(() => {
+    const fake = (window as unknown as {
+      __DOLEUN_FAKE__?: { update?: { installError?: string } };
+    }).__DOLEUN_FAKE__;
+    if (fake?.update) delete fake.update.installError;
+  });
+  await installButton.click();
+  await expect.poll(() => fakeCounter(page, '__DOLEUN_FAKE_UPDATE_INSTALLS__')).toBe(2);
+  await expect.poll(() => fakeRestarted(page)).toBe(true);
+});
+
+test('새 버전 설치 중에는 설치 중으로 바뀌고 다시 누를 수 없다', async ({ page }) => {
+  await setupFake(page, {
+    update: { available: UPDATE, installDelayMs: 400 },
+  });
+
+  await page.getByRole('button', { name: '새 버전 설치' }).click();
+
+  const installing = page.getByRole('button', { name: '설치 중…' });
+  await expect(installing).toBeVisible();
+  await expect(installing).toBeDisabled();
+  await expect.poll(() => fakeCounter(page, '__DOLEUN_FAKE_UPDATE_INSTALLS__')).toBe(1);
+  await expect(page.getByRole('button', { name: '새 버전 설치' })).toHaveCount(0);
 });
 
 test('설정에서 자동 업데이트 확인을 끄면 저장되고 다음 시작에는 확인하지 않는다', async ({
@@ -101,5 +126,18 @@ test('설정에서 자동 업데이트 확인을 끄면 저장되고 다음 시�
   expect(await fakeCounter(page, '__DOLEUN_FAKE_UPDATE_CHECKS__')).toBe(0);
 
   await openSettingsFromMenu(page);
-  await expect(page.getByRole('checkbox', { name: '자동 업데이트 확인' })).not.toBeChecked();
+  const toggleAfterReload = page.getByRole('checkbox', { name: '자동 업데이트 확인' });
+  await expect(toggleAfterReload).not.toBeChecked();
+
+  await toggleAfterReload.check();
+  await expect
+    .poll(() =>
+      page.evaluate(() => {
+        const saved = localStorage.getItem('doleun-zip.settings');
+        return saved ? JSON.parse(saved).autoUpdate : null;
+      }),
+    )
+    .toBe(true);
+  await expect(page.getByRole('button', { name: '새 버전 설치' })).toBeVisible();
+  await expect.poll(() => fakeCounter(page, '__DOLEUN_FAKE_UPDATE_CHECKS__')).toBeGreaterThan(0);
 });

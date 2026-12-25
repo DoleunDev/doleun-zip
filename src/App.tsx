@@ -461,7 +461,9 @@ export function App({ gateway, initialSettings }: AppProps) {
   async function updateSettings(next: AppSettings) {
     const previous = settings;
     const normalized = normalizeSettings(next);
-    setSettings(normalized);
+    // 자동 업데이트를 켜는 순간에는 저장이 끝난 뒤 확인 요청을 보내 백엔드가 이전 설정을 읽지 않게 한다.
+    const waitForSave = normalized.autoUpdate && !previous.autoUpdate;
+    if (!waitForSave) setSettings(normalized);
     try {
       const saved = await gateway.saveSettings(normalized);
       setSettings(normalizeSettings(saved));
@@ -2185,6 +2187,34 @@ export function App({ gateway, initialSettings }: AppProps) {
       </footer>
     ) : null;
 
+  const errorAlert =
+    error !== null ? (
+      <div className="alert" role="alert">
+        {error}
+      </div>
+    ) : null;
+  const updateBanner =
+    updateInfo !== null ? (
+      <div className="update-banner" role="status">
+        <div className="update-banner-text">
+          <span>새 버전 {updateInfo.version}이 있습니다.</span>
+          {updateInfo.notes ? (
+            <span className="update-banner-notes" title={updateInfo.notes}>
+              {updateInfo.notes}
+            </span>
+          ) : null}
+        </div>
+        <button
+          type="button"
+          className="secondary-button"
+          onClick={() => void handleInstallUpdate()}
+          disabled={installingUpdate}
+        >
+          {installingUpdate ? '설치 중…' : '새 버전 설치'}
+        </button>
+      </div>
+    ) : null;
+
   if (viewer !== null && archive !== null) {
     return (
       <div className="app">
@@ -2198,6 +2228,14 @@ export function App({ gateway, initialSettings }: AppProps) {
           doublePageDirection={settings.doublePageDirection}
           onClose={() => setViewer(null)}
           onPositionChange={handleViewerPositionChange}
+          topContent={
+            errorAlert || updateBanner ? (
+              <>
+                {errorAlert}
+                {updateBanner}
+              </>
+            ) : undefined
+          }
         />
       </div>
     );
@@ -2206,19 +2244,7 @@ export function App({ gateway, initialSettings }: AppProps) {
   return (
     <div className="app">
       {titlebar}
-      {updateInfo !== null && (
-        <div className="update-banner" role="status">
-          <span>새 버전 {updateInfo.version}이 있습니다.</span>
-          <button
-            type="button"
-            className="primary-button"
-            onClick={() => void handleInstallUpdate()}
-            disabled={installingUpdate}
-          >
-            {installingUpdate ? '설치 중…' : '새 버전 설치'}
-          </button>
-        </div>
-      )}
+      {updateBanner}
       {screen !== 'settings' && settings.fileAssociation && associationIssue !== null && (
         <button
           type="button"
@@ -2230,11 +2256,7 @@ export function App({ gateway, initialSettings }: AppProps) {
         </button>
       )}
       <main className={showArchiveStatus ? 'main archive-main' : 'main'}>
-        {error !== null && (
-          <div className="alert" role="alert">
-            {error}
-          </div>
-        )}
+        {errorAlert}
         {screen === 'settings' ? (
           settingsContent
         ) : (
