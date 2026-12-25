@@ -41,12 +41,15 @@ import {
   parentFolderName,
 } from './format';
 import { listChildren, type FolderChild } from './folderView';
+import { collectAllImages } from './imageOrder';
 import { isImageName } from './images';
 import {
   COMPLETION_OPTIONS,
   DEFAULT_SETTINGS,
   DOUBLE_PAGE_DIRECTION_OPTIONS,
   THEME_OPTIONS,
+  VIEWER_FIT_MODE_OPTIONS,
+  VIEWER_MODE_OPTIONS,
   normalizeSettings,
 } from './settings';
 import { applyThemePreference } from './theme';
@@ -82,8 +85,15 @@ interface ZipDraft {
 
 const LAUNCH_BATCH_MS = 500;
 
+type SettingsTab = 'general' | 'archive' | 'viewer';
+
+const SETTINGS_TABS: { id: SettingsTab; label: string }[] = [
+  { id: 'general', label: '일반' },
+  { id: 'archive', label: '풀기·압축' },
+  { id: 'viewer', label: '뷰어' },
+];
+
 interface ContinueTarget {
-  dir: string[];
   images: ViewerImage[];
   startIndex: number;
   page: number;
@@ -169,16 +179,11 @@ function resolveContinueTarget(
   position: ReadingPosition | null,
 ): ContinueTarget | null {
   if (!position || position.entryPath.length === 0) return null;
-  const segments = position.entryPath.split('/').filter(Boolean);
-  if (segments.length === 0) return null;
-  const dir = segments.slice(0, -1);
-  const images = listChildren(entries, dir)
-    .filter((child) => !child.isDir && isImageName(child.name))
-    .map((child) => ({ path: child.path, name: child.name }));
+  const images = collectAllImages(entries);
   const wanted = position.entryPath.toLowerCase();
   const startIndex = images.findIndex((image) => image.path.toLowerCase() === wanted);
   if (startIndex < 0) return null;
-  return { dir, images, startIndex, page: startIndex + 1 };
+  return { images, startIndex, page: startIndex + 1 };
 }
 
 function revealTargetForOutput(outputPath: string): string {
@@ -216,6 +221,7 @@ export function App({ gateway, initialSettings }: AppProps) {
     normalizeSettings(initialSettings ?? DEFAULT_SETTINGS),
   );
   const [screen, setScreen] = useState<'main' | 'settings'>('main');
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>('general');
   const [viewer, setViewer] = useState<ViewerState | null>(null);
   const [job, setJob] = useState<ActiveJob | null>(null);
   const [progress, setProgress] = useState<ExtractProgress | null>(null);
@@ -1405,7 +1411,6 @@ export function App({ gateway, initialSettings }: AppProps) {
 
   function handleContinueReading() {
     if (!archive || !continueTarget) return;
-    setArchive({ ...archive, currentDir: continueTarget.dir, selectedPaths: [] });
     setNotice(null);
     setError(null);
     setViewer({ images: continueTarget.images, startIndex: continueTarget.startIndex });
@@ -1438,9 +1443,7 @@ export function App({ gateway, initialSettings }: AppProps) {
       setNotice('내부에서 열 수 없는 형식입니다.');
       return;
     }
-    const images = listChildren(archive.entries, archive.currentDir)
-      .filter((item) => !item.isDir && isImageName(item.name))
-      .map((item) => ({ path: item.path, name: item.name }));
+    const images = collectAllImages(archive.entries);
     const foundIndex = images.findIndex((item) => item.path === child.path);
     if (foundIndex < 0) return;
     setNotice(null);
@@ -1477,6 +1480,7 @@ export function App({ gateway, initialSettings }: AppProps) {
   function handleOpenSettingsFromMenu() {
     setMenuOpen(false);
     setViewer(null);
+    setSettingsTab('general');
     setScreen('settings');
     setNotice(null);
   }
@@ -1975,103 +1979,204 @@ export function App({ gateway, initialSettings }: AppProps) {
           뒤로
         </button>
       </div>
-      <fieldset className="settings-group">
-        <legend>테마</legend>
-        <div className="settings-options">
-          {THEME_OPTIONS.map((option) => (
-            <label key={option.value} className="settings-option">
-              <input
-                type="radio"
-                name="theme"
-                value={option.value}
-                checked={settings.theme === option.value}
-                onChange={() => void updateSettings({ ...settings, theme: option.value })}
-              />
-              <span>{option.label}</span>
-            </label>
-          ))}
-        </div>
-      </fieldset>
-      <fieldset className="settings-group">
-        <legend>풀기 완료 동작</legend>
-        <div className="settings-options">
-          {COMPLETION_OPTIONS.map((option) => (
-            <label key={option.value} className="settings-option">
-              <input
-                type="radio"
-                name="completion-action"
-                value={option.value}
-                checked={settings.completionAction === option.value}
-                onChange={() =>
-                  void updateSettings({ ...settings, completionAction: option.value })
-                }
-              />
-              <span>{option.label}</span>
-            </label>
-          ))}
-        </div>
-      </fieldset>
-      <fieldset className="settings-group">
-        <legend>두 장 보기 방향</legend>
-        <div className="settings-options">
-          {DOUBLE_PAGE_DIRECTION_OPTIONS.map((option) => (
-            <label key={option.value} className="settings-option">
-              <input
-                type="radio"
-                name="double-page-direction"
-                value={option.value}
-                checked={settings.doublePageDirection === option.value}
-                onChange={() =>
-                  void updateSettings({ ...settings, doublePageDirection: option.value })
-                }
-              />
-              <span>{option.label}</span>
-            </label>
-          ))}
-        </div>
-      </fieldset>
-      <fieldset className="settings-group">
-        <legend>자동 업데이트</legend>
-        <div className="settings-options">
-          <label className="settings-option">
-            <input
-              type="checkbox"
-              checked={settings.autoUpdate}
-              onChange={(event) =>
-                void updateSettings({ ...settings, autoUpdate: event.target.checked })
-              }
-            />
-            <span>자동 업데이트 확인</span>
-          </label>
-        </div>
-        <p className="settings-hint">앱을 켤 때 새 버전이 있는지 조용히 확인합니다.</p>
-      </fieldset>
-      <fieldset className="settings-group">
-        <legend>파일 연결</legend>
-        <div className="settings-options">
-          <label className="settings-option">
-            <input
-              type="checkbox"
-              checked={settings.fileAssociation}
-              onChange={(event) =>
-                void updateSettings({ ...settings, fileAssociation: event.target.checked })
-              }
-            />
-            <span>지원하는 압축 파일을 Doleun_Zip과 연결</span>
-          </label>
-        </div>
-        <p className="settings-hint">
-          Windows 10/11에서는 기본 앱을 사용자가 직접 골라야 합니다. 압축 파일을 더블클릭했을 때
-          다른 앱이 열리면 여기서 Doleun_Zip을 기본으로 선택해 주세요.
-        </p>
-        <button
-          type="button"
-          className="secondary-button"
-          onClick={() => void handleOpenDefaultAppsSettings()}
+      <div className="settings-tabs" role="tablist" aria-label="설정 구분">
+        {SETTINGS_TABS.map((tab) => (
+          <button
+            key={tab.id}
+            type="button"
+            role="tab"
+            id={`settings-tab-${tab.id}`}
+            className="settings-tab"
+            aria-selected={settingsTab === tab.id}
+            aria-controls={`settings-panel-${tab.id}`}
+            tabIndex={settingsTab === tab.id ? 0 : -1}
+            onClick={() => setSettingsTab(tab.id)}
+          >
+            {tab.label}
+          </button>
+        ))}
+      </div>
+      {settingsTab === 'general' && (
+        <div
+          className="settings-panel"
+          role="tabpanel"
+          id="settings-panel-general"
+          aria-labelledby="settings-tab-general"
         >
-          Windows 기본 앱 설정 열기
-        </button>
-      </fieldset>
+          <fieldset className="settings-group">
+            <legend>테마</legend>
+            <div className="settings-options">
+              {THEME_OPTIONS.map((option) => (
+                <label key={option.value} className="settings-option">
+                  <input
+                    type="radio"
+                    name="theme"
+                    value={option.value}
+                    checked={settings.theme === option.value}
+                    onChange={() => void updateSettings({ ...settings, theme: option.value })}
+                  />
+                  <span>{option.label}</span>
+                </label>
+              ))}
+            </div>
+          </fieldset>
+          <fieldset className="settings-group">
+            <legend>자동 업데이트</legend>
+            <div className="settings-options">
+              <label className="settings-option">
+                <input
+                  type="checkbox"
+                  checked={settings.autoUpdate}
+                  onChange={(event) =>
+                    void updateSettings({ ...settings, autoUpdate: event.target.checked })
+                  }
+                />
+                <span>자동 업데이트 확인</span>
+              </label>
+            </div>
+            <p className="settings-hint">앱을 켤 때 새 버전이 있는지 조용히 확인합니다.</p>
+          </fieldset>
+          <fieldset className="settings-group">
+            <legend>파일 연결</legend>
+            <div className="settings-options">
+              <label className="settings-option">
+                <input
+                  type="checkbox"
+                  checked={settings.fileAssociation}
+                  onChange={(event) =>
+                    void updateSettings({ ...settings, fileAssociation: event.target.checked })
+                  }
+                />
+                <span>지원하는 압축 파일을 Doleun_Zip과 연결</span>
+              </label>
+            </div>
+            <p className="settings-hint">
+              Windows 10/11에서는 기본 앱을 사용자가 직접 골라야 합니다. 압축 파일을 더블클릭했을
+              때 다른 앱이 열리면 여기서 Doleun_Zip을 기본으로 선택해 주세요.
+            </p>
+            <button
+              type="button"
+              className="secondary-button"
+              onClick={() => void handleOpenDefaultAppsSettings()}
+            >
+              Windows 기본 앱 설정 열기
+            </button>
+          </fieldset>
+        </div>
+      )}
+      {settingsTab === 'archive' && (
+        <div
+          className="settings-panel"
+          role="tabpanel"
+          id="settings-panel-archive"
+          aria-labelledby="settings-tab-archive"
+        >
+          <fieldset className="settings-group">
+            <legend>작업 완료 동작</legend>
+            <div className="settings-options">
+              {COMPLETION_OPTIONS.map((option) => (
+                <label key={option.value} className="settings-option">
+                  <input
+                    type="radio"
+                    name="completion-action"
+                    value={option.value}
+                    checked={settings.completionAction === option.value}
+                    onChange={() =>
+                      void updateSettings({ ...settings, completionAction: option.value })
+                    }
+                  />
+                  <span>{option.label}</span>
+                </label>
+              ))}
+            </div>
+            <p className="settings-hint">
+              풀기와 압축하기가 끝났을 때 결과를 어떻게 처리할지 정합니다.
+            </p>
+          </fieldset>
+        </div>
+      )}
+      {settingsTab === 'viewer' && (
+        <div
+          className="settings-panel"
+          role="tabpanel"
+          id="settings-panel-viewer"
+          aria-labelledby="settings-tab-viewer"
+        >
+          <fieldset className="settings-group">
+            <legend>기본 보기 방식</legend>
+            <div className="settings-options">
+              {VIEWER_MODE_OPTIONS.map((option) => (
+                <label key={option.value} className="settings-option">
+                  <input
+                    type="radio"
+                    name="default-view-mode"
+                    value={option.value}
+                    checked={settings.defaultViewMode === option.value}
+                    onChange={() =>
+                      void updateSettings({ ...settings, defaultViewMode: option.value })
+                    }
+                  />
+                  <span>{option.label}</span>
+                </label>
+              ))}
+            </div>
+          </fieldset>
+          <fieldset className="settings-group">
+            <legend>기본 화면 맞춤</legend>
+            <div className="settings-options">
+              {VIEWER_FIT_MODE_OPTIONS.map((option) => (
+                <label key={option.value} className="settings-option">
+                  <input
+                    type="radio"
+                    name="default-fit-mode"
+                    value={option.value}
+                    checked={settings.defaultFitMode === option.value}
+                    onChange={() =>
+                      void updateSettings({ ...settings, defaultFitMode: option.value })
+                    }
+                  />
+                  <span>{option.label}</span>
+                </label>
+              ))}
+            </div>
+          </fieldset>
+          <fieldset className="settings-group">
+            <legend>두 장 보기 방향</legend>
+            <div className="settings-options">
+              {DOUBLE_PAGE_DIRECTION_OPTIONS.map((option) => (
+                <label key={option.value} className="settings-option">
+                  <input
+                    type="radio"
+                    name="double-page-direction"
+                    value={option.value}
+                    checked={settings.doublePageDirection === option.value}
+                    onChange={() =>
+                      void updateSettings({ ...settings, doublePageDirection: option.value })
+                    }
+                  />
+                  <span>{option.label}</span>
+                </label>
+              ))}
+            </div>
+          </fieldset>
+          <fieldset className="settings-group">
+            <legend>전체화면으로 열기</legend>
+            <div className="settings-options">
+              <label className="settings-option">
+                <input
+                  type="checkbox"
+                  checked={settings.openViewerFullscreen}
+                  onChange={(event) =>
+                    void updateSettings({ ...settings, openViewerFullscreen: event.target.checked })
+                  }
+                />
+                <span>뷰어를 전체화면으로 열기</span>
+              </label>
+            </div>
+          </fieldset>
+          <p className="settings-hint">바꾼 값은 다음에 뷰어를 열 때부터 적용됩니다.</p>
+        </div>
+      )}
     </section>
   );
 
@@ -2226,6 +2331,9 @@ export function App({ gateway, initialSettings }: AppProps) {
           images={viewer.images}
           startIndex={viewer.startIndex}
           doublePageDirection={settings.doublePageDirection}
+          initialMode={settings.defaultViewMode}
+          initialFitMode={settings.defaultFitMode}
+          initialFullscreen={settings.openViewerFullscreen}
           onClose={() => setViewer(null)}
           onPositionChange={handleViewerPositionChange}
           topContent={

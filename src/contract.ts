@@ -84,10 +84,17 @@ export type CompletionAction = 'show_completion' | 'open_folder' | 'close_silent
 
 export type DoublePageDirection = 'left_to_right' | 'right_to_left';
 
+export type ViewerMode = 'single' | 'double' | 'vertical';
+
+export type ViewerFitMode = 'width' | 'height';
+
 export interface AppSettings {
   theme: ThemePreference;
   completionAction: CompletionAction;
   doublePageDirection: DoublePageDirection;
+  defaultViewMode: ViewerMode;
+  defaultFitMode: ViewerFitMode;
+  openViewerFullscreen: boolean;
   fileAssociation: boolean;
   autoUpdate: boolean;
 }

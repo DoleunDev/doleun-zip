@@ -3,6 +3,8 @@ import { openSettingsFromMenu } from './floating-menu';
 
 const ARCHIVE_PATH = 'C:\\Users\\tester\\Downloads\\만화.zip';
 const DEFAULT_DESTINATION = 'C:\\Users\\tester\\Downloads\\만화';
+const PNG_DATA_URL =
+  'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
 const entries = [
   { path: 'readme.md', isDir: false, size: 12 },
   { path: 'folder/001.jpg', isDir: false, size: 100 },
@@ -36,8 +38,8 @@ test('설정에서 테마를 고르면 즉시 적용되고 다시 열어도 유�
 
   await openSettingsFromMenu(page);
   await expect(page.getByRole('heading', { name: '설정' })).toBeVisible();
+  await expect(page.getByRole('tab', { name: '일반' })).toHaveAttribute('aria-selected', 'true');
   await expect(page.getByRole('radio', { name: '시스템 따라가기' })).toBeChecked();
-  await expect(page.getByRole('radio', { name: '완료 화면' })).toBeChecked();
   const overflow = await page.evaluate(
     () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
   );
@@ -136,7 +138,7 @@ test('예전 버전의 테마 저장값을 설정으로 옮겨 첫 화면부터 
     .toBe('dark');
 });
 
-test('풀기 완료 동작을 폴더 자동 열기로 고르면 완료 후 폴더가 열리고 설정이 유지된다', async ({
+test('작업 완료 동작을 폴더 자동 열기로 고르면 완료 후 폴더가 열리고 설정이 유지된다', async ({
   page,
 }) => {
   await setupFake(page, {
@@ -144,9 +146,13 @@ test('풀기 완료 동작을 폴더 자동 열기로 고르면 완료 후 폴�
     archives: { [ARCHIVE_PATH]: { entries } },
   });
   await openSettingsFromMenu(page);
+  await page.getByRole('tab', { name: '풀기·압축' }).click();
+  await expect(page.getByRole('radio', { name: '폴더 자동 열기' })).not.toBeChecked();
   await page.getByRole('radio', { name: '폴더 자동 열기' }).click();
   await page.reload();
   await openSettingsFromMenu(page);
+  await expect(page.getByRole('tab', { name: '일반' })).toHaveAttribute('aria-selected', 'true');
+  await page.getByRole('tab', { name: '풀기·압축' }).click();
   await expect(page.getByRole('radio', { name: '폴더 자동 열기' })).toBeChecked();
   await page.getByRole('button', { name: '뒤로' }).click();
 
@@ -167,11 +173,12 @@ test('풀기 완료 동작을 폴더 자동 열기로 고르면 완료 후 폴�
   await expect(page.getByRole('heading', { name: '만화.zip' })).toBeVisible();
 });
 
-test('풀기 완료 동작을 조용히 닫기로 고르면 완료 화면 없이 창 닫기를 요청한다', async ({
+test('작업 완료 동작을 조용히 닫기로 고르면 완료 화면 없이 창 닫기를 요청한다', async ({
   page,
 }) => {
   await openArchive(page);
   await openSettingsFromMenu(page);
+  await page.getByRole('tab', { name: '풀기·압축' }).click();
   await page.getByRole('radio', { name: '조용히 닫기' }).click();
   await page.getByRole('button', { name: '뒤로' }).click();
 
@@ -185,4 +192,144 @@ test('풀기 완료 동작을 조용히 닫기로 고르면 완료 화면 없이
     )
     .toBe(true);
   await expect(page.getByRole('heading', { name: '풀기 완료' })).toHaveCount(0);
+});
+
+test('설정 화면은 일반·풀기·압축·뷰어 탭으로 나뉘고 열 때마다 일반부터 보인다', async ({
+  page,
+}) => {
+  await setupFake(page, {
+    pick: ARCHIVE_PATH,
+    archives: { [ARCHIVE_PATH]: { entries } },
+  });
+  const noOverflow = async () => {
+    const overflow = await page.evaluate(
+      () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+    );
+    expect(overflow).toBeLessThanOrEqual(0);
+  };
+
+  await openSettingsFromMenu(page);
+  const general = page.getByRole('tab', { name: '일반' });
+  const archiveTab = page.getByRole('tab', { name: '풀기·압축' });
+  const viewerTab = page.getByRole('tab', { name: '뷰어' });
+  await expect(general).toHaveAttribute('aria-selected', 'true');
+  await expect(archiveTab).toHaveAttribute('aria-selected', 'false');
+  await expect(viewerTab).toHaveAttribute('aria-selected', 'false');
+  await expect(page.getByRole('radio', { name: '시스템 따라가기' })).toBeVisible();
+  await expect(page.getByRole('checkbox', { name: '자동 업데이트 확인' })).toBeVisible();
+  await expect(
+    page.getByRole('checkbox', { name: '지원하는 압축 파일을 Doleun_Zip과 연결' }),
+  ).toBeVisible();
+  await expect(page.getByText('작업 완료 동작')).toHaveCount(0);
+  await noOverflow();
+
+  await archiveTab.click();
+  await expect(archiveTab).toHaveAttribute('aria-selected', 'true');
+  await expect(page.getByRole('group', { name: '작업 완료 동작' })).toBeVisible();
+  await expect(page.getByRole('radio', { name: '완료 화면' })).toBeChecked();
+  await expect(page.getByText('풀기 완료 동작')).toHaveCount(0);
+  await noOverflow();
+
+  await viewerTab.click();
+  await expect(viewerTab).toHaveAttribute('aria-selected', 'true');
+  await expect(page.getByRole('group', { name: '기본 보기 방식' })).toBeVisible();
+  await expect(page.getByRole('group', { name: '기본 화면 맞춤' })).toBeVisible();
+  await expect(page.getByRole('group', { name: '두 장 보기 방향' })).toBeVisible();
+  await expect(page.getByRole('group', { name: '전체화면으로 열기' })).toBeVisible();
+  await expect(page.getByRole('radio', { name: '한 장 보기' })).toBeChecked();
+  await expect(page.getByRole('radio', { name: '높이 맞춤' })).toBeChecked();
+  await expect(page.getByRole('radio', { name: '왼쪽 → 오른쪽' })).toBeChecked();
+  await expect(page.getByRole('checkbox', { name: '뷰어를 전체화면으로 열기' })).not.toBeChecked();
+  await noOverflow();
+
+  await page.getByRole('button', { name: '뒤로' }).click();
+  await openSettingsFromMenu(page);
+  await expect(general).toHaveAttribute('aria-selected', 'true');
+  await expect(page.getByRole('radio', { name: '시스템 따라가기' })).toBeVisible();
+  await expect(page.getByRole('group', { name: '기본 보기 방식' })).toHaveCount(0);
+});
+
+test('뷰어 기본 설정을 저장하면 다시 켜도 유지되고 다음에 뷰어를 열 때부터 적용된다', async ({
+  page,
+}) => {
+  const viewerEntries = [
+    { path: 'folder', isDir: true, size: 0 },
+    { path: 'folder/1.jpg', isDir: false, size: 10 },
+    { path: 'folder/2.jpg', isDir: false, size: 10 },
+    { path: 'folder/3.jpg', isDir: false, size: 10 },
+  ];
+  const viewerImages = {
+    'folder/1.jpg': PNG_DATA_URL,
+    'folder/2.jpg': PNG_DATA_URL,
+    'folder/3.jpg': PNG_DATA_URL,
+  };
+  await setupFake(page, {
+    pick: ARCHIVE_PATH,
+    archives: { [ARCHIVE_PATH]: { entries: viewerEntries, images: viewerImages } },
+  });
+  await openSettingsFromMenu(page);
+  await page.getByRole('tab', { name: '뷰어' }).click();
+  await page.getByRole('radio', { name: '두 장 보기' }).click();
+  await page.getByRole('radio', { name: '폭 맞춤' }).click();
+  await page.getByRole('checkbox', { name: '뷰어를 전체화면으로 열기' }).check();
+  await page.getByRole('tab', { name: '풀기·압축' }).click();
+  await page.getByRole('radio', { name: '조용히 닫기' }).click();
+
+  await expect
+    .poll(() =>
+      page.evaluate(() => {
+        const saved = localStorage.getItem('doleun-zip.settings');
+        return saved ? JSON.parse(saved) : null;
+      }),
+    )
+    .toMatchObject({
+      defaultViewMode: 'double',
+      defaultFitMode: 'width',
+      openViewerFullscreen: true,
+      completionAction: 'close_silently',
+    });
+
+  await page.reload();
+  await openSettingsFromMenu(page);
+  await expect(page.getByRole('tab', { name: '일반' })).toHaveAttribute('aria-selected', 'true');
+  await page.getByRole('tab', { name: '뷰어' }).click();
+  await expect(page.getByRole('radio', { name: '두 장 보기' })).toBeChecked();
+  await expect(page.getByRole('radio', { name: '폭 맞춤' })).toBeChecked();
+  await expect(page.getByRole('checkbox', { name: '뷰어를 전체화면으로 열기' })).toBeChecked();
+  await page.getByRole('tab', { name: '풀기·압축' }).click();
+  await expect(page.getByRole('radio', { name: '조용히 닫기' })).toBeChecked();
+  await page.getByRole('button', { name: '뒤로' }).click();
+
+  await page.getByRole('button', { name: '압축 파일 열기' }).click();
+  await expect(page.getByRole('heading', { name: '만화.zip' })).toBeVisible();
+  await page.getByRole('button', { name: 'folder' }).dblclick();
+  await page.getByRole('button', { name: '1.jpg' }).dblclick();
+  let viewer = page.getByRole('region', { name: '내부 뷰어' });
+  await expect(viewer).toBeVisible();
+  await expect(viewer.getByRole('button', { name: '두 장 보기' })).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  );
+  await expect(viewer.getByLabel('페이지 위치')).toHaveText('1-2 / 3');
+  await expect(viewer.getByRole('img', { name: '1.jpg' })).toHaveAttribute('data-fit', 'width');
+  await expect(viewer.getByRole('img', { name: '2.jpg' })).toHaveAttribute('data-fit', 'width');
+  await expect(viewer.getByRole('button', { name: '전체화면 종료' })).toBeVisible();
+  await viewer.getByRole('button', { name: '목록으로' }).click();
+  await expect(viewer).toHaveCount(0);
+
+  await openSettingsFromMenu(page);
+  await page.getByRole('tab', { name: '뷰어' }).click();
+  await page.getByRole('radio', { name: '세로 스크롤' }).click();
+  await page.getByRole('radio', { name: '높이 맞춤' }).click();
+  await page.getByRole('checkbox', { name: '뷰어를 전체화면으로 열기' }).uncheck();
+  await page.getByRole('button', { name: '뒤로' }).click();
+  await page.getByRole('button', { name: '1.jpg' }).dblclick();
+  viewer = page.getByRole('region', { name: '내부 뷰어' });
+  await expect(viewer.getByRole('button', { name: '세로 스크롤' })).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  );
+  await expect(viewer.getByLabel('페이지 위치')).toHaveText('1 / 3');
+  await expect(viewer.locator('.viewer-stage')).toHaveAttribute('data-mode', 'vertical');
+  await expect(viewer.getByRole('button', { name: '전체화면' })).toBeVisible();
 });

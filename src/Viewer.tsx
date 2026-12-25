@@ -1,7 +1,12 @@
 import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
+import type {
+  DoublePageDirection,
+  Gateway,
+  ViewerFitMode,
+  ViewerMode,
+} from './contract';
 import { Icon } from './Icon';
-import type { DoublePageDirection, Gateway } from './contract';
 import { imageMimeType } from './images';
 
 export interface ViewerImage {
@@ -16,13 +21,16 @@ interface ViewerProps {
   images: ViewerImage[];
   startIndex: number;
   doublePageDirection: DoublePageDirection;
+  initialMode: ViewerMode;
+  initialFitMode: ViewerFitMode;
+  initialFullscreen: boolean;
   onClose: () => void;
   onPositionChange?: (position: { entryPath: string; page: number }) => void;
   topContent?: ReactNode;
 }
 
-type FitMode = 'width' | 'height';
-type ViewMode = 'single' | 'double' | 'vertical';
+type FitMode = ViewerFitMode;
+type ViewMode = ViewerMode;
 
 function shiftIndex(current: number, delta: number, total: number): number {
   if (total <= 0) return 0;
@@ -134,14 +142,17 @@ export function Viewer({
   images,
   startIndex,
   doublePageDirection,
+  initialMode,
+  initialFitMode,
+  initialFullscreen,
   onClose,
   onPositionChange,
   topContent,
 }: ViewerProps) {
   const [index, setIndex] = useState(() => clampIndex(startIndex, images.length));
-  const [mode, setMode] = useState<ViewMode>('single');
-  const [fitMode, setFitMode] = useState<FitMode>('height');
-  const [fullscreen, setFullscreen] = useState(false);
+  const [mode, setMode] = useState<ViewMode>(initialMode);
+  const [fitMode, setFitMode] = useState<FitMode>(initialFitMode);
+  const [fullscreen, setFullscreen] = useState(initialFullscreen);
   const containerRef = useRef<HTMLElement | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const cacheRef = useRef<Map<string, Promise<Uint8Array>>>(new Map());
@@ -149,6 +160,14 @@ export function Viewer({
   positionCallbackRef.current = onPositionChange;
   const verticalTargetRef = useRef<number | null>(null);
   const loadedPagesRef = useRef<Set<number>>(new Set());
+
+  useEffect(() => {
+    if (!initialFullscreen) return;
+    const element = containerRef.current;
+    if (!element || typeof element.requestFullscreen !== 'function') return;
+    if (document.fullscreenElement) return;
+    void element.requestFullscreen().catch(() => undefined);
+  }, [initialFullscreen]);
 
   const current = images[index];
   const spreadStart = mode === 'double' ? index - (index % 2) : index;

@@ -3,7 +3,7 @@ use std::path::PathBuf;
 
 use doleun_zip_lib::settings::{
     load_settings_from, save_settings_to, settings_file, CompletionAction, DoublePageDirection,
-    Settings, ThemePreference,
+    Settings, ThemePreference, ViewerFitMode, ViewerMode,
 };
 
 fn temp_dir(name: &str) -> PathBuf {
@@ -28,6 +28,9 @@ fn defaults_to_system_theme_and_completion_screen_when_no_settings_exist() {
         settings.double_page_direction,
         DoublePageDirection::LeftToRight
     );
+    assert_eq!(settings.default_view_mode, ViewerMode::Single);
+    assert_eq!(settings.default_fit_mode, ViewerFitMode::Height);
+    assert!(!settings.open_viewer_fullscreen);
     assert!(settings.file_association);
     assert!(settings.auto_update);
     let _ = fs::remove_dir_all(&dir);
@@ -41,6 +44,9 @@ fn saves_and_loads_settings_in_the_app_data_file() {
         theme: ThemePreference::Dark,
         completion_action: CompletionAction::OpenFolder,
         double_page_direction: DoublePageDirection::RightToLeft,
+        default_view_mode: ViewerMode::Double,
+        default_fit_mode: ViewerFitMode::Width,
+        open_viewer_fullscreen: true,
         file_association: false,
         auto_update: false,
     };
@@ -53,6 +59,9 @@ fn saves_and_loads_settings_in_the_app_data_file() {
         theme: ThemePreference::Light,
         completion_action: CompletionAction::CloseSilently,
         double_page_direction: DoublePageDirection::LeftToRight,
+        default_view_mode: ViewerMode::Vertical,
+        default_fit_mode: ViewerFitMode::Height,
+        open_viewer_fullscreen: false,
         file_association: true,
         auto_update: true,
     };
@@ -63,6 +72,9 @@ fn saves_and_loads_settings_in_the_app_data_file() {
     assert!(raw.contains("\"theme\": \"light\""));
     assert!(raw.contains("\"completionAction\": \"close_silently\""));
     assert!(raw.contains("\"doublePageDirection\": \"left_to_right\""));
+    assert!(raw.contains("\"defaultViewMode\": \"vertical\""));
+    assert!(raw.contains("\"defaultFitMode\": \"height\""));
+    assert!(raw.contains("\"openViewerFullscreen\": false"));
     assert!(raw.contains("\"fileAssociation\": true"));
     assert!(raw.contains("\"autoUpdate\": true"));
 
@@ -90,6 +102,9 @@ fn fills_missing_fields_with_defaults_and_keeps_future_keys() {
         loaded.double_page_direction,
         DoublePageDirection::LeftToRight
     );
+    assert_eq!(loaded.default_view_mode, ViewerMode::Single);
+    assert_eq!(loaded.default_fit_mode, ViewerFitMode::Height);
+    assert!(!loaded.open_viewer_fullscreen);
     assert!(loaded.file_association);
     assert!(loaded.auto_update);
 
@@ -99,6 +114,9 @@ fn fills_missing_fields_with_defaults_and_keeps_future_keys() {
             theme: ThemePreference::System,
             completion_action: CompletionAction::ShowCompletion,
             double_page_direction: DoublePageDirection::RightToLeft,
+            default_view_mode: ViewerMode::Double,
+            default_fit_mode: ViewerFitMode::Width,
+            open_viewer_fullscreen: true,
             file_association: false,
             auto_update: false,
         },
@@ -109,6 +127,9 @@ fn fills_missing_fields_with_defaults_and_keeps_future_keys() {
     assert_eq!(saved["theme"], "system");
     assert_eq!(saved["completionAction"], "show_completion");
     assert_eq!(saved["doublePageDirection"], "right_to_left");
+    assert_eq!(saved["defaultViewMode"], "double");
+    assert_eq!(saved["defaultFitMode"], "width");
+    assert_eq!(saved["openViewerFullscreen"], true);
     assert_eq!(saved["fileAssociation"], false);
     assert_eq!(saved["autoUpdate"], false);
     assert_eq!(saved["futureFlag"], false);
@@ -126,7 +147,7 @@ fn falls_back_to_defaults_when_the_settings_file_is_corrupt() {
 
     fs::write(
         &path,
-        br#"{"theme": "purple","doublePageDirection":"diagonal"}"#,
+        br#"{"theme": "purple","doublePageDirection":"diagonal","defaultViewMode":"grid","defaultFitMode":"stretch","openViewerFullscreen":"yes"}"#,
     )
     .unwrap();
     let settings = load_settings_from(&path);
@@ -135,6 +156,9 @@ fn falls_back_to_defaults_when_the_settings_file_is_corrupt() {
         settings.double_page_direction,
         DoublePageDirection::LeftToRight
     );
+    assert_eq!(settings.default_view_mode, ViewerMode::Single);
+    assert_eq!(settings.default_fit_mode, ViewerFitMode::Height);
+    assert!(!settings.open_viewer_fullscreen);
     assert!(settings.file_association);
     assert!(settings.auto_update);
 

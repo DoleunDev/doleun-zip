@@ -51,11 +51,17 @@ describe('settings normalization', () => {
         theme: 'dark',
         completionAction: 'open_folder',
         doublePageDirection: 'right_to_left',
+        defaultViewMode: 'double',
+        defaultFitMode: 'width',
+        openViewerFullscreen: true,
       }),
     ).toEqual({
       theme: 'dark',
       completionAction: 'open_folder',
       doublePageDirection: 'right_to_left',
+      defaultViewMode: 'double',
+      defaultFitMode: 'width',
+      openViewerFullscreen: true,
       fileAssociation: true,
       autoUpdate: true,
     });
@@ -63,9 +69,19 @@ describe('settings normalization', () => {
       theme: 'dark',
       completionAction: 'open_folder',
       doublePageDirection: 'left_to_right',
+      defaultViewMode: 'single',
+      defaultFitMode: 'height',
+      openViewerFullscreen: false,
       fileAssociation: true,
       autoUpdate: true,
     });
+    expect(
+      normalizeSettings({
+        defaultViewMode: 'grid',
+        defaultFitMode: 'stretch',
+        openViewerFullscreen: 'yes',
+      }),
+    ).toEqual(DEFAULT_SETTINGS);
     expect(normalizeSettings({ fileAssociation: false })).toEqual({
       ...DEFAULT_SETTINGS,
       fileAssociation: false,
@@ -75,6 +91,9 @@ describe('settings normalization', () => {
       autoUpdate: false,
     });
     expect(DEFAULT_SETTINGS.autoUpdate).toBe(true);
+    expect(DEFAULT_SETTINGS.defaultViewMode).toBe('single');
+    expect(DEFAULT_SETTINGS.defaultFitMode).toBe('height');
+    expect(DEFAULT_SETTINGS.openViewerFullscreen).toBe(false);
   });
 });
 

@@ -52,7 +52,7 @@ async function openPagesArchive(page: Page, extension: 'zip' | '7z' | 'rar') {
 }
 
 for (const extension of ['zip', '7z', 'rar'] as const) {
-  test(`이미지를 더블클릭하면 같은 폴더 이미지만 자연 순서로 ${extension.toUpperCase()} 내부 뷰어에서 넘긴다`, async ({
+  test(`이미지를 더블클릭하면 전체 이미지 순서로 ${extension.toUpperCase()} 내부 뷰어에서 넘긴다`, async ({
     page,
   }) => {
     await openPagesArchive(page, extension);
@@ -61,7 +61,7 @@ for (const extension of ['zip', '7z', 'rar'] as const) {
 
     const viewer = page.getByRole('region', { name: '내부 뷰어' });
     await expect(viewer).toBeVisible();
-    await expect(viewer.getByLabel('페이지 위치')).toHaveText('2 / 3');
+    await expect(viewer.getByLabel('페이지 위치')).toHaveText('4 / 5');
 
     const secondImage = viewer.getByRole('img', { name: '2.png' });
     await expect(secondImage).toBeVisible();
@@ -79,31 +79,40 @@ for (const extension of ['zip', '7z', 'rar'] as const) {
     expect(firstReads[0].entryPath).toBe('pages/2.png');
 
     await page.keyboard.press('ArrowRight');
-    await expect(viewer.getByLabel('페이지 위치')).toHaveText('3 / 3');
+    await expect(viewer.getByLabel('페이지 위치')).toHaveText('5 / 5');
     await expect(viewer.getByRole('img', { name: '10.png' })).toBeVisible();
     await expect.poll(async () => (await readRequests(page)).length).toBe(2);
 
     await page.keyboard.press('ArrowRight');
-    await expect(viewer.getByLabel('페이지 위치')).toHaveText('3 / 3');
+    await expect(viewer.getByLabel('페이지 위치')).toHaveText('5 / 5');
 
     await viewer.getByRole('button', { name: '이전 이미지' }).click();
-    await expect(viewer.getByLabel('페이지 위치')).toHaveText('2 / 3');
+    await expect(viewer.getByLabel('페이지 위치')).toHaveText('4 / 5');
     await page.keyboard.press('ArrowLeft');
-    await expect(viewer.getByLabel('페이지 위치')).toHaveText('1 / 3');
+    await expect(viewer.getByLabel('페이지 위치')).toHaveText('3 / 5');
     await expect(viewer.getByRole('img', { name: '1.png' })).toBeVisible();
+    await page.keyboard.press('ArrowLeft');
+    await expect(viewer.getByLabel('페이지 위치')).toHaveText('2 / 5');
+    await expect(viewer.getByRole('img', { name: '3.png' })).toBeVisible();
+    await page.keyboard.press('ArrowLeft');
+    await expect(viewer.getByLabel('페이지 위치')).toHaveText('1 / 5');
+    await expect(viewer.getByRole('img', { name: 'cover.jpg' })).toBeVisible();
     await expect(viewer.getByRole('button', { name: '이전 이미지' })).toBeDisabled();
 
     await expect(viewer.getByRole('button', { name: '높이 맞춤' })).toHaveAttribute(
       'aria-pressed',
       'true',
     );
-    await expect(viewer.getByRole('img', { name: '1.png' })).toHaveAttribute('data-fit', 'height');
+    await expect(viewer.getByRole('img', { name: 'cover.jpg' })).toHaveAttribute('data-fit', 'height');
     await viewer.getByRole('button', { name: '폭 맞춤' }).click();
     await expect(viewer.getByRole('button', { name: '폭 맞춤' })).toHaveAttribute(
       'aria-pressed',
       'true',
     );
-    await expect(viewer.getByRole('img', { name: '1.png' })).toHaveAttribute('data-fit', 'width');
+    await expect(viewer.getByRole('img', { name: 'cover.jpg' })).toHaveAttribute(
+      'data-fit',
+      'width',
+    );
 
     await viewer.getByRole('button', { name: '전체화면' }).click();
     await expect(viewer.getByRole('button', { name: '전체화면 종료' })).toBeVisible();

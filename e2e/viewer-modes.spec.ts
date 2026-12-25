@@ -106,11 +106,13 @@ test('두 장 보기 방향을 오른쪽→왼쪽으로 바꾸면 배치와 넘�
   await setupFake(page);
 
   await openSettingsFromMenu(page);
+  await page.getByRole('tab', { name: '뷰어' }).click();
   await page.getByRole('radio', { name: '오른쪽 → 왼쪽 (일본 만화)' }).click();
   await expect(page.getByRole('radio', { name: '오른쪽 → 왼쪽 (일본 만화)' })).toBeChecked();
 
   await page.reload();
   await openSettingsFromMenu(page);
+  await page.getByRole('tab', { name: '뷰어' }).click();
   await expect(page.getByRole('radio', { name: '오른쪽 → 왼쪽 (일본 만화)' })).toBeChecked();
   await page.getByRole('button', { name: '뒤로' }).click();
 

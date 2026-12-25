@@ -3,12 +3,17 @@ import type {
   CompletionAction,
   DoublePageDirection,
   ThemePreference,
+  ViewerFitMode,
+  ViewerMode,
 } from './contract';
 
 export const DEFAULT_SETTINGS: AppSettings = {
   theme: 'system',
   completionAction: 'show_completion',
   doublePageDirection: 'left_to_right',
+  defaultViewMode: 'single',
+  defaultFitMode: 'height',
+  openViewerFullscreen: false,
   fileAssociation: true,
   autoUpdate: true,
 };
@@ -33,6 +38,17 @@ export const DOUBLE_PAGE_DIRECTION_OPTIONS: {
   { value: 'right_to_left', label: '오른쪽 → 왼쪽 (일본 만화)' },
 ];
 
+export const VIEWER_MODE_OPTIONS: { value: ViewerMode; label: string }[] = [
+  { value: 'single', label: '한 장 보기' },
+  { value: 'double', label: '두 장 보기' },
+  { value: 'vertical', label: '세로 스크롤' },
+];
+
+export const VIEWER_FIT_MODE_OPTIONS: { value: ViewerFitMode; label: string }[] = [
+  { value: 'width', label: '폭 맞춤' },
+  { value: 'height', label: '높이 맞춤' },
+];
+
 function isThemePreference(value: unknown): value is ThemePreference {
   return value === 'system' || value === 'light' || value === 'dark';
 }
@@ -45,12 +61,23 @@ function isDoublePageDirection(value: unknown): value is DoublePageDirection {
   return value === 'left_to_right' || value === 'right_to_left';
 }
 
+function isViewerMode(value: unknown): value is ViewerMode {
+  return value === 'single' || value === 'double' || value === 'vertical';
+}
+
+function isViewerFitMode(value: unknown): value is ViewerFitMode {
+  return value === 'width' || value === 'height';
+}
+
 export function normalizeSettings(value: unknown): AppSettings {
   if (typeof value !== 'object' || value === null) return { ...DEFAULT_SETTINGS };
   const candidate = value as {
     theme?: unknown;
     completionAction?: unknown;
     doublePageDirection?: unknown;
+    defaultViewMode?: unknown;
+    defaultFitMode?: unknown;
+    openViewerFullscreen?: unknown;
     fileAssociation?: unknown;
     autoUpdate?: unknown;
   };
@@ -62,6 +89,16 @@ export function normalizeSettings(value: unknown): AppSettings {
     doublePageDirection: isDoublePageDirection(candidate.doublePageDirection)
       ? candidate.doublePageDirection
       : DEFAULT_SETTINGS.doublePageDirection,
+    defaultViewMode: isViewerMode(candidate.defaultViewMode)
+      ? candidate.defaultViewMode
+      : DEFAULT_SETTINGS.defaultViewMode,
+    defaultFitMode: isViewerFitMode(candidate.defaultFitMode)
+      ? candidate.defaultFitMode
+      : DEFAULT_SETTINGS.defaultFitMode,
+    openViewerFullscreen:
+      typeof candidate.openViewerFullscreen === 'boolean'
+        ? candidate.openViewerFullscreen
+        : DEFAULT_SETTINGS.openViewerFullscreen,
     fileAssociation:
       typeof candidate.fileAssociation === 'boolean'
         ? candidate.fileAssociation

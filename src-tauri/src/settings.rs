@@ -31,12 +31,32 @@ pub enum DoublePageDirection {
     RightToLeft,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ViewerMode {
+    #[default]
+    Single,
+    Double,
+    Vertical,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ViewerFitMode {
+    Width,
+    #[default]
+    Height,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Settings {
     pub theme: ThemePreference,
     pub completion_action: CompletionAction,
     pub double_page_direction: DoublePageDirection,
+    pub default_view_mode: ViewerMode,
+    pub default_fit_mode: ViewerFitMode,
+    pub open_viewer_fullscreen: bool,
     pub file_association: bool,
     pub auto_update: bool,
 }
@@ -47,6 +67,9 @@ impl Default for Settings {
             theme: ThemePreference::System,
             completion_action: CompletionAction::ShowCompletion,
             double_page_direction: DoublePageDirection::LeftToRight,
+            default_view_mode: ViewerMode::Single,
+            default_fit_mode: ViewerFitMode::Height,
+            open_viewer_fullscreen: false,
             file_association: true,
             auto_update: true,
         }
@@ -60,6 +83,9 @@ pub fn settings_file(app_data_dir: &Path) -> PathBuf {
 const THEME_KEY: &str = "theme";
 const COMPLETION_ACTION_KEY: &str = "completionAction";
 const DOUBLE_PAGE_DIRECTION_KEY: &str = "doublePageDirection";
+const DEFAULT_VIEW_MODE_KEY: &str = "defaultViewMode";
+const DEFAULT_FIT_MODE_KEY: &str = "defaultFitMode";
+const OPEN_VIEWER_FULLSCREEN_KEY: &str = "openViewerFullscreen";
 const FILE_ASSOCIATION_KEY: &str = "fileAssociation";
 const AUTO_UPDATE_KEY: &str = "autoUpdate";
 
@@ -89,6 +115,21 @@ pub fn load_settings_from(path: &Path) -> Settings {
     if let Some(direction) = object.get(DOUBLE_PAGE_DIRECTION_KEY) {
         if let Ok(parsed) = serde_json::from_value::<DoublePageDirection>(direction.clone()) {
             settings.double_page_direction = parsed;
+        }
+    }
+    if let Some(mode) = object.get(DEFAULT_VIEW_MODE_KEY) {
+        if let Ok(parsed) = serde_json::from_value::<ViewerMode>(mode.clone()) {
+            settings.default_view_mode = parsed;
+        }
+    }
+    if let Some(mode) = object.get(DEFAULT_FIT_MODE_KEY) {
+        if let Ok(parsed) = serde_json::from_value::<ViewerFitMode>(mode.clone()) {
+            settings.default_fit_mode = parsed;
+        }
+    }
+    if let Some(enabled) = object.get(OPEN_VIEWER_FULLSCREEN_KEY) {
+        if let Some(parsed) = enabled.as_bool() {
+            settings.open_viewer_fullscreen = parsed;
         }
     }
     if let Some(enabled) = object.get(FILE_ASSOCIATION_KEY) {
@@ -124,6 +165,18 @@ pub fn save_settings_to(path: &Path, settings: &Settings) -> Result<(), AppError
         serde_json::to_value(settings.double_page_direction).map_err(|_| AppError::io_error())?,
     );
     object.insert(
+        DEFAULT_VIEW_MODE_KEY.to_string(),
+        serde_json::to_value(settings.default_view_mode).map_err(|_| AppError::io_error())?,
+    );
+    object.insert(
+        DEFAULT_FIT_MODE_KEY.to_string(),
+        serde_json::to_value(settings.default_fit_mode).map_err(|_| AppError::io_error())?,
+    );
+    object.insert(
+        OPEN_VIEWER_FULLSCREEN_KEY.to_string(),
+        serde_json::Value::Bool(settings.open_viewer_fullscreen),
+    );
+    object.insert(
         FILE_ASSOCIATION_KEY.to_string(),
         serde_json::Value::Bool(settings.file_association),
     );
@@ -152,6 +205,9 @@ mod tests {
             settings.double_page_direction,
             DoublePageDirection::LeftToRight
         );
+        assert_eq!(settings.default_view_mode, ViewerMode::Single);
+        assert_eq!(settings.default_fit_mode, ViewerFitMode::Height);
+        assert!(!settings.open_viewer_fullscreen);
         assert!(settings.file_association);
         assert!(settings.auto_update);
     }
