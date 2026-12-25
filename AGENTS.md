@@ -17,7 +17,8 @@
 - `./docs/` — ADR, 에이전트용 이슈 트래커·도메인 문서, 릴리스 절차(`docs/releases.md`), Windows 통합 수동 점검표(`docs/manual-checks/windows-integration.md`)
 - 파일 검색 시 `src-tauri/target/`와 `node_modules/`는 제외하고 `src`, `e2e`, `src-tauri/src`, `src-tauri/tests`처럼 범위를 좁혀 찾는다.
 - 새 압축 형식·비밀번호·충돌 정책을 바꿀 때는 `src-tauri/src/archive.rs`, `src-tauri/src/extract.rs`, `src/contract.ts`, `src/tauriGateway.ts`, `src/fakeGateway.ts`, `src/App.tsx`를 함께 확인한다.
-- 게이트웨이·설정·테마 계약을 바꿀 때는 `src/contract.ts`, `src/tauriGateway.ts`, `src/fakeGateway.ts`, `src/App.tsx`, `src/main.tsx`, `index.html`, `src/theme.ts`, `src-tauri/src/commands.rs`, `src-tauri/src/lib.rs`, `src-tauri/capabilities/default.json`을 함께 확인한다.
+- 게이트웨이·설정·테마 계약을 바꿀 때는 `src/contract.ts`, `src/tauriGateway.ts`, `src/fakeGateway.ts`, `src/App.tsx`, `src/main.tsx`, `index.html`, `src/settings.ts`, `src/theme.ts`, `src-tauri/src/commands.rs`, `src-tauri/src/settings.rs`, `src-tauri/src/lib.rs`, `src-tauri/capabilities/default.json`, `src-tauri/tests/settings.rs`를 함께 확인한다.
+- 업데이트·릴리스 설정을 바꿀 때는 `src-tauri/src/update.rs`, `src-tauri/tauri.conf.json`, `docs/releases.md`, `docs/manual-checks/releases.md`, `.github/workflows/release.yml`을 함께 확인한다.
 
 ## 구현 규칙
 - 새 입력창·카드는 `--surface` + `--line`을 쓰고, 제목은 `DESIGN.md` 표의 크기만 사용한다.

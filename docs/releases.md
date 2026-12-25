@@ -37,6 +37,7 @@ GitHub Actions(`.github/workflows/release.yml`)로 Windows NSIS 설치 파일과
 
 - **태그 푸시**: `v<버전>` 태그(예: `v0.1.0`)를 푸시하면 워크플로가 실행된다.
 - **수동 실행**: GitHub `Actions → Release → Run workflow`에서 태그를 비우면 현재 버전의 `v<버전>`으로 실행한다.
+- 워크플로 파일(`.github/workflows/`)을 바꿔 푸시할 때는 GitHub 로그인 토큰에 `workflow` 권한이 필요하다. 없으면 푸시가 거부되며, `gh auth refresh -h github.com -s workflow`로 브라우저 승인을 한 번 받은 뒤 다시 푸시한다.
 
 워크플로가 하는 일:
 
