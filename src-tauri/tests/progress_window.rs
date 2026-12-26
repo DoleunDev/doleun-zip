@@ -7,10 +7,10 @@ use doleun_zip_lib::commands::JobRegistry;
 use doleun_zip_lib::conflict::{ConflictAction, ConflictResolution};
 use doleun_zip_lib::launch::{
     parse_launch_args, plan_launch, progress_window_positions, progress_window_spec,
-    window_background_color, CreateZipBatch, LaunchAction, LaunchPlan, LaunchRequest,
-    ProgressRegistry, WorkArea, PROGRESS_WINDOW_OUTER_HEIGHT, PROGRESS_WINDOW_OUTER_WIDTH,
+    CreateZipBatch, LaunchAction, LaunchPlan, LaunchRequest, ProgressRegistry, WorkArea,
+    PROGRESS_WINDOW_OUTER_HEIGHT, PROGRESS_WINDOW_OUTER_WIDTH,
 };
-use doleun_zip_lib::settings::ThemePreference;
+use doleun_zip_lib::settings::{window_background_color, ThemePreference};
 
 fn args(items: &[&str]) -> Vec<String> {
     std::iter::once("Doleun_Zip.exe".to_string())

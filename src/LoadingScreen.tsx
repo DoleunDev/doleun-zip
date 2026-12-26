@@ -1,7 +1,7 @@
 export function LoadingCard() {
   return (
     <section className="status-card loading-card" role="status" aria-label="불러오는 중">
-      <p className="progress-count">불러오는 중…</p>
+      <p>불러오는 중…</p>
       <div className="progress-bar loading-bar" role="progressbar" aria-label="불러오는 중">
         <span />
       </div>

@@ -6,7 +6,7 @@ import { ProgressWindow } from './ProgressWindow';
 import { createFakeGateway } from './fakeGateway';
 import { createTauriGateway } from './tauriGateway';
 import type { AppSettings, Gateway, LaunchRequest } from './contract';
-import { DEFAULT_SETTINGS, loadInitialSettings } from './settings';
+import { loadInitialSettings } from './settings';
 import { applyThemePreference } from './theme';
 import './styles.css';
 
@@ -87,12 +87,10 @@ function Boot({ gateway, settingsPromise, progressPromise }: BootProps) {
 
 function start() {
   const gateway = resolveGateway();
-  const settingsPromise = loadInitialSettings(gateway)
-    .catch(() => ({ ...DEFAULT_SETTINGS }))
-    .then((settings) => {
-      applyThemePreference(settings.theme);
-      return settings;
-    });
+  const settingsPromise = loadInitialSettings(gateway).then((settings) => {
+    applyThemePreference(settings.theme);
+    return settings;
+  });
   const progressPromise = gateway.isProgressWindow().catch(() => false);
   createRoot(document.getElementById('root')!).render(
     <StrictMode>

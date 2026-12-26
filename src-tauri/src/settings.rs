@@ -2,6 +2,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+use tauri::window::Color;
 
 use crate::error::AppError;
 
@@ -78,6 +79,45 @@ impl Default for Settings {
 
 pub fn settings_file(app_data_dir: &Path) -> PathBuf {
     app_data_dir.join("settings.json")
+}
+
+const LIGHT_BACKGROUND: Color = Color(246, 246, 247, 255);
+const DARK_BACKGROUND: Color = Color(8, 9, 10, 255);
+
+pub fn window_background_color(theme: ThemePreference, system_dark: bool) -> Color {
+    let dark = match theme {
+        ThemePreference::Dark => true,
+        ThemePreference::Light => false,
+        ThemePreference::System => system_dark,
+    };
+    if dark {
+        DARK_BACKGROUND
+    } else {
+        LIGHT_BACKGROUND
+    }
+}
+
+fn system_uses_dark_theme() -> bool {
+    use winreg::enums::HKEY_CURRENT_USER;
+    use winreg::RegKey;
+
+    RegKey::predef(HKEY_CURRENT_USER)
+        .open_subkey("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize")
+        .and_then(|key| key.get_value::<u32, _>("AppsUseLightTheme"))
+        .map(|value| value == 0)
+        .unwrap_or(false)
+}
+
+pub fn app_window_background_color(app: &tauri::AppHandle) -> Color {
+    use tauri::Manager;
+
+    let preference = app
+        .path()
+        .app_data_dir()
+        .ok()
+        .map(|dir| load_settings_from(&settings_file(&dir)).theme)
+        .unwrap_or_default();
+    window_background_color(preference, system_uses_dark_theme())
 }
 
 const THEME_KEY: &str = "theme";

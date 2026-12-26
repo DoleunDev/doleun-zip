@@ -222,9 +222,8 @@ export function App({ gateway, initialSettings, settingsPromise }: AppProps) {
   const menuOpenRef = useRef(menuOpen);
   menuOpenRef.current = menuOpen;
 
-  const initialThemeAppliedRef = useRef(
-    initialSettings !== undefined || settingsPromise !== undefined,
-  );
+  // main.tsx가 설정을 읽으며 초기 테마를 먼저 적용한 경우 첫 효과에서는 다시 적용하지 않는다.
+  const skipInitialThemeApplyRef = useRef(settingsPromise !== undefined);
   const archivePathRef = useRef<string | null>(null);
   const archiveLoadTokenRef = useRef(0);
   const readingPositionTokenRef = useRef(0);
@@ -248,17 +247,11 @@ export function App({ gateway, initialSettings, settingsPromise }: AppProps) {
     if (initialSettings !== undefined) return undefined;
     let active = true;
     const load = settingsPromise ?? loadInitialSettings(gateway);
-    void load
-      .then((loadedSettings) => {
-        if (!active) return;
-        setSettings(loadedSettings);
-        setSettingsReady(true);
-      })
-      .catch(() => {
-        if (!active) return;
-        setSettings({ ...DEFAULT_SETTINGS });
-        setSettingsReady(true);
-      });
+    void load.then((loadedSettings) => {
+      if (!active) return;
+      setSettings(loadedSettings);
+      setSettingsReady(true);
+    });
     return () => {
       active = false;
     };
@@ -266,8 +259,8 @@ export function App({ gateway, initialSettings, settingsPromise }: AppProps) {
 
   useEffect(() => {
     if (!settingsReady) return;
-    if (initialThemeAppliedRef.current) {
-      initialThemeAppliedRef.current = false;
+    if (skipInitialThemeApplyRef.current) {
+      skipInitialThemeApplyRef.current = false;
       return;
     }
     applyThemePreference(settings.theme);
@@ -585,6 +578,20 @@ export function App({ gateway, initialSettings, settingsPromise }: AppProps) {
     setReadingPosition(null);
   }
 
+  function beginArchiveLoad(): number {
+    const token = ++archiveLoadTokenRef.current;
+    setArchiveLoading(true);
+    return token;
+  }
+
+  function isCurrentArchiveLoad(token: number): boolean {
+    return token === archiveLoadTokenRef.current;
+  }
+
+  function endArchiveLoad(token: number): void {
+    if (isCurrentArchiveLoad(token)) setArchiveLoading(false);
+  }
+
   function applyOpenedArchive(path: string, entries: ArchiveEntry[], password: string | null) {
     archivePathRef.current = path;
     setArchive(createArchiveView(path, entries));
@@ -597,17 +604,16 @@ export function App({ gateway, initialSettings, settingsPromise }: AppProps) {
   }
 
   async function openArchivePath(path: string) {
-    const token = ++archiveLoadTokenRef.current;
+    const token = beginArchiveLoad();
     setError(null);
     setNotice(null);
     setViewer(null);
     setScreen('main');
     setDroppedArchives(null);
     setEachView(null);
-    setArchiveLoading(true);
     try {
       const listing = await gateway.listArchive(path);
-      if (token !== archiveLoadTokenRef.current) return;
+      if (!isCurrentArchiveLoad(token)) return;
       if (listing.passwordRequired) {
         clearOpenedArchive();
         showPasswordPrompt({ kind: 'open', path }, null);
@@ -616,7 +622,7 @@ export function App({ gateway, initialSettings, settingsPromise }: AppProps) {
       applyOpenedArchive(path, listing.entries, null);
       closePasswordPrompt();
     } catch (caught) {
-      if (token !== archiveLoadTokenRef.current) return;
+      if (!isCurrentArchiveLoad(token)) return;
       clearOpenedArchive();
       if (isPasswordError(caught)) {
         showPasswordPrompt(
@@ -627,7 +633,7 @@ export function App({ gateway, initialSettings, settingsPromise }: AppProps) {
       }
       setError(errorMessage(caught, '파일을 열지 못했습니다.'));
     } finally {
-      if (token === archiveLoadTokenRef.current) setArchiveLoading(false);
+      endArchiveLoad(token);
     }
   }
 
@@ -1060,8 +1066,7 @@ export function App({ gateway, initialSettings, settingsPromise }: AppProps) {
     setDroppedArchives(null);
     setEachView(null);
     setCreateCompletion(null);
-    const token = ++archiveLoadTokenRef.current;
-    setArchiveLoading(true);
+    const token = beginArchiveLoad();
     let entries: ArchiveEntry[] = [];
     try {
       const listing = await gateway.listArchive(path);
@@ -1069,9 +1074,9 @@ export function App({ gateway, initialSettings, settingsPromise }: AppProps) {
     } catch {
       // 풀기에서 구체적인 오류를 보여 준다.
     } finally {
-      if (token === archiveLoadTokenRef.current) setArchiveLoading(false);
+      endArchiveLoad(token);
     }
-    if (token !== archiveLoadTokenRef.current) return;
+    if (!isCurrentArchiveLoad(token)) return;
     archivePathRef.current = path;
     readingPositionTokenRef.current += 1;
     setArchive(createArchiveView(path, entries));

@@ -878,16 +878,6 @@ input:focus-visible {
 
 .loading-bar span {
   transform: scaleX(0.35);
-  animation: loading-bar 1.2s ease-in-out infinite alternate;
-}
-
-@keyframes loading-bar {
-  from {
-    transform: scaleX(0.2);
-  }
-  to {
-    transform: scaleX(0.85);
-  }
 }
 
 .status-actions {
