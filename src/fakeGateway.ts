@@ -87,6 +87,8 @@ export interface FakeConfig {
   files?: string[];
   existingPaths?: string[];
   readDelays?: Record<string, number>;
+  listDelayMs?: number;
+  settingsDelayMs?: number;
   launch?: LaunchRequest[];
   unassociatedExtension?: string | null;
   update?: FakeUpdateConfig;
@@ -112,6 +114,7 @@ declare global {
     __DOLEUN_FAKE_UPDATE_CHECKS__?: number;
     __DOLEUN_FAKE_UPDATE_INSTALLS__?: number;
     __DOLEUN_FAKE_RESTARTED__?: boolean;
+    __DOLEUN_FAKE_SETTINGS_RESOLVED__?: boolean;
   }
 }
 
@@ -285,6 +288,7 @@ export function createFakeGateway(config: FakeConfig = {}): Gateway {
       return config.pickFolder ?? null;
     },
     async listArchive(path: string, password?: string) {
+      if (config.listDelayMs && config.listDelayMs > 0) await sleep(config.listDelayMs);
       const archive = getArchive(path);
       if (!archive) {
         throw new ArchiveError({ code: 'io_error', message: '파일을 읽을 수 없습니다.' });
@@ -668,7 +672,12 @@ export function createFakeGateway(config: FakeConfig = {}): Gateway {
       window.__DOLEUN_FAKE_REVEALED__.push(path);
     },
     async getSettings() {
-      return loadStoredSettings(config);
+      if (config.settingsDelayMs && config.settingsDelayMs > 0) {
+        await sleep(config.settingsDelayMs);
+      }
+      const settings = loadStoredSettings(config);
+      window.__DOLEUN_FAKE_SETTINGS_RESOLVED__ = true;
+      return settings;
     },
     async saveSettings(settings: AppSettings) {
       const normalized = normalizeSettings(settings);

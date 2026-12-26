@@ -864,6 +864,32 @@ input:focus-visible {
   color: var(--danger);
 }
 
+.loading-card {
+  width: 100%;
+  max-width: 360px;
+  margin: 0 auto;
+}
+
+.boot-main {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.loading-bar span {
+  transform: scaleX(0.35);
+  animation: loading-bar 1.2s ease-in-out infinite alternate;
+}
+
+@keyframes loading-bar {
+  from {
+    transform: scaleX(0.2);
+  }
+  to {
+    transform: scaleX(0.85);
+  }
+}
+
 .status-actions {
   display: flex;
   flex-wrap: wrap;

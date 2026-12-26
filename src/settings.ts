@@ -2,10 +2,12 @@ import type {
   AppSettings,
   CompletionAction,
   DoublePageDirection,
+  Gateway,
   ThemePreference,
   ViewerFitMode,
   ViewerMode,
 } from './contract';
+import { readLegacyThemePreference } from './theme';
 
 export const DEFAULT_SETTINGS: AppSettings = {
   theme: 'system',
@@ -67,6 +69,32 @@ function isViewerMode(value: unknown): value is ViewerMode {
 
 function isViewerFitMode(value: unknown): value is ViewerFitMode {
   return value === 'width' || value === 'height';
+}
+
+export async function loadInitialSettings(gateway: Gateway): Promise<AppSettings> {
+  let settings = { ...DEFAULT_SETTINGS };
+  let loaded = false;
+  try {
+    settings = normalizeSettings(await gateway.getSettings());
+    loaded = true;
+  } catch {
+    // 설정을 읽지 못하면 기본값으로 시작한다.
+  }
+  const legacyTheme = readLegacyThemePreference();
+  if (
+    loaded &&
+    legacyTheme !== null &&
+    settings.theme === 'system' &&
+    settings.completionAction === 'show_completion'
+  ) {
+    settings = { ...settings, theme: legacyTheme };
+    try {
+      settings = normalizeSettings(await gateway.saveSettings(settings));
+    } catch {
+      // 저장하지 못해도 이번 실행에는 옮겨 온 테마를 적용한다.
+    }
+  }
+  return settings;
 }
 
 export function normalizeSettings(value: unknown): AppSettings {

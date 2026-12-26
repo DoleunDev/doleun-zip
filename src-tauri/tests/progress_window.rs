@@ -7,9 +7,10 @@ use doleun_zip_lib::commands::JobRegistry;
 use doleun_zip_lib::conflict::{ConflictAction, ConflictResolution};
 use doleun_zip_lib::launch::{
     parse_launch_args, plan_launch, progress_window_positions, progress_window_spec,
-    CreateZipBatch, LaunchAction, LaunchPlan, LaunchRequest, ProgressRegistry, WorkArea,
-    PROGRESS_WINDOW_OUTER_HEIGHT, PROGRESS_WINDOW_OUTER_WIDTH,
+    window_background_color, CreateZipBatch, LaunchAction, LaunchPlan, LaunchRequest,
+    ProgressRegistry, WorkArea, PROGRESS_WINDOW_OUTER_HEIGHT, PROGRESS_WINDOW_OUTER_WIDTH,
 };
+use doleun_zip_lib::settings::ThemePreference;
 
 fn args(items: &[&str]) -> Vec<String> {
     std::iter::once("Doleun_Zip.exe".to_string())
@@ -140,6 +141,26 @@ fn regular_open_launch_stays_in_the_main_window() {
         )))
     );
     assert_eq!(plan_launch(None), LaunchPlan::Main(None));
+}
+
+#[test]
+fn window_background_matches_the_resolved_theme() {
+    assert_eq!(
+        window_background_color(ThemePreference::Light, true),
+        tauri::window::Color(246, 246, 247, 255)
+    );
+    assert_eq!(
+        window_background_color(ThemePreference::Dark, false),
+        tauri::window::Color(8, 9, 10, 255)
+    );
+    assert_eq!(
+        window_background_color(ThemePreference::System, true),
+        tauri::window::Color(8, 9, 10, 255)
+    );
+    assert_eq!(
+        window_background_color(ThemePreference::System, false),
+        tauri::window::Color(246, 246, 247, 255)
+    );
 }
 
 #[test]

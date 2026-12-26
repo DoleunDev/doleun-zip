@@ -53,15 +53,18 @@ import {
   THEME_OPTIONS,
   VIEWER_FIT_MODE_OPTIONS,
   VIEWER_MODE_OPTIONS,
+  loadInitialSettings,
   normalizeSettings,
 } from './settings';
 import { applyThemePreference } from './theme';
+import { LoadingCard } from './LoadingScreen';
 import { Icon } from './Icon';
 import { Viewer, type ViewerImage } from './Viewer';
 
 interface AppProps {
   gateway: Gateway;
   initialSettings?: AppSettings;
+  settingsPromise?: Promise<AppSettings>;
 }
 
 interface ViewerState {
@@ -167,7 +170,7 @@ function resolveContinueTarget(
   return { images, startIndex, page: startIndex + 1 };
 }
 
-export function App({ gateway, initialSettings }: AppProps) {
+export function App({ gateway, initialSettings, settingsPromise }: AppProps) {
   const [archive, setArchive] = useState<ArchiveView | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -175,6 +178,9 @@ export function App({ gateway, initialSettings }: AppProps) {
   const [settings, setSettings] = useState<AppSettings>(() =>
     normalizeSettings(initialSettings ?? DEFAULT_SETTINGS),
   );
+  const [settingsReady, setSettingsReady] = useState(initialSettings !== undefined);
+  const [launchChecked, setLaunchChecked] = useState(false);
+  const [archiveLoading, setArchiveLoading] = useState(false);
   const [screen, setScreen] = useState<'main' | 'settings'>('main');
   const [settingsTab, setSettingsTab] = useState<SettingsTab>('general');
   const [viewer, setViewer] = useState<ViewerState | null>(null);
@@ -216,7 +222,11 @@ export function App({ gateway, initialSettings }: AppProps) {
   const menuOpenRef = useRef(menuOpen);
   menuOpenRef.current = menuOpen;
 
+  const initialThemeAppliedRef = useRef(
+    initialSettings !== undefined || settingsPromise !== undefined,
+  );
   const archivePathRef = useRef<string | null>(null);
+  const archiveLoadTokenRef = useRef(0);
   const readingPositionTokenRef = useRef(0);
   const dropHandlerRef = useRef<(paths: string[]) => void>(() => undefined);
   const launchHandlerRef = useRef<(requests: LaunchRequest[]) => void>(() => undefined);
@@ -235,8 +245,33 @@ export function App({ gateway, initialSettings }: AppProps) {
   const titlebarMenuButtonRef = useRef<HTMLButtonElement | null>(null);
 
   useEffect(() => {
+    if (initialSettings !== undefined) return undefined;
+    let active = true;
+    const load = settingsPromise ?? loadInitialSettings(gateway);
+    void load
+      .then((loadedSettings) => {
+        if (!active) return;
+        setSettings(loadedSettings);
+        setSettingsReady(true);
+      })
+      .catch(() => {
+        if (!active) return;
+        setSettings({ ...DEFAULT_SETTINGS });
+        setSettingsReady(true);
+      });
+    return () => {
+      active = false;
+    };
+  }, [gateway, initialSettings, settingsPromise]);
+
+  useEffect(() => {
+    if (!settingsReady) return;
+    if (initialThemeAppliedRef.current) {
+      initialThemeAppliedRef.current = false;
+      return;
+    }
     applyThemePreference(settings.theme);
-  }, [settings.theme]);
+  }, [settings.theme, settingsReady]);
 
   useEffect(() => {
     if (!menuOpen) return undefined;
@@ -354,7 +389,10 @@ export function App({ gateway, initialSettings }: AppProps) {
           if (!cancelled && requests.length > 0) launchHandlerRef.current(requests);
         });
       })
-      .catch(() => undefined);
+      .catch(() => undefined)
+      .finally(() => {
+        if (!cancelled) setLaunchChecked(true);
+      });
     return () => {
       cancelled = true;
       unsubscribe?.();
@@ -372,7 +410,7 @@ export function App({ gateway, initialSettings }: AppProps) {
   }, [gateway]);
 
   useEffect(() => {
-    if (!settings.autoUpdate) {
+    if (!settingsReady || !settings.autoUpdate) {
       setUpdateInfo(null);
       return undefined;
     }
@@ -395,10 +433,10 @@ export function App({ gateway, initialSettings }: AppProps) {
     return () => {
       active = false;
     };
-  }, [gateway, settings.autoUpdate]);
+  }, [gateway, settings.autoUpdate, settingsReady]);
 
   useEffect(() => {
-    if (!settings.fileAssociation) {
+    if (!settingsReady || !settings.fileAssociation) {
       setAssociationIssue(null);
       return undefined;
     }
@@ -419,7 +457,7 @@ export function App({ gateway, initialSettings }: AppProps) {
       window.clearInterval(timer);
       window.removeEventListener('focus', refresh);
     };
-  }, [gateway, settings.fileAssociation]);
+  }, [gateway, settings.fileAssociation, settingsReady]);
 
   const eachInProgress = eachView !== null && !eachView.done;
   const eachCanApplyToAll =
@@ -559,14 +597,17 @@ export function App({ gateway, initialSettings }: AppProps) {
   }
 
   async function openArchivePath(path: string) {
+    const token = ++archiveLoadTokenRef.current;
     setError(null);
     setNotice(null);
     setViewer(null);
     setScreen('main');
     setDroppedArchives(null);
     setEachView(null);
+    setArchiveLoading(true);
     try {
       const listing = await gateway.listArchive(path);
+      if (token !== archiveLoadTokenRef.current) return;
       if (listing.passwordRequired) {
         clearOpenedArchive();
         showPasswordPrompt({ kind: 'open', path }, null);
@@ -575,6 +616,7 @@ export function App({ gateway, initialSettings }: AppProps) {
       applyOpenedArchive(path, listing.entries, null);
       closePasswordPrompt();
     } catch (caught) {
+      if (token !== archiveLoadTokenRef.current) return;
       clearOpenedArchive();
       if (isPasswordError(caught)) {
         showPasswordPrompt(
@@ -584,6 +626,8 @@ export function App({ gateway, initialSettings }: AppProps) {
         return;
       }
       setError(errorMessage(caught, '파일을 열지 못했습니다.'));
+    } finally {
+      if (token === archiveLoadTokenRef.current) setArchiveLoading(false);
     }
   }
 
@@ -1016,13 +1060,18 @@ export function App({ gateway, initialSettings }: AppProps) {
     setDroppedArchives(null);
     setEachView(null);
     setCreateCompletion(null);
+    const token = ++archiveLoadTokenRef.current;
+    setArchiveLoading(true);
     let entries: ArchiveEntry[] = [];
     try {
       const listing = await gateway.listArchive(path);
       if (!listing.passwordRequired) entries = listing.entries;
     } catch {
       // 풀기에서 구체적인 오류를 보여 준다.
+    } finally {
+      if (token === archiveLoadTokenRef.current) setArchiveLoading(false);
     }
+    if (token !== archiveLoadTokenRef.current) return;
     archivePathRef.current = path;
     readingPositionTokenRef.current += 1;
     setArchive(createArchiveView(path, entries));
@@ -1950,7 +1999,9 @@ export function App({ gateway, initialSettings }: AppProps) {
         ? droppedArchivesContent
         : createJob !== null || createCompletion !== null
           ? createProgressContent
-          : archiveContent;
+          : archiveLoading || (!launchChecked && archive === null)
+            ? <LoadingCard />
+            : archiveContent;
 
   const settingsContent = (
     <section className="settings-card" aria-label="설정">
@@ -2249,6 +2300,7 @@ export function App({ gateway, initialSettings }: AppProps) {
   const showArchiveStatus =
     screen === 'main' &&
     archive !== null &&
+    !archiveLoading &&
     eachView === null &&
     droppedArchives === null &&
     createJob === null &&

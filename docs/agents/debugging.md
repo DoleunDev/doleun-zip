@@ -28,7 +28,7 @@ await page.addInitScript((value) => {
 await page.reload({ waitUntil: 'load' });
 ```
 
-로딩 중 상태를 재현할 때는 가짜 설정의 `readDelays`(예: `{ 'pages/1.png': 500 }`)를 쓴다.
+로딩 중 상태를 재현할 때는 가짜 설정의 `readDelays`(예: `{ 'pages/1.png': 500 }`), `listDelayMs`(압축 파일 목록 응답 지연), `settingsDelayMs`(설정 읽기 지연)를 쓴다.
 
 ## 포트·프로세스 정리
 

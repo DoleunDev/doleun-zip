@@ -4,7 +4,12 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use serde::Serialize;
-use tauri::{Emitter, LogicalPosition, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+use tauri::{
+    window::Color, Emitter, LogicalPosition, Manager, WebviewUrl, WebviewWindow,
+    WebviewWindowBuilder,
+};
+
+use crate::settings::{load_settings_from, settings_file, ThemePreference};
 
 pub const MAIN_WINDOW_LABEL: &str = "main";
 pub const MAIN_WINDOW_TITLE: &str = "Doleun_Zip";
@@ -17,6 +22,42 @@ pub const PROGRESS_WINDOW_OUTER_WIDTH: f64 = PROGRESS_WINDOW_WIDTH + 16.0;
 pub const PROGRESS_WINDOW_OUTER_HEIGHT: f64 = PROGRESS_WINDOW_HEIGHT + 48.0;
 const PROGRESS_WINDOW_OVERFLOW_OFFSET: f64 = 24.0;
 const CREATE_ZIP_BATCH_WAIT_MS: u64 = 400;
+const LIGHT_BACKGROUND: Color = Color(246, 246, 247, 255);
+const DARK_BACKGROUND: Color = Color(8, 9, 10, 255);
+
+pub fn window_background_color(theme: ThemePreference, system_dark: bool) -> Color {
+    let dark = match theme {
+        ThemePreference::Dark => true,
+        ThemePreference::Light => false,
+        ThemePreference::System => system_dark,
+    };
+    if dark {
+        DARK_BACKGROUND
+    } else {
+        LIGHT_BACKGROUND
+    }
+}
+
+fn system_uses_dark_theme() -> bool {
+    use winreg::enums::HKEY_CURRENT_USER;
+    use winreg::RegKey;
+
+    RegKey::predef(HKEY_CURRENT_USER)
+        .open_subkey("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize")
+        .and_then(|key| key.get_value::<u32, _>("AppsUseLightTheme"))
+        .map(|value| value == 0)
+        .unwrap_or(false)
+}
+
+fn app_background_color(app: &tauri::AppHandle) -> Color {
+    let preference = app
+        .path()
+        .app_data_dir()
+        .ok()
+        .map(|dir| load_settings_from(&settings_file(&dir)).theme)
+        .unwrap_or_default();
+    window_background_color(preference, system_uses_dark_theme())
+}
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct WorkArea {
@@ -373,6 +414,7 @@ pub fn open_main_window(app: &tauri::AppHandle) -> tauri::Result<WebviewWindow> 
         .inner_size(1000.0, 720.0)
         .min_inner_size(390.0, 480.0)
         .decorations(false)
+        .background_color(app_background_color(app))
         .visible(true)
         .build()
 }
@@ -411,7 +453,8 @@ pub fn open_progress_window(
             .resizable(spec.resizable)
             .minimizable(false)
             .maximizable(false)
-            .always_on_top(spec.always_on_top);
+            .always_on_top(spec.always_on_top)
+            .background_color(app_background_color(app));
     builder = match positions.as_ref().and_then(|list| list.get(new_index)) {
         Some(&(x, y)) => builder.position(x, y),
         None => builder.center(),
