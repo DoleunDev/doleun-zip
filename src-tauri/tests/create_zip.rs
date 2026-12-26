@@ -61,6 +61,16 @@ fn zip_entry_names(path: &Path) -> Vec<String> {
         .collect()
 }
 
+fn assert_no_partial_files(dir: &Path) {
+    let leftovers: Vec<String> = fs::read_dir(dir)
+        .unwrap()
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .filter(|name| name.contains("partial"))
+        .collect();
+    assert!(leftovers.is_empty(), "leftover temp files: {leftovers:?}");
+}
+
 fn pattern_bytes(size: usize, seed: u64) -> Vec<u8> {
     let mut state = seed | 1;
     let mut bytes = Vec::with_capacity(size);
@@ -410,6 +420,7 @@ fn keeps_deterministic_entry_order_for_many_entries_and_empty_folders() {
     .unwrap();
     assert_eq!(result.status, CreateStatus::Completed);
     assert_eq!(result.added_count, 4);
+    assert_no_partial_files(&dir);
     assert_eq!(
         zip_entry_names(&output),
         vec![
@@ -466,6 +477,7 @@ fn creates_and_extracts_large_files_in_chunks() {
     .unwrap();
     assert_eq!(result.status, CreateStatus::Completed);
     assert_eq!(result.added_count, 3);
+    assert_no_partial_files(&dir);
     assert_eq!(
         zip_entry_names(&output),
         vec![
@@ -557,6 +569,7 @@ fn creates_a_password_protected_zip_with_multiple_files_and_order() {
     .unwrap();
     assert_eq!(result.status, CreateStatus::Completed);
     assert_eq!(result.added_count, 3);
+    assert_no_partial_files(&dir);
     assert_eq!(
         zip_entry_names(&output),
         vec![

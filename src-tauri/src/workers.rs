@@ -30,12 +30,13 @@ pub enum WorkerAction {
     Stop,
 }
 
-struct Gate {
+/// 동시에 진행하거나 결과를 기다리는 작업 수를 제한하는 슬롯.
+struct InFlightSlots {
     available: Mutex<usize>,
     changed: Condvar,
 }
 
-impl Gate {
+impl InFlightSlots {
     fn new(permits: usize) -> Self {
         Self {
             available: Mutex::new(permits.max(1)),
@@ -87,7 +88,26 @@ enum Message<R> {
     Failed(AppError),
 }
 
-#[allow(clippy::too_many_arguments)]
+fn handle_result<R, C>(
+    on_result: &mut C,
+    cancel: &AtomicBool,
+    slots: &InFlightSlots,
+    index: usize,
+    value: R,
+) -> Result<WorkerAction, AppError>
+where
+    C: FnMut(usize, R) -> Result<WorkerAction, AppError>,
+{
+    let action = on_result(index, value)?;
+    if action == WorkerAction::Continue {
+        slots.release();
+        if cancel.load(Ordering::SeqCst) {
+            return Ok(WorkerAction::Stop);
+        }
+    }
+    Ok(action)
+}
+
 fn run<T, R, S, I, W, C>(
     jobs: &[T],
     cancel: &AtomicBool,
@@ -101,15 +121,16 @@ where
     T: Sync,
     R: Send,
     I: Fn() -> S + Sync,
-    W: Fn(&mut S, usize, &T) -> Result<Option<R>, AppError> + Sync,
+    W: Fn(&mut S, usize, &T, &AtomicBool) -> Result<Option<R>, AppError> + Sync,
     C: FnMut(usize, R) -> Result<WorkerAction, AppError>,
 {
     if jobs.is_empty() {
         return Ok(RunStatus::Completed);
     }
 
-    let thread_count = worker_count().min(jobs.len()).max(1);
-    let gate = Gate::new(max_in_flight.max(1));
+    let in_flight_limit = max_in_flight.max(1);
+    let thread_count = worker_count().min(jobs.len()).min(in_flight_limit).max(1);
+    let slots = InFlightSlots::new(in_flight_limit);
     let cursor = AtomicUsize::new(0);
     let abort = AtomicBool::new(false);
     let (sender, receiver) = mpsc::channel::<Message<R>>();
@@ -119,7 +140,7 @@ where
     thread::scope(|scope| {
         for _ in 0..thread_count {
             let sender = sender.clone();
-            let gate = &gate;
+            let slots = &slots;
             let cursor = &cursor;
             let abort = &abort;
             let init = &init;
@@ -127,19 +148,19 @@ where
             scope.spawn(move || {
                 let mut state = init();
                 loop {
-                    if !gate.acquire(cancel, abort) {
+                    if !slots.acquire(cancel, abort) {
                         break;
                     }
                     if cancel.load(Ordering::SeqCst) || abort.load(Ordering::SeqCst) {
-                        gate.release();
+                        slots.release();
                         break;
                     }
                     let index = cursor.fetch_add(1, Ordering::SeqCst);
                     if index >= jobs.len() {
-                        gate.release();
+                        slots.release();
                         break;
                     }
-                    match work(&mut state, index, &jobs[index]) {
+                    match work(&mut state, index, &jobs[index], abort) {
                         Ok(Some(value)) => {
                             if sender.send(Message::Done { index, value }).is_err() {
                                 break;
@@ -178,15 +199,16 @@ where
                     if ordered {
                         pending.insert(index, value);
                         while let Some(value) = pending.remove(&next_expected) {
-                            match on_result(next_expected, value) {
+                            match handle_result(
+                                &mut on_result,
+                                cancel,
+                                &slots,
+                                next_expected,
+                                value,
+                            ) {
                                 Ok(WorkerAction::Continue) => {
-                                    gate.release();
                                     next_expected += 1;
                                     delivered += 1;
-                                    if cancel.load(Ordering::SeqCst) {
-                                        cancelled = true;
-                                        break 'receive;
-                                    }
                                 }
                                 Ok(WorkerAction::Stop) => {
                                     cancelled = true;
@@ -199,14 +221,9 @@ where
                             }
                         }
                     } else {
-                        match on_result(index, value) {
+                        match handle_result(&mut on_result, cancel, &slots, index, value) {
                             Ok(WorkerAction::Continue) => {
-                                gate.release();
                                 delivered += 1;
-                                if cancel.load(Ordering::SeqCst) {
-                                    cancelled = true;
-                                    break;
-                                }
                             }
                             Ok(WorkerAction::Stop) => {
                                 cancelled = true;
@@ -237,7 +254,7 @@ where
             }
         }
         abort.store(true, Ordering::SeqCst);
-        gate.wake_all();
+        slots.wake_all();
     });
 
     if let Some(error) = failure {
@@ -252,6 +269,7 @@ where
 
 /// 작업을 논리 CPU 코어 수만큼의 작업자로 동시에 실행하고 결과를 작업 번호 순서대로 돌려준다.
 /// 진행/대기 중인 작업 수는 `max_in_flight`를 넘지 않아 동시에 유지하는 버퍼가 제한된다.
+/// `work`의 마지막 인자는 다른 작업의 오류로 중단 요청이 들어왔는지 알려 주는 깃발이다.
 pub fn run_ordered<T, R, S, I, W, C>(
     jobs: &[T],
     cancel: &AtomicBool,
@@ -264,7 +282,7 @@ where
     T: Sync,
     R: Send,
     I: Fn() -> S + Sync,
-    W: Fn(&mut S, usize, &T) -> Result<Option<R>, AppError> + Sync,
+    W: Fn(&mut S, usize, &T, &AtomicBool) -> Result<Option<R>, AppError> + Sync,
     C: FnMut(usize, R) -> Result<WorkerAction, AppError>,
 {
     run(jobs, cancel, max_in_flight, true, init, work, on_result)
@@ -283,7 +301,7 @@ where
     T: Sync,
     R: Send,
     I: Fn() -> S + Sync,
-    W: Fn(&mut S, usize, &T) -> Result<Option<R>, AppError> + Sync,
+    W: Fn(&mut S, usize, &T, &AtomicBool) -> Result<Option<R>, AppError> + Sync,
     C: FnMut(usize, R) -> Result<WorkerAction, AppError>,
 {
     run(jobs, cancel, max_in_flight, false, init, work, on_result)

@@ -329,6 +329,7 @@ fn compress_entry(
     entry: &PlannedEntry,
     spool_path: PathBuf,
     cancel: &AtomicBool,
+    stop: &AtomicBool,
 ) -> Result<Option<PreparedEntry>, AppError> {
     if entry.is_dir {
         return Ok(Some(PreparedEntry::Directory));
@@ -340,7 +341,7 @@ fn compress_entry(
     let mut hasher = crc32fast::Hasher::new();
     let mut total = 0u64;
     loop {
-        if cancel.load(Ordering::SeqCst) {
+        if cancel.load(Ordering::SeqCst) || stop.load(Ordering::SeqCst) {
             return Ok(None);
         }
         let read = match reader.read(&mut scratch.buffer) {
@@ -377,17 +378,17 @@ fn write_archive<F: FnMut(CreateProgress)>(
         Err(_) => return WriteOutcome::Failed(AppError::save_failed()),
     };
     let mut zip = ZipBuilder::new(BufWriter::new(file), password);
-    let worker_total = workers::worker_count().min(entries.len()).max(1);
+    let max_in_flight = workers::worker_count();
     let spool_base = temp_path.to_path_buf();
     let outcome = workers::run_ordered(
         entries,
         cancel,
-        worker_total,
+        max_in_flight,
         || WorkerScratch {
             buffer: vec![0u8; CHUNK_SIZE],
         },
-        |scratch, index, entry| {
-            compress_entry(scratch, entry, spool_path(&spool_base, index), cancel)
+        |scratch, index, entry, stop| {
+            compress_entry(scratch, entry, spool_path(&spool_base, index), cancel, stop)
         },
         |index, prepared| {
             if cancel.load(Ordering::SeqCst) {
@@ -680,7 +681,10 @@ impl<W: Write> ZipBuilder<W> {
 
     fn add_prepared_entry(&mut self, name: &str, prepared: PreparedEntry) -> io::Result<()> {
         let mut name = name.replace('\\', "/");
-        let is_dir = matches!(&prepared, PreparedEntry::Directory);
+        let (is_dir, file) = match prepared {
+            PreparedEntry::Directory => (true, None),
+            PreparedEntry::File(file) => (false, Some(file)),
+        };
         if is_dir && !name.ends_with('/') {
             name.push('/');
         }
@@ -692,26 +696,24 @@ impl<W: Write> ZipBuilder<W> {
         let mut uncompressed_size = 0u32;
         let mut external_attr = 0u32;
 
-        match &prepared {
-            PreparedEntry::Directory => {
-                external_attr = 0x10;
+        if is_dir {
+            external_attr = 0x10;
+        } else if let Some(file) = &file {
+            method = 8;
+            crc = file.crc;
+            uncompressed_size = file.uncompressed_size;
+            let encrypted = self.password.is_some();
+            if encrypted {
+                flags |= FLAG_ENCRYPTED;
             }
-            PreparedEntry::File(file) => {
-                method = 8;
-                crc = file.crc;
-                uncompressed_size = file.uncompressed_size;
-                let encrypted = self.password.is_some();
-                if encrypted {
-                    flags |= FLAG_ENCRYPTED;
-                }
-                let header_len = if encrypted { 12u64 } else { 0 };
-                let payload_len =
-                    file.payload.len().checked_add(header_len).ok_or_else(|| {
-                        io::Error::new(io::ErrorKind::InvalidData, "entry too large")
-                    })?;
-                compressed_size = u32::try_from(payload_len)
-                    .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "entry too large"))?;
-            }
+            let header_len = if encrypted { 12u64 } else { 0 };
+            let payload_len = file
+                .payload
+                .len()
+                .checked_add(header_len)
+                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "entry too large"))?;
+            compressed_size = u32::try_from(payload_len)
+                .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "entry too large"))?;
         }
 
         let entry_offset = self.offset;
@@ -730,7 +732,7 @@ impl<W: Write> ZipBuilder<W> {
         header.extend_from_slice(&name_bytes);
         self.write_bytes(&header)?;
 
-        if let PreparedEntry::File(file) = prepared {
+        if let Some(file) = file {
             let keys = self.password.as_deref().map(ZipCryptoKeys::derive);
             if let Some(mut keys) = keys {
                 let mut crypto_header = [0u8; 12];
