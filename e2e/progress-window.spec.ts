@@ -582,6 +582,36 @@ test('진행 창에서 같은 이름의 ZIP이 있으면 이름 바꿔 저장이
   await expect(second.getByText(`위치: ${ZIP_OUTPUT}`)).toBeVisible();
 });
 
+test('진행 창의 ZIP 이름 충돌 대화상자에서 취소를 고르면 압축하기를 취소한다', async ({
+  page,
+}) => {
+  await openProgressWindow(
+    page,
+    {
+      folders: [FOLDER],
+      existingPaths: [ZIP_OUTPUT],
+      create: { fileCount: 2, delayMs: 100 },
+    },
+    'create_zip',
+    FOLDER,
+  );
+  await page
+    .getByRole('dialog', { name: 'ZIP으로 압축하기' })
+    .getByRole('button', { name: '압축하기' })
+    .click();
+  const conflict = page.getByRole('dialog', { name: '같은 이름의 ZIP 파일이 있습니다' });
+  await expect(conflict).toBeVisible();
+  await conflict.getByRole('button', { name: '취소' }).click();
+
+  await expect(conflict).toHaveCount(0);
+  await expect(page.getByRole('heading', { name: '압축하기 중단됨' })).toBeVisible();
+  await expect(page.getByText('중단됨: ZIP 파일이 저장되지 않았습니다.')).toBeVisible();
+  await expect
+    .poll(() => fakeFlag(page, '__DOLEUN_FAKE_CANCELLED__'))
+    .toHaveLength(1);
+  expect(await fakeFlag(page, '__DOLEUN_FAKE_CLOSED__')).toBeUndefined();
+});
+
 test('진행 창의 ZIP 이름 충돌 대화상자에서 Esc를 누르면 압축하기를 취소한다', async ({ page }) => {
   await openProgressWindow(
     page,
