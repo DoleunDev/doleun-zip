@@ -46,8 +46,7 @@ export function viewerFolderLabel(path: string): string {
   const normalized = path.replace(/\\/g, '/');
   const separator = normalized.lastIndexOf('/');
   if (separator <= 0) return '루트';
-  const folder = normalized.slice(0, separator);
-  return folder.length > 0 ? folder : '루트';
+  return normalized.slice(0, separator);
 }
 
 export function fileStem(fileName: string): string {

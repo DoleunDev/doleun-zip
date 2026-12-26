@@ -237,6 +237,9 @@ export function App({ gateway, initialSettings }: AppProps) {
   const [installingUpdate, setInstallingUpdate] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
 
+  const menuOpenRef = useRef(menuOpen);
+  menuOpenRef.current = menuOpen;
+
   const archivePathRef = useRef<string | null>(null);
   const readingPositionTokenRef = useRef(0);
   const dropHandlerRef = useRef<(paths: string[]) => void>(() => undefined);
@@ -272,7 +275,9 @@ export function App({ gateway, initialSettings }: AppProps) {
       setMenuOpen(false);
     }
     function handleKeyDown(event: KeyboardEvent) {
-      if (event.key === 'Escape') setMenuOpen(false);
+      if (event.key !== 'Escape') return;
+      event.preventDefault();
+      setMenuOpen(false);
     }
     document.addEventListener('mousedown', handlePointerDown);
     document.addEventListener('keydown', handleKeyDown);
@@ -285,12 +290,13 @@ export function App({ gateway, initialSettings }: AppProps) {
   useEffect(() => {
     function handleKeyDown(event: KeyboardEvent) {
       if (event.key === 'F11') {
-        event.preventDefault();
+        if (viewer === null) event.preventDefault();
         return;
       }
       if (event.key !== 'Escape') return;
       if (event.defaultPrevented) return;
-      if (viewer !== null || menuOpen) return;
+      if (menuOpenRef.current) return;
+      if (viewer !== null) return;
       event.preventDefault();
       if (passwordPrompt !== null) {
         if (!passwordBusy) handlePasswordCancel();
@@ -299,13 +305,7 @@ export function App({ gateway, initialSettings }: AppProps) {
       if (conflictPrompt !== null) {
         setConflictPrompt(null);
         setApplyToAll(false);
-        if (job !== null) {
-          setCancelling(true);
-          void gateway.cancelExtract(job.jobId).catch((caught) => {
-            setCancelling(false);
-            setError(errorMessage(caught, '취소하지 못했습니다.'));
-          });
-        }
+        void handleCancel();
         return;
       }
       if (createConflictPrompt !== null) {

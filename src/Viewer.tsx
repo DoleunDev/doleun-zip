@@ -265,6 +265,7 @@ export function Viewer({
   useEffect(() => {
     function handleKeyDown(event: KeyboardEvent) {
       if (event.key === 'Escape') {
+        if (event.defaultPrevented) return;
         event.preventDefault();
         void closeViewer();
         return;

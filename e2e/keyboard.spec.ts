@@ -88,6 +88,17 @@ test('뷰어에서 F11로 전체화면을 켜고 끄며 Esc는 전체화면을 �
   await expect(page.getByRole('heading', { name: 'comic.zip' })).toBeVisible();
 });
 
+test('뷰어에서 메뉴를 연 채 Esc를 누르면 메뉴만 닫히고 뷰어는 유지된다', async ({ page }) => {
+  const viewer = await openViewer(page);
+  await page.getByRole('button', { name: '메뉴' }).click();
+  await expect(page.getByRole('menu')).toBeVisible();
+
+  await page.keyboard.press('Escape');
+
+  await expect(page.getByRole('menu')).toHaveCount(0);
+  await expect(viewer).toBeVisible();
+});
+
 test('메인·목록·설정 화면의 F11은 아무 동작도 하지 않는다', async ({ page }) => {
   await setupFake(page, {
     pick: ARCHIVE_PATH,
