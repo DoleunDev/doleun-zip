@@ -6,8 +6,9 @@ use std::time::Duration;
 use doleun_zip_lib::commands::JobRegistry;
 use doleun_zip_lib::conflict::{ConflictAction, ConflictResolution};
 use doleun_zip_lib::launch::{
-    parse_launch_args, plan_launch, progress_window_spec, LaunchAction, LaunchPlan, LaunchRequest,
-    ProgressRegistry,
+    parse_launch_args, plan_launch, progress_window_positions, progress_window_spec, LaunchAction,
+    LaunchPlan, LaunchRequest, ProgressRegistry, WorkArea, PROGRESS_WINDOW_OUTER_HEIGHT,
+    PROGRESS_WINDOW_OUTER_WIDTH,
 };
 
 fn args(items: &[&str]) -> Vec<String> {
@@ -144,6 +145,74 @@ fn progress_registry_keeps_requests_separate_per_window_label() {
     registry.remove(&first_label);
     assert_eq!(registry.get(&first_label), None);
     assert_eq!(registry.get(&second_label), Some(second));
+}
+
+fn rects_overlap(first: (f64, f64), second: (f64, f64)) -> bool {
+    let first_x = first.0;
+    let first_y = first.1;
+    let second_x = second.0;
+    let second_y = second.1;
+    first_x < second_x + PROGRESS_WINDOW_OUTER_WIDTH
+        && second_x < first_x + PROGRESS_WINDOW_OUTER_WIDTH
+        && first_y < second_y + PROGRESS_WINDOW_OUTER_HEIGHT
+        && second_y < first_y + PROGRESS_WINDOW_OUTER_HEIGHT
+}
+
+#[test]
+fn progress_windows_tile_without_overlap_within_the_work_area() {
+    let area = WorkArea {
+        x: 0.0,
+        y: 0.0,
+        width: 1920.0,
+        height: 1040.0,
+    };
+    let single = progress_window_positions(area, 1);
+    assert_eq!(
+        single,
+        vec![(
+            (area.width - PROGRESS_WINDOW_OUTER_WIDTH) / 2.0,
+            (area.height - PROGRESS_WINDOW_OUTER_HEIGHT) / 2.0
+        )]
+    );
+
+    let positions = progress_window_positions(area, 10);
+    assert_eq!(positions.len(), 10);
+    for (index, &position) in positions.iter().enumerate() {
+        assert!(position.0 >= area.x);
+        assert!(position.1 >= area.y);
+        assert!(position.0 + PROGRESS_WINDOW_OUTER_WIDTH <= area.x + area.width + 0.01);
+        assert!(position.1 + PROGRESS_WINDOW_OUTER_HEIGHT <= area.y + area.height + 0.01);
+        for &other in positions.iter().skip(index + 1) {
+            assert!(
+                !rects_overlap(position, other),
+                "progress windows overlap: {position:?} and {other:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn extra_progress_windows_stay_inside_a_small_work_area() {
+    let area = WorkArea {
+        x: 0.0,
+        y: 0.0,
+        width: 1366.0,
+        height: 728.0,
+    };
+    let positions = progress_window_positions(area, 10);
+    assert_eq!(positions.len(), 10);
+    for &position in &positions {
+        assert!(position.0 >= area.x);
+        assert!(position.1 >= area.y);
+        assert!(position.0 + PROGRESS_WINDOW_OUTER_WIDTH <= area.x + area.width + 0.01);
+        assert!(position.1 + PROGRESS_WINDOW_OUTER_HEIGHT <= area.y + area.height + 0.01);
+    }
+    for (index, &position) in positions.iter().take(9).enumerate() {
+        for &other in positions.iter().take(9).skip(index + 1) {
+            assert!(!rects_overlap(position, other));
+        }
+    }
+    assert_ne!(positions[9], positions[0]);
 }
 
 #[test]
