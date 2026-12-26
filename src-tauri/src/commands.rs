@@ -33,7 +33,7 @@ pub struct JobRegistry {
 }
 
 impl JobRegistry {
-    fn register(
+    pub fn register(
         &self,
         job_id: &str,
         cancel: Arc<AtomicBool>,
@@ -50,13 +50,13 @@ impl JobRegistry {
         }
     }
 
-    fn unregister(&self, job_id: &str) {
+    pub fn unregister(&self, job_id: &str) {
         if let Ok(mut jobs) = self.jobs.lock() {
             jobs.remove(job_id);
         }
     }
 
-    fn cancel(&self, job_id: &str) {
+    pub fn cancel(&self, job_id: &str) {
         if let Ok(jobs) = self.jobs.lock() {
             if let Some(job) = jobs.get(job_id) {
                 job.cancel.store(true, Ordering::SeqCst);
@@ -64,7 +64,7 @@ impl JobRegistry {
         }
     }
 
-    fn resolve_conflict(
+    pub fn resolve_conflict(
         &self,
         job_id: &str,
         resolution: ConflictResolution,

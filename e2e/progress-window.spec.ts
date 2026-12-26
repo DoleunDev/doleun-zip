@@ -2,6 +2,7 @@ import { expect, test, type Page } from '@playwright/test';
 
 const DOWNLOADS = 'C:\\Users\\tester\\Downloads';
 const ARCHIVE_A = `${DOWNLOADS}\\첫.zip`;
+const ARCHIVE_B = `${DOWNLOADS}\\둘.zip`;
 
 async function openProgressWindow(
   page: Page,
@@ -277,4 +278,98 @@ test('진행 창 안에서 이름 충돌을 해결한다', async ({ page }) => {
   await conflict.getByRole('button', { name: '덮어쓰기' }).click();
   await expect(page.getByRole('heading', { name: '풀기 완료' })).toBeVisible();
   await expect(page.getByText('2개 항목을 풀었습니다.')).toBeVisible();
+});
+
+async function openSecondProgressWindow(
+  page: Page,
+  config: unknown,
+  action: 'extract_here' | 'extract_each',
+  path: string,
+) {
+  const second = await page.context().newPage();
+  await second.addInitScript((value) => {
+    (window as unknown as { __DOLEUN_FAKE__?: unknown }).__DOLEUN_FAKE__ = value;
+  }, config);
+  const params = new URLSearchParams({ progress: action, path });
+  await second.goto(`/?${params.toString()}`);
+  return second;
+}
+
+test('두 진행 창이 동시에 진행되고 한 창을 취소해도 다른 창은 계속된다', async ({ page }) => {
+  const config = {
+    archives: {
+      [ARCHIVE_A]: {
+        entries: [
+          { path: '001.png', isDir: false, size: 10 },
+          { path: '002.png', isDir: false, size: 10 },
+        ],
+      },
+      [ARCHIVE_B]: {
+        entries: [{ path: '101.png', isDir: false, size: 10 }],
+      },
+    },
+    extract: {
+      [ARCHIVE_A]: { delayMs: 1500 },
+      [ARCHIVE_B]: { delayMs: 1500 },
+    },
+  };
+
+  await openProgressWindow(page, config, 'extract_here', ARCHIVE_A);
+  const second = await openSecondProgressWindow(page, config, 'extract_here', ARCHIVE_B);
+
+  await expect(page.getByRole('heading', { name: '풀기 진행 중' })).toBeVisible();
+  await expect(second.getByRole('heading', { name: '풀기 진행 중' })).toBeVisible();
+  await expect(second.getByRole('progressbar', { name: '풀기 진행률' })).toBeVisible();
+
+  await page.keyboard.press('Escape');
+  await expect.poll(() => fakeFlag(page, '__DOLEUN_FAKE_CLOSED__')).toBe(true);
+  await expect.poll(() => fakeFlag(page, '__DOLEUN_FAKE_CANCELLED__')).toHaveLength(1);
+  expect(await fakeFlag(second, '__DOLEUN_FAKE_CANCELLED__')).toBeUndefined();
+  await expect(second.getByRole('heading', { name: '풀기 진행 중' })).toBeVisible();
+
+  await expect(second.getByRole('heading', { name: '풀기 완료' })).toBeVisible({
+    timeout: 10000,
+  });
+  await expect(second.getByText('1개 항목을 풀었습니다.')).toBeVisible();
+  expect(await fakeFlag(second, '__DOLEUN_FAKE_CANCELLED__')).toBeUndefined();
+  expect(await fakeFlag(second, '__DOLEUN_FAKE_CLOSED__')).toBeUndefined();
+});
+
+test('진행 창마다 오류와 작업 완료 동작을 독립적으로 처리한다', async ({ page }) => {
+  const config = {
+    archives: {
+      [ARCHIVE_A]: {
+        entries: [{ path: '001.png', isDir: false, size: 10 }],
+      },
+      [ARCHIVE_B]: {
+        entries: [{ path: '101.png', isDir: false, size: 10 }],
+      },
+    },
+    extract: {
+      [ARCHIVE_A]: {
+        startError: {
+          code: 'corrupt_archive',
+          message: '손상되었거나 지원하는 압축 형식이 아닙니다.',
+        },
+      },
+      [ARCHIVE_B]: { delayMs: 300 },
+    },
+    settings: { completionAction: 'open_folder' },
+  };
+
+  await openProgressWindow(page, config, 'extract_here', ARCHIVE_A);
+  const second = await openSecondProgressWindow(page, config, 'extract_here', ARCHIVE_B);
+
+  await expect(page.getByRole('heading', { name: '풀기 중단됨' })).toBeVisible();
+  await expect(page.getByRole('alert')).toHaveText(
+    '손상되었거나 지원하는 압축 형식이 아닙니다.',
+  );
+  expect(await fakeFlag(page, '__DOLEUN_FAKE_CLOSED__')).toBeUndefined();
+  expect(await fakeFlag(page, '__DOLEUN_FAKE_REVEALED__')).toBeUndefined();
+
+  await expect.poll(() => fakeFlag(second, '__DOLEUN_FAKE_CLOSED__')).toBe(true);
+  await expect
+    .poll(() => fakeFlag(second, '__DOLEUN_FAKE_REVEALED__'))
+    .toEqual([DOWNLOADS]);
+  await expect(page.getByRole('heading', { name: '풀기 중단됨' })).toBeVisible();
 });

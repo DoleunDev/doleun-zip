@@ -1,3 +1,10 @@
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
+use std::sync::Arc;
+use std::time::Duration;
+
+use doleun_zip_lib::commands::JobRegistry;
+use doleun_zip_lib::conflict::{ConflictAction, ConflictResolution};
 use doleun_zip_lib::launch::{
     parse_launch_args, plan_launch, progress_window_spec, LaunchAction, LaunchPlan, LaunchRequest,
     ProgressRegistry,
@@ -92,6 +99,33 @@ fn progress_window_is_titled_small_and_always_on_top() {
 }
 
 #[test]
+fn extract_each_splits_three_selected_archives_into_three_progress_requests() {
+    let parsed = parse_launch_args(&args(&[
+        "--extract-each",
+        r"C:\Users\tester\Downloads\첫.zip",
+        r"C:\Users\tester\Downloads\둘.7z",
+        r"C:\Users\tester\Downloads\셋.rar",
+    ]));
+    assert_eq!(
+        plan_launch(parsed),
+        LaunchPlan::Progress(vec![
+            request(
+                LaunchAction::ExtractEach,
+                &[r"C:\Users\tester\Downloads\첫.zip"]
+            ),
+            request(
+                LaunchAction::ExtractEach,
+                &[r"C:\Users\tester\Downloads\둘.7z"]
+            ),
+            request(
+                LaunchAction::ExtractEach,
+                &[r"C:\Users\tester\Downloads\셋.rar"]
+            ),
+        ])
+    );
+}
+
+#[test]
 fn progress_registry_keeps_requests_separate_per_window_label() {
     let registry = ProgressRegistry::default();
     let first_label = registry.next_label();
@@ -110,4 +144,48 @@ fn progress_registry_keeps_requests_separate_per_window_label() {
     registry.remove(&first_label);
     assert_eq!(registry.get(&first_label), None);
     assert_eq!(registry.get(&second_label), Some(second));
+}
+
+#[test]
+fn parallel_jobs_in_the_same_registry_cancel_independently() {
+    let jobs = JobRegistry::default();
+    let cancel_a = Arc::new(AtomicBool::new(false));
+    let cancel_b = Arc::new(AtomicBool::new(false));
+    let (tx_a, rx_a) = mpsc::channel();
+    let (tx_b, rx_b) = mpsc::channel();
+    jobs.register("job-a", cancel_a.clone(), tx_a);
+    jobs.register("job-b", cancel_b.clone(), tx_b);
+
+    jobs.cancel("job-a");
+
+    assert!(cancel_a.load(Ordering::SeqCst));
+    assert!(!cancel_b.load(Ordering::SeqCst));
+
+    let overwrite = ConflictResolution {
+        action: ConflictAction::Overwrite,
+        apply_all: true,
+    };
+    jobs.resolve_conflict("job-b", overwrite).unwrap();
+    assert_eq!(
+        rx_b.recv_timeout(Duration::from_secs(1)).unwrap(),
+        overwrite
+    );
+    assert!(rx_a.try_recv().is_err());
+
+    jobs.unregister("job-a");
+    assert!(jobs
+        .resolve_conflict(
+            "job-a",
+            ConflictResolution {
+                action: ConflictAction::Skip,
+                apply_all: false,
+            }
+        )
+        .is_err());
+    let skip = ConflictResolution {
+        action: ConflictAction::Skip,
+        apply_all: false,
+    };
+    jobs.resolve_conflict("job-b", skip).unwrap();
+    assert_eq!(rx_b.recv_timeout(Duration::from_secs(1)).unwrap(), skip);
 }
