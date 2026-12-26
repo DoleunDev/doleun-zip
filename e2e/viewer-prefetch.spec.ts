@@ -163,6 +163,14 @@ test('세로 스크롤에서도 앞뒤 3장만 먼저 읽고 다음 사진은 �
   await expect(viewer.getByLabel('페이지 위치')).toHaveText('6 / 10');
   await expect(viewer.getByRole('img', { name: '6.png' })).toBeVisible();
   expect(await sawLoadingText(nextPage)).toBe(false);
+  await expect
+    .poll(() =>
+      viewer.locator('[data-page-index="8"] img').evaluate((element) => {
+        const image = element as HTMLImageElement;
+        return image.complete && image.naturalWidth > 0;
+      }),
+    )
+    .toBe(true);
 
   await viewer.locator('[data-page-index="9"]').evaluate((element) => {
     element.scrollIntoView({ block: 'start' });
@@ -205,6 +213,54 @@ test('비밀번호가 걸린 압축 파일도 같은 비밀번호로 미리 읽�
   await expect(viewer.getByLabel('페이지 위치')).toHaveText('6 / 10');
   await expect(viewer.getByRole('img', { name: '6.png' })).toBeVisible();
   expect(await sawLoadingText(viewer)).toBe(false);
+});
+
+test('한도 초과로 버려진 사진은 다시 필요해지면 다시 읽는다', async ({ page }) => {
+  await setupFake(page);
+  const viewer = await openViewer(page, '5.png');
+
+  await expect.poll(async () => (await readRequests(page)).length).toBe(7);
+  await page.waitForTimeout(100);
+  expect(
+    (await readRequests(page)).filter((request) => request.entryPath === 'pages/2.png'),
+  ).toHaveLength(1);
+
+  await page.keyboard.press('ArrowLeft');
+  await expect(viewer.getByLabel('페이지 위치')).toHaveText('4 / 10');
+  await expect
+    .poll(
+      async () =>
+        (await readRequests(page)).filter((request) => request.entryPath === 'pages/2.png')
+          .length,
+    )
+    .toBe(2);
+
+  await page.keyboard.press('ArrowLeft');
+  await page.keyboard.press('ArrowLeft');
+  await expect(viewer.getByLabel('페이지 위치')).toHaveText('2 / 10');
+  await expect(viewer.getByRole('img', { name: '2.png' })).toBeVisible();
+});
+
+test('빠르게 여러 장을 넘겨도 동시에 시작하는 읽기 요청이 한도 안에 머문다', async ({
+  page,
+}) => {
+  const allPaths = entries.filter((entry) => !entry.isDir).map((entry) => entry.path);
+  await setupFake(page, { readDelays: delayAll(allPaths, 400) });
+  const viewer = await openViewer(page, '5.png');
+
+  await expect.poll(async () => (await readRequests(page)).length).toBe(7);
+  await page.evaluate(() => {
+    for (let index = 0; index < 5; index += 1) {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', cancelable: true }));
+    }
+  });
+  await expect(viewer.getByLabel('페이지 위치')).toHaveText('10 / 10');
+  expect(await readRequests(page)).toHaveLength(7);
+
+  await expect
+    .poll(async () => (await readRequests(page)).length)
+    .toBeGreaterThanOrEqual(9);
+  await expect(viewer.getByRole('img', { name: '10.png' })).toBeVisible();
 });
 
 test('미리 읽기 실패는 현재 사진과 넘김을 막지 않고 실패한 항목은 다시 읽는다', async ({

@@ -1376,8 +1376,10 @@ input:focus-visible {
 
 .viewer-scroll-placeholder {
   width: 100%;
-  max-width: 860px;
   min-height: 100vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
 }
 
 .viewer-scroll-page .viewer-image,

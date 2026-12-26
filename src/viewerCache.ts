@@ -13,7 +13,6 @@ export interface ViewerCacheOptions {
   read: ViewerCacheReader;
   maxEntries?: number;
   maxBytes?: number;
-  maxConcurrent?: number;
 }
 
 interface RequestDescriptor {
@@ -45,15 +44,11 @@ export function viewerCacheKey(
   return `${archivePath}\u0000${entryPath}\u0000${password ?? ''}`;
 }
 
-export function prefetchIndices(
-  centerIndex: number,
-  total: number,
-  radius = PREFETCH_RADIUS,
-): number[] {
+export function prefetchIndices(centerIndex: number, total: number): number[] {
   if (total <= 0) return [];
   const center = Math.min(Math.max(0, centerIndex), total - 1);
-  const start = Math.max(0, center - radius);
-  const end = Math.min(total - 1, center + radius);
+  const start = Math.max(0, center - PREFETCH_RADIUS);
+  const end = Math.min(total - 1, center + PREFETCH_RADIUS);
   const indices: number[] = [];
   for (let index = start; index <= end; index += 1) indices.push(index);
   return indices;
@@ -65,7 +60,6 @@ export class ViewerImageCache {
   private readonly read: ViewerCacheReader;
   private readonly maxEntries: number;
   private readonly maxBytes: number;
-  private readonly maxConcurrent: number;
   private sequence = 0;
   private activeReads = 0;
   private readyBytes = 0;
@@ -74,7 +68,6 @@ export class ViewerImageCache {
     this.read = options.read;
     this.maxEntries = options.maxEntries ?? MAX_CACHED_IMAGES;
     this.maxBytes = options.maxBytes ?? MAX_CACHE_BYTES;
-    this.maxConcurrent = options.maxConcurrent ?? MAX_CONCURRENT_READS;
   }
 
   peek(archivePath: string, entryPath: string, password: string | null): Uint8Array | null {
@@ -86,23 +79,19 @@ export class ViewerImageCache {
     archivePath: string,
     entryPath: string,
     password: string | null,
-    viewed = true,
+    options: { viewed?: boolean } = {},
   ): Promise<Uint8Array> {
+    const viewed = options.viewed ?? true;
     const descriptor: RequestDescriptor = { archivePath, entryPath, password };
     const key = viewerCacheKey(archivePath, entryPath, password);
-    let entry = this.entries.get(key);
-    if (entry === undefined) {
-      entry = this.createEntry(key, descriptor);
-      this.entries.set(key, entry);
-      if (!this.desired.has(key)) {
-        this.desired.set(key, descriptor);
-      }
-    }
+    const entry = this.getOrCreateEntry(key, descriptor);
+    entry.wanted = true;
     if (viewed) {
       entry.viewed = true;
-      entry.wanted = true;
       this.touch(entry);
       this.promoteDesired(key, descriptor);
+    } else if (!this.desired.has(key)) {
+      this.desired.set(key, descriptor);
     }
     this.pump();
     return entry.promise;
@@ -113,6 +102,20 @@ export class ViewerImageCache {
     if (entry === undefined) return;
     entry.viewed = true;
     this.touch(entry);
+  }
+
+  invalidate(archivePath: string, entryPath: string, password: string | null): void {
+    const key = viewerCacheKey(archivePath, entryPath, password);
+    const entry = this.entries.get(key);
+    if (entry === undefined) return;
+    if (entry.status === 'ready') {
+      this.removeReady(entry);
+      return;
+    }
+    this.entries.delete(key);
+    if (entry.status === 'queued') {
+      entry.reject(new Error('이미지 표시를 취소했습니다.'));
+    }
   }
 
   setWindow(
@@ -146,18 +149,22 @@ export class ViewerImageCache {
     for (const index of lruOrder) {
       const entryPath = imagePaths[index];
       const key = viewerCacheKey(archivePath, entryPath, password);
-      const descriptor = nextDesired.get(key)!;
-      let entry = this.entries.get(key);
-      if (entry === undefined) {
-        entry = this.createEntry(key, descriptor);
-        this.entries.set(key, entry);
-      }
+      const entry = this.getOrCreateEntry(key, { archivePath, entryPath, password });
       entry.wanted = true;
       this.touch(entry);
     }
 
     this.discardUnwanted();
     this.pump();
+  }
+
+  private getOrCreateEntry(key: string, descriptor: RequestDescriptor): CacheEntry {
+    let entry = this.entries.get(key);
+    if (entry === undefined) {
+      entry = this.createEntry(key, descriptor);
+      this.entries.set(key, entry);
+    }
+    return entry;
   }
 
   private createEntry(key: string, descriptor: RequestDescriptor): CacheEntry {
@@ -234,7 +241,7 @@ export class ViewerImageCache {
   }
 
   private pump(): void {
-    while (this.activeReads < this.maxConcurrent) {
+    while (this.activeReads < MAX_CONCURRENT_READS) {
       let next: CacheEntry | null = null;
       for (const key of this.desired.keys()) {
         const entry = this.entries.get(key);

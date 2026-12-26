@@ -54,11 +54,13 @@ interface ViewerPageProps {
   password: string | null;
   image: ViewerImage;
   fitMode: FitMode;
-  viewed?: boolean;
+  viewed: boolean;
+  vertical: boolean;
   onMediaReady?: () => void;
 }
 
 type ViewerPageState =
+  | { status: 'idle' }
   | { status: 'loading' }
   | { status: 'ready'; url: string }
   | { status: 'error'; message: string };
@@ -82,37 +84,34 @@ function ViewerPage({
   password,
   image,
   fitMode,
-  viewed = true,
+  viewed,
+  vertical,
   onMediaReady,
 }: ViewerPageProps) {
   const mediaReadyRef = useRef(onMediaReady);
   mediaReadyRef.current = onMediaReady;
-  const initialStateRef = useRef<ViewerPageState | null>(null);
-  if (initialStateRef.current === null) {
-    const cached = cache.peek(archivePath, image.path, password);
-    initialStateRef.current =
-      cached === null
-        ? { status: 'loading' }
-        : { status: 'ready', url: createImageUrl(cached, image.name) };
-  }
-  const [state, setState] = useState<ViewerPageState>(initialStateRef.current);
-  const initialUrl = initialStateRef.current.status === 'ready' ? initialStateRef.current.url : null;
+  const [state, setState] = useState<ViewerPageState>({ status: 'idle' });
+  const urlRef = useRef<string | null>(null);
   const revokeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (revokeTimerRef.current !== null) {
       clearTimeout(revokeTimerRef.current);
       revokeTimerRef.current = null;
     }
     let cancelled = false;
-    let objectUrl: string | null = initialUrl;
-    if (initialStateRef.current?.status === 'loading') {
+    const cached = cache.peek(archivePath, image.path, password);
+    if (cached !== null) {
+      if (urlRef.current === null) urlRef.current = createImageUrl(cached, image.name);
+      setState({ status: 'ready', url: urlRef.current });
+    } else {
+      setState({ status: 'loading' });
       cache
-        .load(archivePath, image.path, password, viewed)
+        .load(archivePath, image.path, password, { viewed })
         .then((bytes) => {
           if (cancelled) return;
-          objectUrl = createImageUrl(bytes, image.name);
-          setState({ status: 'ready', url: objectUrl });
+          if (urlRef.current === null) urlRef.current = createImageUrl(bytes, image.name);
+          setState({ status: 'ready', url: urlRef.current });
         })
         .catch((caught: unknown) => {
           if (cancelled) return;
@@ -124,12 +123,13 @@ function ViewerPage({
     }
     return () => {
       cancelled = true;
-      const urlToRevoke = objectUrl;
+      const urlToRevoke = urlRef.current;
       if (urlToRevoke !== null) {
         // StrictMode의 효과 재실행 직후에는 정리 예약을 취소해 미리 읽은 이미지 URL을 유지한다.
         revokeTimerRef.current = setTimeout(() => {
           URL.revokeObjectURL(urlToRevoke);
           revokeTimerRef.current = null;
+          urlRef.current = null;
         }, 0);
       }
     };
@@ -148,14 +148,37 @@ function ViewerPage({
     }
   }, [state]);
 
+  function handleDisplayError() {
+    cache.invalidate(archivePath, image.path, password);
+    if (urlRef.current !== null) {
+      URL.revokeObjectURL(urlRef.current);
+      urlRef.current = null;
+    }
+    setState({ status: 'error', message: '이미지를 표시하지 못했습니다.' });
+  }
+
+  let placeholder: ReactNode = null;
+  if (state.status === 'loading') {
+    placeholder = <p className="viewer-status">불러오는 중…</p>;
+  } else if (state.status === 'error') {
+    placeholder = (
+      <p className="viewer-status viewer-error" role="alert">
+        {state.message}
+      </p>
+    );
+  }
+
+  if (vertical && state.status !== 'ready') {
+    return placeholder !== null ? (
+      <div className="viewer-scroll-placeholder">{placeholder}</div>
+    ) : (
+      <div className="viewer-scroll-placeholder" aria-hidden="true" />
+    );
+  }
+
   return (
     <>
-      {state.status === 'loading' && <p className="viewer-status">불러오는 중…</p>}
-      {state.status === 'error' && (
-        <p className="viewer-status viewer-error" role="alert">
-          {state.message}
-        </p>
-      )}
+      {placeholder}
       {state.status === 'ready' && (
         <img
           className="viewer-image"
@@ -163,9 +186,7 @@ function ViewerPage({
           src={state.url}
           alt={image.name}
           onLoad={() => mediaReadyRef.current?.()}
-          onError={() => {
-            setState({ status: 'error', message: '이미지를 표시하지 못했습니다.' });
-          }}
+          onError={handleDisplayError}
         />
       )}
     </>
@@ -250,12 +271,29 @@ export function Viewer({
     );
   }, [archivePath, cache, images, index, password]);
 
+  function adjustVerticalScroll(delta: number) {
+    if (Math.abs(delta) <= 0.5) return;
+    const container = scrollRef.current;
+    if (!container) return;
+    container.scrollTop += delta;
+    programmaticScrollTopRef.current = container.scrollTop;
+  }
+
+  function captureVerticalAnchor(pageIndex: number) {
+    const container = scrollRef.current;
+    if (!container) return null;
+    const offset = pageOffset(container, pageIndex);
+    if (offset === null) return null;
+    const anchor = { index: pageIndex, top: offset };
+    verticalAnchorRef.current = anchor;
+    return anchor;
+  }
+
   function scrollVerticalTo(pageIndex: number) {
     const container = scrollRef.current;
     if (!container) return;
-    const target = container.querySelector<HTMLElement>(`[data-page-index="${pageIndex}"]`);
-    if (!target) return;
-    const delta = target.getBoundingClientRect().top - container.getBoundingClientRect().top;
+    const delta = pageOffset(container, pageIndex);
+    if (delta === null) return;
     container.scrollTop += delta;
     programmaticScrollTopRef.current = container.scrollTop;
   }
@@ -281,11 +319,7 @@ export function Viewer({
     if (images.length === 0 || pending.size === 0) {
       verticalTargetRef.current = null;
       verticalPendingRef.current = null;
-      const container = scrollRef.current;
-      if (container) {
-        const offset = pageOffset(container, index);
-        if (offset !== null) verticalAnchorRef.current = { index, top: offset };
-      }
+      captureVerticalAnchor(index);
     }
     // 보기 모드는 뷰어를 열 때 정해지고 열려 있는 동안 바뀌지 않는다.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -297,39 +331,27 @@ export function Viewer({
     const pending = verticalPendingRef.current;
     if (pending !== null) pending.delete(pageIndex);
     const target = verticalTargetRef.current;
-    const container = scrollRef.current;
     if (target !== null) {
       scrollVerticalTo(target);
       if (pending !== null && pending.size === 0) {
         verticalTargetRef.current = null;
         verticalPendingRef.current = null;
-        if (container) {
-          const offset = pageOffset(container, target);
-          if (offset !== null) verticalAnchorRef.current = { index: target, top: offset };
-        }
+        captureVerticalAnchor(target);
       }
       return;
     }
     const anchor = verticalAnchorRef.current;
-    if (!container || anchor === null) return;
+    if (anchor === null) return;
+    const container = scrollRef.current;
+    if (!container) return;
     const offset = pageOffset(container, anchor.index);
     if (offset === null) return;
-    const delta = offset - anchor.top;
-    if (Math.abs(delta) > 0.5) {
-      container.scrollTop += delta;
-      programmaticScrollTopRef.current = container.scrollTop;
-    }
+    adjustVerticalScroll(offset - anchor.top);
   }
 
   function clearVerticalTarget() {
     if (verticalTargetRef.current === null) return;
-    const container = scrollRef.current;
-    if (container) {
-      const offset = pageOffset(container, verticalTargetRef.current);
-      if (offset !== null) {
-        verticalAnchorRef.current = { index: verticalTargetRef.current, top: offset };
-      }
-    }
+    captureVerticalAnchor(verticalTargetRef.current);
     verticalTargetRef.current = null;
     verticalPendingRef.current = null;
     loadedPagesRef.current = new Set();
@@ -425,11 +447,8 @@ export function Viewer({
       }
     }
     if (bestIndex !== index) {
-      const offset = pageOffset(container, bestIndex);
-      if (offset !== null) {
-        verticalRestoreRef.current = { index: bestIndex, top: offset };
-        verticalAnchorRef.current = { index: bestIndex, top: offset };
-      }
+      const anchor = captureVerticalAnchor(bestIndex);
+      if (anchor !== null) verticalRestoreRef.current = anchor;
       setIndex(bestIndex);
     }
   }
@@ -443,11 +462,7 @@ export function Viewer({
     if (!container) return;
     const offset = pageOffset(container, restore.index);
     if (offset === null) return;
-    const delta = offset - restore.top;
-    if (Math.abs(delta) > 0.5) {
-      container.scrollTop += delta;
-      programmaticScrollTopRef.current = container.scrollTop;
-    }
+    adjustVerticalScroll(offset - restore.top);
   }, [mode, index]);
 
   useEffect(() => {
@@ -540,8 +555,10 @@ export function Viewer({
                     image={image}
                     fitMode={fitMode}
                     viewed={pageIndex === index}
+                    vertical
                     onMediaReady={() => handleVerticalPageReady(pageIndex)}
                   />
+
                 ) : (
                   <div className="viewer-scroll-placeholder" aria-hidden="true" />
                 )}
@@ -572,6 +589,8 @@ export function Viewer({
                       password={password}
                       image={image}
                       fitMode={fitMode}
+                      viewed
+                      vertical={false}
                     />
                   </div>
                 ))}
@@ -584,6 +603,8 @@ export function Viewer({
                 password={password}
                 image={current}
                 fitMode={fitMode}
+                viewed
+                vertical={false}
               />
             ) : null}
           </div>

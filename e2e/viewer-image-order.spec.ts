@@ -105,7 +105,7 @@ test('두 장 보기도 전체 이미지 순서로 폴더 경계를 이어 짝�
   await expect(viewer.getByRole('button', { name: '다음 이미지' })).toBeDisabled();
 });
 
-test('세로 스크롤은 모든 폴더의 이미지를 전체 이미지 순서로 보여 주고 위치를 계산한다', async ({
+test('세로 스크롤은 폴더 경계를 넘어 전체 이미지 순서로 보여 주고 위치를 계산한다', async ({
   page,
 }) => {
   await setupFake(page, { settings: { defaultViewMode: 'vertical' } });

@@ -2,7 +2,6 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   MAX_CACHED_IMAGES,
   MAX_CACHE_BYTES,
-  PREFETCH_RADIUS,
   ViewerImageCache,
   prefetchIndices,
   type ViewerCacheReader,
@@ -40,7 +39,6 @@ describe('viewer prefetch cache', () => {
     await flush();
 
     expect(prefetchIndices(4, 10)).toEqual([1, 2, 3, 4, 5, 6, 7]);
-    expect(PREFETCH_RADIUS).toBe(3);
     const requested = read.mock.calls.map((call) => call[1]).sort();
     expect(requested).toEqual([
       'pages/2.png',
@@ -76,7 +74,6 @@ describe('viewer prefetch cache', () => {
       await cache.load('comic.zip', paths[index], null);
     }
 
-    expect(MAX_CACHED_IMAGES).toBe(5);
     expect(cache.peek('comic.zip', paths[0], null)).toBeNull();
     for (let index = 1; index < 6; index += 1) {
       expect(cache.peek('comic.zip', paths[index], null)).not.toBeNull();
@@ -112,6 +109,45 @@ describe('viewer prefetch cache', () => {
     expect(read).toHaveBeenCalledTimes(4);
     expect(cache.peek('comic.zip', 'a.png', null)).not.toBeNull();
     expect(cache.peek('comic.zip', 'b.png', null)).toBeNull();
+  });
+
+  it('evicts the oldest image when the default 100MB total limit is reached', async () => {
+    const fortyMb = 40 * 1024 * 1024;
+    const read = vi.fn<ViewerCacheReader>(async () => new Uint8Array(fortyMb));
+    const cache = new ViewerImageCache({ read });
+
+    await cache.load('comic.zip', 'a.png', null);
+    await cache.load('comic.zip', 'b.png', null);
+    await cache.load('comic.zip', 'c.png', null);
+
+    expect(cache.peek('comic.zip', 'a.png', null)).toBeNull();
+    expect(cache.peek('comic.zip', 'b.png', null)).not.toBeNull();
+    expect(cache.peek('comic.zip', 'c.png', null)).not.toBeNull();
+
+    await cache.load('comic.zip', 'a.png', null);
+    expect(read).toHaveBeenCalledTimes(4);
+    expect(cache.peek('comic.zip', 'a.png', null)).not.toBeNull();
+  });
+
+  it('removes a cached image when displaying it fails', async () => {
+    const read = vi.fn<ViewerCacheReader>(async () => bytesOfSize(1));
+    const cache = new ViewerImageCache({ read });
+
+    await cache.load('comic.zip', 'broken.png', null);
+    expect(cache.peek('comic.zip', 'broken.png', null)).not.toBeNull();
+    cache.invalidate('comic.zip', 'broken.png', null);
+    expect(cache.peek('comic.zip', 'broken.png', null)).toBeNull();
+
+    await cache.load('comic.zip', 'broken.png', null);
+    expect(read).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps an image prefetched through load without viewing it', async () => {
+    const read = vi.fn<ViewerCacheReader>(async () => bytesOfSize(1));
+    const cache = new ViewerImageCache({ read });
+
+    await cache.load('comic.zip', 'pages/1.png', null, { viewed: false });
+    expect(cache.peek('comic.zip', 'pages/1.png', null)).not.toBeNull();
   });
 
   it('shows an image larger than 100MB without keeping it in the cache', async () => {
