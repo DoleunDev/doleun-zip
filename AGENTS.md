@@ -8,7 +8,7 @@
 - 실행: `npm run tauri dev`
 - 전체 검사: `npm run check` (Playwright 390px/1280px·라이트/다크 포함)
 - 빌드: `npm run tauri build`
-- 테스트·앱 실행 전후로 `doleun-zip` 프로세스와 5173 포트를 확인해 정리한다.
+- 테스트·앱 실행 전후로 `doleun-zip` 프로세스와 5173 포트를 확인해 정리한다. 백그라운드로 실행한 `npm run tauri dev`는 완료 알림이 와도 `doleun-zip` 프로세스와 5173 포트가 남을 수 있으니 실제 종료 여부는 프로세스·포트로 확인한다.
 
 ## 주요 폴더
 - `./src/` — React/TypeScript 화면, Tauri 계약(게이트웨이)과 가짜 백엔드
@@ -21,6 +21,7 @@
 - 압축 형식·비밀번호·충돌 정책: `src-tauri/src/archive.rs`, `src-tauri/src/extract.rs`, `src/contract.ts`, `src/tauriGateway.ts`, `src/fakeGateway.ts`, `src/App.tsx`
 - 게이트웨이·설정·테마: `src/contract.ts`, `src/tauriGateway.ts`, `src/fakeGateway.ts`, `src/App.tsx`, `src/main.tsx`, `index.html`, `src/settings.ts`, `src/theme.ts`, `src/styles.css`, `src-tauri/src/commands.rs`, `src-tauri/src/settings.rs`, `src-tauri/src/lib.rs`, `src-tauri/capabilities/default.json`, `src-tauri/tests/settings.rs`
 - 업데이트·릴리스: `src-tauri/src/update.rs`, `src-tauri/src/commands.rs`, `src-tauri/tauri.conf.json`, `src/contract.ts`, `src/tauriGateway.ts`, `src/fakeGateway.ts`, `src/App.tsx`, `docs/releases.md`, `docs/manual-checks/releases.md`, `.github/workflows/release.yml`
+- 내부 뷰어·전역 키보드·진행 창: `src/Viewer.tsx`, `src/format.ts`, `src/styles.css`, `src/App.tsx`, `src-tauri/src/launch.rs`, `src/ProgressWindow.tsx`, `e2e/viewer*.spec.ts`, `e2e/keyboard.spec.ts`, `e2e/progress-window.spec.ts`
 
 ## 구현 규칙
 - 화면·스타일을 바꿀 때는 `src/styles.css`, `DESIGN.md`의 토큰·타입 규칙과 9번 마무리 체크리스트를 확인한다.
