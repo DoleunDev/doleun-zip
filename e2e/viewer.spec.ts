@@ -75,13 +75,16 @@ for (const extension of ['zip', '7z', 'rar'] as const) {
       .toBe(true);
 
     const firstReads = await readRequests(page);
-    expect(firstReads).toHaveLength(1);
     expect(firstReads[0].entryPath).toBe('pages/2.png');
+    expect(firstReads.map((request) => request.entryPath).sort()).toEqual(
+      ['cover.jpg', 'other/3.png', 'pages/1.png', 'pages/2.png', 'pages/10.png'].sort(),
+    );
 
     await page.keyboard.press('ArrowRight');
     await expect(viewer.getByLabel('페이지 위치')).toHaveText('5 / 5');
     await expect(viewer.getByRole('img', { name: '10.png' })).toBeVisible();
-    await expect.poll(async () => (await readRequests(page)).length).toBe(2);
+    await page.waitForTimeout(50);
+    expect(await readRequests(page)).toHaveLength(5);
 
     await page.keyboard.press('ArrowRight');
     await expect(viewer.getByLabel('페이지 위치')).toHaveText('5 / 5');

@@ -123,7 +123,7 @@ test('세로 스크롤은 모든 폴더의 이미지를 전체 이미지 순서�
         nodes.map((node) => node.getAttribute('alt')),
       ),
     )
-    .toEqual(ORDERED_NAMES);
+    .toEqual(ORDERED_NAMES.slice(0, 5));
   await expect(viewer.getByLabel('페이지 위치')).toHaveText('2 / 8');
 
   await viewer.locator('[data-page-index="6"]').evaluate((element) => {

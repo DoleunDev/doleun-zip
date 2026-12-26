@@ -1374,6 +1374,12 @@ input:focus-visible {
   justify-content: center;
 }
 
+.viewer-scroll-placeholder {
+  width: 100%;
+  max-width: 860px;
+  min-height: 100vh;
+}
+
 .viewer-scroll-page .viewer-image,
 .viewer-scroll-page .viewer-image[data-fit='height'] {
   width: 100%;
