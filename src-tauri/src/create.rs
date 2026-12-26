@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 use std::fs::{self, File};
-use std::io::{self, BufWriter, Read, Write};
+use std::io::{self, BufReader, BufWriter, Read, Write};
 use std::num::Wrapping;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::conflict::{apply_conflict_action, ConflictAction, ConflictPrompt, ConflictResolution};
 use crate::error::AppError;
+use crate::workers::{self, RunStatus, WorkerAction, CHUNK_SIZE};
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -302,6 +303,68 @@ enum WriteOutcome {
     Failed(AppError),
 }
 
+fn spool_path(temp_path: &Path, index: usize) -> PathBuf {
+    let mut name = temp_path.as_os_str().to_os_string();
+    name.push(format!(".{index}.partial"));
+    PathBuf::from(name)
+}
+
+struct WorkerScratch {
+    buffer: Vec<u8>,
+}
+
+struct CompressedEntry {
+    crc: u32,
+    uncompressed_size: u32,
+    payload: Spool,
+}
+
+enum PreparedEntry {
+    Directory,
+    File(CompressedEntry),
+}
+
+fn compress_entry(
+    scratch: &mut WorkerScratch,
+    entry: &PlannedEntry,
+    spool_path: PathBuf,
+    cancel: &AtomicBool,
+) -> Result<Option<PreparedEntry>, AppError> {
+    if entry.is_dir {
+        return Ok(Some(PreparedEntry::Directory));
+    }
+    let path = entry.fs_path.as_deref().ok_or_else(AppError::io_error)?;
+    let mut reader = File::open(path).map_err(|_| AppError::io_error())?;
+    let sink = SpoolSink::new(spool_path);
+    let mut encoder = DeflateEncoder::new(sink, Compression::default());
+    let mut hasher = crc32fast::Hasher::new();
+    let mut total = 0u64;
+    loop {
+        if cancel.load(Ordering::SeqCst) {
+            return Ok(None);
+        }
+        let read = match reader.read(&mut scratch.buffer) {
+            Ok(0) => break,
+            Ok(read) => read,
+            Err(_) => return Err(AppError::io_error()),
+        };
+        let chunk = &scratch.buffer[..read];
+        hasher.update(chunk);
+        encoder
+            .write_all(chunk)
+            .map_err(|_| AppError::creation_failed())?;
+        total += read as u64;
+    }
+    let sink = encoder.finish().map_err(|_| AppError::creation_failed())?;
+    let payload = sink.finish().map_err(|_| AppError::creation_failed())?;
+    let uncompressed_size = u32::try_from(total).map_err(|_| AppError::creation_failed())?;
+    Ok(Some(PreparedEntry::File(CompressedEntry {
+        crc: hasher.finalize(),
+        uncompressed_size,
+        payload,
+    })))
+}
+
 fn write_archive<F: FnMut(CreateProgress)>(
     temp_path: &Path,
     entries: &[PlannedEntry],
@@ -314,51 +377,192 @@ fn write_archive<F: FnMut(CreateProgress)>(
         Err(_) => return WriteOutcome::Failed(AppError::save_failed()),
     };
     let mut zip = ZipBuilder::new(BufWriter::new(file), password);
-    let mut buffer = Vec::new();
-
-    for entry in entries {
-        if cancel.load(Ordering::SeqCst) {
-            return WriteOutcome::Cancelled;
-        }
-        let data = if entry.is_dir {
-            None
-        } else if let Some(path) = &entry.fs_path {
-            buffer.clear();
-            let mut source = match File::open(path) {
-                Ok(source) => source,
-                Err(_) => return WriteOutcome::Failed(AppError::io_error()),
-            };
-            if source.read_to_end(&mut buffer).is_err() {
-                return WriteOutcome::Failed(AppError::io_error());
+    let worker_total = workers::worker_count().min(entries.len()).max(1);
+    let spool_base = temp_path.to_path_buf();
+    let outcome = workers::run_ordered(
+        entries,
+        cancel,
+        worker_total,
+        || WorkerScratch {
+            buffer: vec![0u8; CHUNK_SIZE],
+        },
+        |scratch, index, entry| {
+            compress_entry(scratch, entry, spool_path(&spool_base, index), cancel)
+        },
+        |index, prepared| {
+            if cancel.load(Ordering::SeqCst) {
+                return Ok(WorkerAction::Stop);
             }
-            Some(buffer.as_slice())
+            let entry = &entries[index];
+            zip.add_prepared_entry(&entry.archive_name, prepared)
+                .map_err(|_| AppError::creation_failed())?;
+            if !entry.is_dir {
+                progress.completed += 1;
+                progress.emit(Some(entry.archive_name.clone()));
+            }
+            Ok(WorkerAction::Continue)
+        },
+    );
+    match outcome {
+        Ok(RunStatus::Completed) => {
+            if cancel.load(Ordering::SeqCst) {
+                return WriteOutcome::Cancelled;
+            }
+            match zip.finish() {
+                Ok(mut writer) => {
+                    if writer.flush().is_err() {
+                        WriteOutcome::Failed(AppError::save_failed())
+                    } else {
+                        WriteOutcome::Completed
+                    }
+                }
+                Err(_) => WriteOutcome::Failed(AppError::save_failed()),
+            }
+        }
+        Ok(RunStatus::Cancelled) => WriteOutcome::Cancelled,
+        Err(error) => WriteOutcome::Failed(error),
+    }
+}
+
+const SPOOL_MEMORY_LIMIT: usize = 1024 * 1024;
+
+/// 압축한 항목 데이터를 메모리에 두다가 한도를 넘으면 임시 파일로 흘려 보낸다.
+/// 동시에 작업 중인 항목 수를 제한하므로 메모리 사용도 작업자 수만큼으로 묶인다.
+enum Spool {
+    Memory(Vec<u8>),
+    File { path: PathBuf, len: u64 },
+}
+
+impl Spool {
+    fn len(&self) -> u64 {
+        match self {
+            Spool::Memory(bytes) => bytes.len() as u64,
+            Spool::File { len, .. } => *len,
+        }
+    }
+
+    fn read_chunks<F>(&self, mut on_chunk: F) -> io::Result<()>
+    where
+        F: FnMut(&[u8]) -> io::Result<()>,
+    {
+        match self {
+            Spool::Memory(bytes) => {
+                for chunk in bytes.chunks(CHUNK_SIZE) {
+                    on_chunk(chunk)?;
+                }
+                Ok(())
+            }
+            Spool::File { path, len } => {
+                let mut reader = BufReader::new(File::open(path)?);
+                let mut remaining = *len;
+                let mut buffer = vec![0u8; CHUNK_SIZE];
+                while remaining > 0 {
+                    let want = remaining.min(CHUNK_SIZE as u64) as usize;
+                    let read = reader.read(&mut buffer[..want])?;
+                    if read == 0 {
+                        return Err(io::Error::new(
+                            io::ErrorKind::UnexpectedEof,
+                            "spool ended early",
+                        ));
+                    }
+                    on_chunk(&buffer[..read])?;
+                    remaining -= read as u64;
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
+impl Drop for Spool {
+    fn drop(&mut self) {
+        if let Spool::File { path, .. } = self {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
+struct SpoolSink {
+    memory: Vec<u8>,
+    file: Option<BufWriter<File>>,
+    path: Option<PathBuf>,
+    len: u64,
+}
+
+impl SpoolSink {
+    fn new(path: PathBuf) -> Self {
+        Self {
+            memory: Vec::new(),
+            file: None,
+            path: Some(path),
+            len: 0,
+        }
+    }
+
+    fn finish(mut self) -> io::Result<Spool> {
+        if let Some(mut file) = self.file.take() {
+            let flushed = file.flush();
+            drop(file);
+            flushed?;
+            let path = self
+                .path
+                .take()
+                .ok_or_else(|| io::Error::other("missing spool path"))?;
+            Ok(Spool::File {
+                path,
+                len: self.len,
+            })
         } else {
-            None
-        };
+            self.path = None;
+            Ok(Spool::Memory(std::mem::take(&mut self.memory)))
+        }
+    }
+}
 
-        if zip
-            .add_entry(&entry.archive_name, entry.is_dir, data)
-            .is_err()
+impl Write for SpoolSink {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        if self.file.is_none() && self.memory.len().saturating_add(buf.len()) <= SPOOL_MEMORY_LIMIT
         {
-            return WriteOutcome::Failed(AppError::creation_failed());
+            self.memory.extend_from_slice(buf);
+            self.len += buf.len() as u64;
+            return Ok(buf.len());
         }
-        if !entry.is_dir {
-            progress.completed += 1;
-            progress.emit(Some(entry.archive_name.clone()));
+        if self.file.is_none() {
+            let path = self
+                .path
+                .as_ref()
+                .ok_or_else(|| io::Error::other("missing spool path"))?;
+            let file = File::create(path)?;
+            let mut file = BufWriter::new(file);
+            if !self.memory.is_empty() {
+                file.write_all(&self.memory)?;
+            }
+            self.memory = Vec::new();
+            self.file = Some(file);
         }
+        let file = self.file.as_mut().expect("spool file was opened above");
+        file.write_all(buf)?;
+        self.len += buf.len() as u64;
+        Ok(buf.len())
     }
 
-    if cancel.load(Ordering::SeqCst) {
-        return WriteOutcome::Cancelled;
-    }
-    match zip.finish() {
-        Ok(mut writer) => {
-            if writer.flush().is_err() {
-                return WriteOutcome::Failed(AppError::save_failed());
-            }
-            WriteOutcome::Completed
+    fn flush(&mut self) -> io::Result<()> {
+        match self.file.as_mut() {
+            Some(file) => file.flush(),
+            None => Ok(()),
         }
-        Err(_) => WriteOutcome::Failed(AppError::save_failed()),
+    }
+}
+
+impl Drop for SpoolSink {
+    fn drop(&mut self) {
+        let _ = self.file.take();
+        if let Some(path) = self.path.take() {
+            let _ = fs::remove_file(path);
+        }
     }
 }
 
@@ -381,16 +585,9 @@ fn crc_table() -> &'static [u32; 256] {
     })
 }
 
+/// ZipCrypto 키 상태를 바이트마다 갱신하는 CRC32. 파일 체크섬에는 빠른 구현을 쓴다.
 fn crc32_update(crc: u32, byte: u8) -> u32 {
     (crc >> 8) ^ crc_table()[((crc ^ byte as u32) & 0xff) as usize]
-}
-
-fn crc32(data: &[u8]) -> u32 {
-    let mut crc = 0xffff_ffffu32;
-    for &byte in data {
-        crc = crc32_update(crc, byte);
-    }
-    !crc
 }
 
 /// PKZIP 2.0 이후의 전통적인 ZipCrypto 키 상태. 파일마다 비밀번호에서 새로 만든다.
@@ -429,6 +626,12 @@ impl ZipCryptoKeys {
         let cipher = self.stream_byte() ^ plain;
         self.update(plain);
         cipher
+    }
+
+    fn encrypt_slice(&mut self, data: &mut [u8]) {
+        for byte in data {
+            *byte = self.encrypt_byte(*byte);
+        }
     }
 }
 
@@ -475,8 +678,9 @@ impl<W: Write> ZipBuilder<W> {
         Ok(())
     }
 
-    fn add_entry(&mut self, name: &str, is_dir: bool, data: Option<&[u8]>) -> io::Result<()> {
+    fn add_prepared_entry(&mut self, name: &str, prepared: PreparedEntry) -> io::Result<()> {
         let mut name = name.replace('\\', "/");
+        let is_dir = matches!(&prepared, PreparedEntry::Directory);
         if is_dir && !name.ends_with('/') {
             name.push('/');
         }
@@ -487,42 +691,30 @@ impl<W: Write> ZipBuilder<W> {
         let mut compressed_size = 0u32;
         let mut uncompressed_size = 0u32;
         let mut external_attr = 0u32;
-        let mut payload = Vec::new();
 
-        if is_dir {
-            external_attr = 0x10;
-        } else {
-            let raw = data.unwrap_or(&[]);
-            crc = crc32(raw);
-            uncompressed_size = raw.len() as u32;
-            let mut encoder = DeflateEncoder::new(Vec::new(), Compression::default());
-            encoder.write_all(raw)?;
-            let compressed = encoder.finish()?;
-            method = 8;
-            let mut compressed_bytes = compressed;
-            if let Some(password) = &self.password {
-                flags |= FLAG_ENCRYPTED;
-                let mut keys = ZipCryptoKeys::derive(password);
-                let mut header = [0u8; 12];
-                for (index, slot) in header.iter_mut().take(11).enumerate() {
-                    *slot = self.offset.wrapping_add(index as u32) as u8 ^ 0xa5;
-                }
-                header[11] = (crc >> 24) as u8;
-                payload.reserve(12 + compressed_bytes.len());
-                for &byte in &header {
-                    payload.push(keys.encrypt_byte(byte));
-                }
-                for &byte in &compressed_bytes {
-                    payload.push(keys.encrypt_byte(byte));
-                }
-                compressed_bytes.clear();
-            } else {
-                payload = compressed_bytes;
+        match &prepared {
+            PreparedEntry::Directory => {
+                external_attr = 0x10;
             }
-            compressed_size = payload.len() as u32;
+            PreparedEntry::File(file) => {
+                method = 8;
+                crc = file.crc;
+                uncompressed_size = file.uncompressed_size;
+                let encrypted = self.password.is_some();
+                if encrypted {
+                    flags |= FLAG_ENCRYPTED;
+                }
+                let header_len = if encrypted { 12u64 } else { 0 };
+                let payload_len =
+                    file.payload.len().checked_add(header_len).ok_or_else(|| {
+                        io::Error::new(io::ErrorKind::InvalidData, "entry too large")
+                    })?;
+                compressed_size = u32::try_from(payload_len)
+                    .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "entry too large"))?;
+            }
         }
 
-        let offset = self.offset;
+        let entry_offset = self.offset;
         let mut header = Vec::with_capacity(30 + name_bytes.len());
         put_u32(&mut header, 0x0403_4b50);
         put_u16(&mut header, 20);
@@ -537,7 +729,30 @@ impl<W: Write> ZipBuilder<W> {
         put_u16(&mut header, 0);
         header.extend_from_slice(&name_bytes);
         self.write_bytes(&header)?;
-        self.write_bytes(&payload)?;
+
+        if let PreparedEntry::File(file) = prepared {
+            let keys = self.password.as_deref().map(ZipCryptoKeys::derive);
+            if let Some(mut keys) = keys {
+                let mut crypto_header = [0u8; 12];
+                for (index, slot) in crypto_header.iter_mut().take(11).enumerate() {
+                    *slot = entry_offset.wrapping_add(index as u32) as u8 ^ 0xa5;
+                }
+                crypto_header[11] = (crc >> 24) as u8;
+                for slot in crypto_header.iter_mut() {
+                    *slot = keys.encrypt_byte(*slot);
+                }
+                self.write_bytes(&crypto_header)?;
+                let mut buffer = Vec::with_capacity(CHUNK_SIZE);
+                file.payload.read_chunks(|chunk| {
+                    buffer.clear();
+                    buffer.extend_from_slice(chunk);
+                    keys.encrypt_slice(&mut buffer);
+                    self.write_bytes(&buffer)
+                })?;
+            } else {
+                file.payload.read_chunks(|chunk| self.write_bytes(chunk))?;
+            }
+        }
 
         self.records.push(CentralRecord {
             flags,
@@ -548,7 +763,7 @@ impl<W: Write> ZipBuilder<W> {
             compressed_size,
             uncompressed_size,
             external_attr,
-            offset,
+            offset: entry_offset,
             name: name_bytes,
         });
         Ok(())

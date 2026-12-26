@@ -52,6 +52,31 @@ fn extract_request(archive: &Path, destination: &Path, password: Option<&str>) -
     }
 }
 
+fn zip_entry_names(path: &Path) -> Vec<String> {
+    let file = fs::File::open(path).unwrap();
+    let archive = zip::ZipArchive::new(file).unwrap();
+    archive
+        .file_names()
+        .map(|name| name.unwrap().into_owned())
+        .collect()
+}
+
+fn pattern_bytes(size: usize, seed: u64) -> Vec<u8> {
+    let mut state = seed | 1;
+    let mut bytes = Vec::with_capacity(size);
+    for index in 0..size {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        if index % 3 == 0 {
+            bytes.push(b'a' + ((state >> 8) as u8 % 26));
+        } else {
+            bytes.push((state >> 16) as u8);
+        }
+    }
+    bytes
+}
+
 #[test]
 fn creates_a_zip_from_a_folder_and_extracts_it_again() {
     let dir = temp_dir("folder");
@@ -359,6 +384,278 @@ fn serializes_create_contract_payloads_in_camel_case_json() {
     assert_eq!(progress["jobId"], "job-json");
     assert_eq!(progress["completed"], 0);
     assert_eq!(progress["total"], 1);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn keeps_deterministic_entry_order_for_many_entries_and_empty_folders() {
+    let dir = temp_dir("order");
+    let folder = dir.join("many");
+    write_file(&folder.join("a.txt"), b"alpha");
+    fs::create_dir_all(folder.join("empty")).unwrap();
+    write_file(&folder.join("sub").join("b.txt"), b"beta");
+    write_file(&folder.join("sub").join("c.txt"), b"gamma");
+    let outside = dir.join("z.txt");
+    write_file(&outside, b"omega");
+    let output = dir.join("order.zip");
+    let cancel = AtomicBool::new(false);
+
+    let result = create_zip_with_conflict(
+        &request("job-order", &output, &[&folder, &outside], None),
+        &cancel,
+        |_| {},
+        |_| panic!("no conflict expected"),
+    )
+    .unwrap();
+    assert_eq!(result.status, CreateStatus::Completed);
+    assert_eq!(result.added_count, 4);
+    assert_eq!(
+        zip_entry_names(&output),
+        vec![
+            "many/",
+            "many/a.txt",
+            "many/empty/",
+            "many/sub/",
+            "many/sub/b.txt",
+            "many/sub/c.txt",
+            "z.txt",
+        ]
+    );
+    assert_eq!(read_entry(&output, "many/a.txt", None).unwrap(), b"alpha");
+    assert_eq!(
+        read_entry(&output, "many/sub/b.txt", None).unwrap(),
+        b"beta"
+    );
+    assert_eq!(
+        read_entry(&output, "many/sub/c.txt", None).unwrap(),
+        b"gamma"
+    );
+    assert_eq!(read_entry(&output, "z.txt", None).unwrap(), b"omega");
+
+    let dest = dir.join("extracted");
+    let extracted =
+        extract_archive(&extract_request(&output, &dest, None), &cancel, |_| {}).unwrap();
+    assert_eq!(extracted.status, ExtractStatus::Completed);
+    assert_eq!(fs::read(dest.join("many/a.txt")).unwrap(), b"alpha");
+    assert_eq!(fs::read(dest.join("many/sub/b.txt")).unwrap(), b"beta");
+    assert_eq!(fs::read(dest.join("many/sub/c.txt")).unwrap(), b"gamma");
+    assert_eq!(fs::read(dest.join("z.txt")).unwrap(), b"omega");
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn creates_and_extracts_large_files_in_chunks() {
+    let dir = temp_dir("large");
+    let folder = dir.join("bundle");
+    let big_one = pattern_bytes(3 * 1024 * 1024 + 777, 0x1111);
+    let big_two = pattern_bytes(2 * 1024 * 1024 + 13, 0x9999);
+    write_file(&folder.join("big.bin"), &big_one);
+    write_file(&folder.join("sub").join("second.bin"), &big_two);
+    write_file(&folder.join("note.txt"), b"small note");
+    let output = dir.join("large.zip");
+    let cancel = AtomicBool::new(false);
+
+    let result = create_zip_with_conflict(
+        &request("job-large", &output, &[&folder], None),
+        &cancel,
+        |_| {},
+        |_| panic!("no conflict expected"),
+    )
+    .unwrap();
+    assert_eq!(result.status, CreateStatus::Completed);
+    assert_eq!(result.added_count, 3);
+    assert_eq!(
+        zip_entry_names(&output),
+        vec![
+            "bundle/",
+            "bundle/big.bin",
+            "bundle/note.txt",
+            "bundle/sub/",
+            "bundle/sub/second.bin",
+        ]
+    );
+    assert_eq!(
+        read_entry(&output, "bundle/big.bin", None).unwrap(),
+        big_one
+    );
+    assert_eq!(
+        read_entry(&output, "bundle/note.txt", None).unwrap(),
+        b"small note"
+    );
+    assert_eq!(
+        read_entry(&output, "bundle/sub/second.bin", None).unwrap(),
+        big_two
+    );
+
+    let dest = dir.join("extracted");
+    let extracted =
+        extract_archive(&extract_request(&output, &dest, None), &cancel, |_| {}).unwrap();
+    assert_eq!(extracted.status, ExtractStatus::Completed);
+    assert_eq!(fs::read(dest.join("bundle/big.bin")).unwrap(), big_one);
+    assert_eq!(
+        fs::read(dest.join("bundle/note.txt")).unwrap(),
+        b"small note"
+    );
+    assert_eq!(
+        fs::read(dest.join("bundle/sub/second.bin")).unwrap(),
+        big_two
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn creates_and_extracts_a_single_large_file_as_one_stream() {
+    let dir = temp_dir("single-large");
+    let source = dir.join("movie.bin");
+    let data = pattern_bytes(2 * 1024 * 1024 + 99, 0xabcd);
+    write_file(&source, &data);
+    let output = dir.join("movie.zip");
+    let cancel = AtomicBool::new(false);
+
+    let result = create_zip_with_conflict(
+        &request("job-single-large", &output, &[&source], None),
+        &cancel,
+        |_| {},
+        |_| panic!("no conflict expected"),
+    )
+    .unwrap();
+    assert_eq!(result.status, CreateStatus::Completed);
+    assert_eq!(result.added_count, 1);
+    assert_eq!(zip_entry_names(&output), vec!["movie.bin"]);
+    assert_eq!(read_entry(&output, "movie.bin", None).unwrap(), data);
+
+    let dest = dir.join("extracted");
+    let extracted =
+        extract_archive(&extract_request(&output, &dest, None), &cancel, |_| {}).unwrap();
+    assert_eq!(extracted.status, ExtractStatus::Completed);
+    assert_eq!(fs::read(dest.join("movie.bin")).unwrap(), data);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn creates_a_password_protected_zip_with_multiple_files_and_order() {
+    let dir = temp_dir("password-multi");
+    let folder = dir.join("vault");
+    let big = pattern_bytes(1536 * 1024 + 31, 0x4242);
+    write_file(&folder.join("first.txt"), b"first secret");
+    write_file(&folder.join("big.bin"), &big);
+    fs::create_dir_all(folder.join("empty")).unwrap();
+    write_file(&folder.join("last.txt"), b"last secret");
+    let output = dir.join("vault.zip");
+    let cancel = AtomicBool::new(false);
+
+    let result = create_zip_with_conflict(
+        &request("job-vault", &output, &[&folder], Some("open-sesame")),
+        &cancel,
+        |_| {},
+        |_| panic!("no conflict expected"),
+    )
+    .unwrap();
+    assert_eq!(result.status, CreateStatus::Completed);
+    assert_eq!(result.added_count, 3);
+    assert_eq!(
+        zip_entry_names(&output),
+        vec![
+            "vault/",
+            "vault/big.bin",
+            "vault/empty/",
+            "vault/first.txt",
+            "vault/last.txt",
+        ]
+    );
+
+    let wrong = list_archive_entries(&output, Some("wrong")).unwrap_err();
+    assert_eq!(wrong.code, ErrorCode::WrongPassword);
+    let opened = list_archive_entries(&output, Some("open-sesame")).unwrap();
+    assert!(!opened.password_required);
+    assert_eq!(opened.entries.len(), 5);
+    let files: Vec<&str> = opened
+        .entries
+        .iter()
+        .filter(|entry| !entry.is_dir)
+        .map(|entry| entry.path.as_str())
+        .collect();
+    assert_eq!(
+        files,
+        vec!["vault/big.bin", "vault/first.txt", "vault/last.txt"]
+    );
+    assert_eq!(
+        read_entry(&output, "vault/big.bin", Some("open-sesame")).unwrap(),
+        big
+    );
+    assert_eq!(
+        read_entry(&output, "vault/first.txt", Some("open-sesame")).unwrap(),
+        b"first secret"
+    );
+    assert_eq!(
+        read_entry(&output, "vault/last.txt", Some("open-sesame")).unwrap(),
+        b"last secret"
+    );
+
+    let dest = dir.join("extracted");
+    let extracted = extract_archive(
+        &extract_request(&output, &dest, Some("open-sesame")),
+        &cancel,
+        |_| {},
+    )
+    .unwrap();
+    assert_eq!(extracted.status, ExtractStatus::Completed);
+    assert_eq!(fs::read(dest.join("vault/big.bin")).unwrap(), big);
+    assert_eq!(
+        fs::read(dest.join("vault/first.txt")).unwrap(),
+        b"first secret"
+    );
+    assert_eq!(
+        fs::read(dest.join("vault/last.txt")).unwrap(),
+        b"last secret"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn cancelling_parallel_compression_leaves_no_partial_or_spool_files() {
+    let dir = temp_dir("cancel-parallel");
+    let folder = dir.join("big");
+    for index in 0..5u64 {
+        let data = pattern_bytes(2 * 1024 * 1024 + index as usize, 0x1000 + index);
+        write_file(&folder.join(format!("part-{index}.bin")), &data);
+    }
+    let output = dir.join("big.zip");
+    write_file(&output, b"existing archive");
+    let cancel = AtomicBool::new(false);
+
+    let result = create_zip_with_conflict(
+        &request("job-cancel-parallel", &output, &[&folder], None),
+        &cancel,
+        |update| {
+            if update.completed == 1 {
+                cancel.store(true, Ordering::SeqCst);
+            }
+        },
+        |_| {
+            Ok(ConflictResolution {
+                action: ConflictAction::Overwrite,
+                apply_all: false,
+            })
+        },
+    )
+    .unwrap();
+
+    assert_eq!(result.status, CreateStatus::Cancelled);
+    assert_eq!(result.added_count, 0);
+    assert_eq!(fs::read(&output).unwrap(), b"existing archive");
+    let mut leftover: Vec<String> = fs::read_dir(&dir)
+        .unwrap()
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .collect();
+    leftover.sort();
+    assert_eq!(leftover, vec!["big".to_string(), "big.zip".to_string()]);
 
     let _ = fs::remove_dir_all(&dir);
 }

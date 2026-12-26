@@ -10,6 +10,7 @@ pub mod settings;
 pub mod split;
 pub mod update;
 pub mod windows_integration;
+pub mod workers;
 
 use crate::launch::{
     handle_launch, parse_launch_args, CreateZipBatch, LaunchQueue, ProgressRegistry,
