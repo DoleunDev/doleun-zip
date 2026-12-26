@@ -3,6 +3,7 @@ import {
   finalZipFileName,
   isInvalidZipFileName,
   revealTargetForOutput,
+  validateZipDialogInput,
   zipDialogTargetForInfos,
 } from './zipTarget';
 
@@ -45,6 +46,22 @@ describe('ZIP dialog target', () => {
     expect(isInvalidZipFileName('bad:name')).toBe(true);
     expect(isInvalidZipFileName('con')).toBe(true);
     expect(isInvalidZipFileName('만화 (1).zip')).toBe(false);
+  });
+
+  it('validates the ZIP name and matching passwords before creating a request', () => {
+    expect(validateZipDialogInput('', '', '')).toEqual({
+      ok: false,
+      error: '압축 파일 이름을 입력해 주세요.',
+    });
+    expect(validateZipDialogInput('bad:name', '', '')).toEqual({
+      ok: false,
+      error: '사용할 수 없는 문자가 있거나 올바르지 않은 이름입니다.',
+    });
+    expect(validateZipDialogInput('새이름', 'a', 'b')).toEqual({
+      ok: false,
+      error: '비밀번호가 일치하지 않습니다.',
+    });
+    expect(validateZipDialogInput('새이름', 'a', 'a')).toEqual({ ok: true, finalName: '새이름.zip' });
   });
 
   it('reveals the folder that contains the created ZIP file', () => {

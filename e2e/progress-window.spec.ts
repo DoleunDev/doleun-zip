@@ -437,7 +437,7 @@ test('진행 창마다 오류와 작업 완료 동작을 독립적으로 처리�
   await expect(page.getByRole('heading', { name: '풀기 중단됨' })).toBeVisible();
 });
 
-test('진행 창 안에서 ZIP 이름과 비밀번호를 확인한 뒤 압축하고 완료 결과를 남긴다', async ({
+test('진행 창 안에서 ZIP 이름과 비밀번호를 확인한 뒤 압축하기를 마치고 완료 결과를 남긴다', async ({
   page,
 }) => {
   await page.setViewportSize({ width: 400, height: 180 });
@@ -506,7 +506,7 @@ test('진행 창 안에서 ZIP 이름과 비밀번호를 확인한 뒤 압축하
   await expect.poll(() => fakeFlag(page, '__DOLEUN_FAKE_CLOSED__')).toBe(true);
 });
 
-test('진행 창의 ZIP 이름 대화상자에서 Esc를 누르면 압축을 시작하지 않고 대화상자를 닫는다', async ({
+test('진행 창의 ZIP 이름 대화상자에서 Esc를 누르면 압축하기를 시작하지 않고 대화상자를 닫는다', async ({
   page,
 }) => {
   await openProgressWindow(page, { folders: [FOLDER] }, 'create_zip', FOLDER);
@@ -523,7 +523,7 @@ test('진행 창의 ZIP 이름 대화상자에서 Esc를 누르면 압축을 시
   expect(await fakeFlag(page, '__DOLEUN_FAKE_CLOSED__')).toBeUndefined();
 });
 
-test('진행 창에서 ZIP 압축을 취소하면 이미 만든 파일 없이 중단 결과를 보여 준다', async ({
+test('진행 창에서 ZIP 압축하기를 취소하면 이미 만든 파일 없이 중단 결과를 보여 준다', async ({
   page,
 }) => {
   await openProgressWindow(
@@ -582,7 +582,7 @@ test('진행 창에서 같은 이름의 ZIP이 있으면 이름 바꿔 저장이
   await expect(second.getByText(`위치: ${ZIP_OUTPUT}`)).toBeVisible();
 });
 
-test('진행 창의 ZIP 이름 충돌 대화상자에서 Esc를 누르면 압축을 취소한다', async ({ page }) => {
+test('진행 창의 ZIP 이름 충돌 대화상자에서 Esc를 누르면 압축하기를 취소한다', async ({ page }) => {
   await openProgressWindow(
     page,
     {
@@ -611,7 +611,7 @@ test('진행 창의 ZIP 이름 충돌 대화상자에서 Esc를 누르면 압축
   expect(await fakeFlag(page, '__DOLEUN_FAKE_CLOSED__')).toBeUndefined();
 });
 
-test('진행 창의 ZIP 압축도 작업 완료 동작을 따른다', async ({ page }) => {
+test('진행 창의 ZIP 압축하기도 작업 완료 동작을 따른다', async ({ page }) => {
   const config = {
     folders: [FOLDER],
     create: { fileCount: 1, delayMs: 10 },
@@ -645,7 +645,7 @@ test('진행 창의 ZIP 압축도 작업 완료 동작을 따른다', async ({ p
   expect(await fakeFlag(second, '__DOLEUN_FAKE_REVEALED__')).toBeUndefined();
 });
 
-test('진행 창의 ZIP 압축 오류는 창에 남고 닫을 수 있다', async ({ page }) => {
+test('진행 창의 ZIP 압축하기 오류는 창에 남고 닫을 수 있다', async ({ page }) => {
   await openProgressWindow(
     page,
     {

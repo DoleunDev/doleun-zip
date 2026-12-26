@@ -7,6 +7,7 @@ import {
   type ConflictPrompt,
   type CreateProgress,
   type CreateResult,
+  type CreateZipRequest,
   type ExtractProgress,
   type ExtractResult,
   type Gateway,
@@ -21,9 +22,8 @@ import {
 } from './format';
 import { Icon } from './Icon';
 import {
-  finalZipFileName,
-  isInvalidZipFileName,
   revealTargetForOutput,
+  validateZipDialogInput,
   zipDialogTargetForInfos,
   type ZipDialogTarget,
 } from './zipTarget';
@@ -91,6 +91,188 @@ function ProgressRequestError({ gateway }: { gateway: Gateway }) {
   );
 }
 
+interface ProgressSnapshot {
+  completed: number;
+  total: number;
+  currentEntry: string | null;
+}
+
+interface ProgressCardLabels {
+  progressTitle: string;
+  progressBarLabel: string;
+  progressSectionLabel: string;
+  resultSectionLabel: string;
+}
+
+function useProgressWindowEvents(
+  gateway: Gateway,
+  escapeHandlerRef: { current: () => void },
+  closeHandlerRef: { current: () => void | Promise<void> },
+) {
+  useEffect(() => {
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.key !== 'Escape') return;
+      event.preventDefault();
+      escapeHandlerRef.current();
+    }
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [escapeHandlerRef]);
+
+  useEffect(() => {
+    let cancelled = false;
+    let unlisten: (() => void) | null = null;
+    gateway
+      .onWindowCloseRequested(() => closeHandlerRef.current())
+      .then((off) => {
+        if (cancelled) off();
+        else unlisten = off;
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+      unlisten?.();
+    };
+  }, [gateway, closeHandlerRef]);
+}
+
+async function cancelJobAndClose(
+  closingRef: { current: boolean },
+  activeJobIdRef: { current: string | null },
+  activeRunRef: { current: Promise<void> | null },
+  cancelJob: (jobId: string) => Promise<void>,
+  closeWindow: () => Promise<void>,
+) {
+  if (closingRef.current) return;
+  closingRef.current = true;
+  const jobId = activeJobIdRef.current;
+  if (jobId !== null) {
+    let cancelRequested = false;
+    try {
+      await cancelJob(jobId);
+      cancelRequested = true;
+    } catch {
+      // 취소 요청이 실패해도 창은 닫는다.
+    }
+    const run = activeRunRef.current;
+    if (cancelRequested && run !== null) {
+      // 진행 중인 작업이 부분 파일 정리를 마칠 때까지 기다린 뒤 창을 닫는다.
+      try {
+        await run;
+      } catch {
+        // 오류 결과는 이미 화면에 반영되고, 창은 닫는다.
+      }
+    }
+  }
+  await closeWindow();
+}
+
+async function requestJobCancel(
+  jobId: string,
+  setCancelling: (cancelling: boolean) => void,
+  cancelJob: (jobId: string) => Promise<void>,
+) {
+  setCancelling(true);
+  try {
+    await cancelJob(jobId);
+  } catch {
+    setCancelling(false);
+  }
+}
+
+function ProgressRunningCard({
+  labels,
+  progress,
+  cancelling,
+  onCancel,
+}: {
+  labels: ProgressCardLabels;
+  progress: ProgressSnapshot | null;
+  cancelling: boolean;
+  onCancel: () => void;
+}) {
+  return (
+    <section className="status-card" aria-label={labels.progressSectionLabel}>
+      <h1>{labels.progressTitle}</h1>
+      <p className="progress-count">
+        {progress ? `${progress.completed} / ${progress.total}` : '준비 중…'}
+      </p>
+      {progress && (
+        <div
+          className="progress-bar"
+          role="progressbar"
+          aria-label={labels.progressBarLabel}
+          aria-valuemin={0}
+          aria-valuemax={progress.total}
+          aria-valuenow={progress.completed}
+        >
+          <span style={{ transform: progressScale(progress.completed, progress.total) }} />
+        </div>
+      )}
+      {progress?.currentEntry && <p className="progress-entry">{progress.currentEntry}</p>}
+      <button
+        type="button"
+        className="secondary-button"
+        onClick={onCancel}
+        disabled={cancelling}
+      >
+        {cancelling ? '취소 중…' : '취소'}
+      </button>
+    </section>
+  );
+}
+
+function ProgressResultCard({
+  sectionLabel,
+  title,
+  message,
+  error,
+  revealError,
+  location,
+  showReveal,
+  onReveal,
+  onClose,
+}: {
+  sectionLabel: string;
+  title: string;
+  message: string;
+  error: string | null;
+  revealError: string | null;
+  location: string | null;
+  showReveal: boolean;
+  onReveal: () => void;
+  onClose: () => void;
+}) {
+  return (
+    <section className="status-card" aria-label={sectionLabel}>
+      <h1>{title}</h1>
+      <p>{message}</p>
+      {error !== null && (
+        <p className="completion-error" role="alert">
+          {error}
+        </p>
+      )}
+      {revealError !== null && (
+        <p className="completion-error" role="alert">
+          {revealError}
+        </p>
+      )}
+      {location !== null && <p className="completion-destination">위치: {location}</p>}
+      <div className="status-actions">
+        {showReveal && (
+          <button type="button" className="primary-button" onClick={onReveal}>
+            <Icon icon={FolderOpen} />
+            폴더 열기
+          </button>
+        )}
+        <button type="button" className="secondary-button" onClick={onClose}>
+          닫기
+        </button>
+      </div>
+    </section>
+  );
+}
+
 export function ProgressWindow(props: ProgressWindowProps) {
   if (props.request === null) {
     return <ProgressRequestError gateway={props.gateway} />;
@@ -153,28 +335,13 @@ function ExtractionProgressRunner({
   }
 
   async function cancelAndClose() {
-    if (closingRef.current) return;
-    closingRef.current = true;
-    const jobId = activeJobIdRef.current;
-    if (jobId !== null) {
-      let cancelRequested = false;
-      try {
-        await gateway.cancelExtract(jobId);
-        cancelRequested = true;
-      } catch {
-        // 취소 요청이 실패해도 창은 닫는다.
-      }
-      const run = activeRunRef.current;
-      if (cancelRequested && run !== null) {
-        // 진행 중인 풀기가 부분 파일 정리를 마칠 때까지 기다린 뒤 창을 닫는다.
-        try {
-          await run;
-        } catch {
-          // 오류 결과는 이미 화면에 반영되고, 창은 닫는다.
-        }
-      }
-    }
-    await closeWindow();
+    await cancelJobAndClose(
+      closingRef,
+      activeJobIdRef,
+      activeRunRef,
+      (jobId) => gateway.cancelExtract(jobId),
+      closeWindow,
+    );
   }
 
   async function runExtraction(password: string | null) {
@@ -286,12 +453,7 @@ function ExtractionProgressRunner({
   async function handleCancel() {
     const jobId = activeJobIdRef.current;
     if (jobId === null || cancelling) return;
-    setCancelling(true);
-    try {
-      await gateway.cancelExtract(jobId);
-    } catch {
-      setCancelling(false);
-    }
+    await requestJobCancel(jobId, setCancelling, (id) => gateway.cancelExtract(id));
   }
 
   function cancelPasswordDialog() {
@@ -327,31 +489,7 @@ function ExtractionProgressRunner({
 
   closeHandlerRef.current = () => cancelAndClose();
 
-  useEffect(() => {
-    function handleKeyDown(event: KeyboardEvent) {
-      if (event.key !== 'Escape') return;
-      event.preventDefault();
-      escapeHandlerRef.current();
-    }
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, []);
-
-  useEffect(() => {
-    let cancelled = false;
-    let unlisten: (() => void) | null = null;
-    gateway
-      .onWindowCloseRequested(() => closeHandlerRef.current())
-      .then((off) => {
-        if (cancelled) off();
-        else unlisten = off;
-      })
-      .catch(() => undefined);
-    return () => {
-      cancelled = true;
-      unlisten?.();
-    };
-  }, [gateway]);
+  useProgressWindowEvents(gateway, escapeHandlerRef, closeHandlerRef);
 
   async function handleResolveConflict(action: ConflictAction) {
     const jobId = activeJobIdRef.current;
@@ -394,69 +532,38 @@ function ExtractionProgressRunner({
 
   const resultTitle =
     result?.status === 'completed' ? labels.completedTitle : labels.stoppedTitle;
+  const resultMessage = !result
+    ? ''
+    : result.status === 'completed'
+      ? `${result.extractedCount}개 항목을 풀었습니다.`
+      : result.status === 'cancelled'
+        ? `중단됨: 이미 ${result.extractedCount}개 풀림`
+        : '풀기를 완료하지 못했습니다.';
+  const resultError =
+    result?.status === 'failed' && result.error ? result.error.message : null;
 
   return (
     <div className="progress-window">
       <main className="progress-window-body">
         {phase === 'running' ? (
-          <section className="status-card" aria-label={labels.progressSectionLabel}>
-            <h1>{labels.progressTitle}</h1>
-            <p className="progress-count">
-              {progress ? `${progress.completed} / ${progress.total}` : '준비 중…'}
-            </p>
-            {progress && (
-              <div
-                className="progress-bar"
-                role="progressbar"
-                aria-label={labels.progressBarLabel}
-                aria-valuemin={0}
-                aria-valuemax={progress.total}
-                aria-valuenow={progress.completed}
-              >
-                <span style={{ transform: progressScale(progress.completed, progress.total) }} />
-              </div>
-            )}
-            {progress?.currentEntry && <p className="progress-entry">{progress.currentEntry}</p>}
-            <button
-              type="button"
-              className="secondary-button"
-              onClick={() => void handleCancel()}
-              disabled={cancelling}
-            >
-              {cancelling ? '취소 중…' : '취소'}
-            </button>
-          </section>
+          <ProgressRunningCard
+            labels={labels}
+            progress={progress}
+            cancelling={cancelling}
+            onCancel={() => void handleCancel()}
+          />
         ) : result !== null ? (
-          <section className="status-card" aria-label={labels.resultSectionLabel}>
-            <h1>{resultTitle}</h1>
-            {result.status === 'completed' ? (
-              <p>{result.extractedCount}개 항목을 풀었습니다.</p>
-            ) : result.status === 'cancelled' ? (
-              <p>중단됨: 이미 {result.extractedCount}개 풀림</p>
-            ) : (
-              <p>풀기를 완료하지 못했습니다.</p>
-            )}
-            {result.status === 'failed' && result.error && (
-              <p className="completion-error" role="alert">
-                {result.error.message}
-              </p>
-            )}
-            {revealError !== null && (
-              <p className="completion-error" role="alert">
-                {revealError}
-              </p>
-            )}
-            <p className="completion-destination">위치: {result.destination}</p>
-            <div className="status-actions">
-              <button type="button" className="primary-button" onClick={() => void handleReveal()}>
-                <Icon icon={FolderOpen} />
-                폴더 열기
-              </button>
-              <button type="button" className="secondary-button" onClick={() => void closeWindow()}>
-                닫기
-              </button>
-            </div>
-          </section>
+          <ProgressResultCard
+            sectionLabel={labels.resultSectionLabel}
+            title={resultTitle}
+            message={resultMessage}
+            error={resultError}
+            revealError={revealError}
+            location={result.destination}
+            showReveal
+            onReveal={() => void handleReveal()}
+            onClose={() => void closeWindow()}
+          />
         ) : null}
       </main>
 
@@ -564,19 +671,17 @@ function ExtractionProgressRunner({
   );
 }
 
-function createLabels() {
-  return {
-    progressTitle: '압축하기 진행 중',
-    progressBarLabel: '압축하기 진행률',
-    progressSectionLabel: '압축하기 진행',
-    resultSectionLabel: '압축하기 결과',
-    completedTitle: '압축하기 완료',
-    stoppedTitle: '압축하기 중단됨',
-  };
-}
+const CREATE_LABELS = {
+  progressTitle: '압축하기 진행 중',
+  progressBarLabel: '압축하기 진행률',
+  progressSectionLabel: '압축하기 진행',
+  resultSectionLabel: '압축하기 결과',
+  completedTitle: '압축하기 완료',
+  stoppedTitle: '압축하기 중단됨',
+};
 
 function CreateProgressRunner({ gateway, request, settings }: ProgressWindowRunnerProps) {
-  const labels = createLabels();
+  const labels = CREATE_LABELS;
 
   const [phase, setPhase] = useState<'setup' | 'running' | 'result'>('setup');
   const [draft, setDraft] = useState<ZipDialogTarget | null>(null);
@@ -607,27 +712,13 @@ function CreateProgressRunner({ gateway, request, settings }: ProgressWindowRunn
   }
 
   async function cancelAndClose() {
-    if (closingRef.current) return;
-    closingRef.current = true;
-    const jobId = activeJobIdRef.current;
-    if (jobId !== null) {
-      let cancelRequested = false;
-      try {
-        await gateway.cancelCreate(jobId);
-        cancelRequested = true;
-      } catch {
-        // 취소 요청이 실패해도 창은 닫는다.
-      }
-      const run = activeRunRef.current;
-      if (cancelRequested && run !== null) {
-        try {
-          await run;
-        } catch {
-          // 오류 결과는 이미 화면에 반영되고, 창은 닫는다.
-        }
-      }
-    }
-    await closeWindow();
+    await cancelJobAndClose(
+      closingRef,
+      activeJobIdRef,
+      activeRunRef,
+      (jobId) => gateway.cancelCreate(jobId),
+      closeWindow,
+    );
   }
 
   useEffect(() => {
@@ -669,12 +760,7 @@ function CreateProgressRunner({ gateway, request, settings }: ProgressWindowRunn
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  async function runCreate(createRequest: {
-    jobId: string;
-    outputPath: string;
-    sources: string[];
-    password: string | null;
-  }) {
+  async function runCreate(createRequest: CreateZipRequest) {
     const jobId = createRequest.jobId;
     activeJobIdRef.current = jobId;
     setPhase('running');
@@ -739,12 +825,7 @@ function CreateProgressRunner({ gateway, request, settings }: ProgressWindowRunn
     }
   }
 
-  function startCreate(createRequest: {
-    jobId: string;
-    outputPath: string;
-    sources: string[];
-    password: string | null;
-  }) {
+  function startCreate(createRequest: CreateZipRequest) {
     const run = runCreate(createRequest);
     activeRunRef.current = run;
     const clear = () => {
@@ -756,12 +837,7 @@ function CreateProgressRunner({ gateway, request, settings }: ProgressWindowRunn
   async function handleCancel() {
     const jobId = activeJobIdRef.current;
     if (jobId === null || cancelling) return;
-    setCancelling(true);
-    try {
-      await gateway.cancelCreate(jobId);
-    } catch {
-      setCancelling(false);
-    }
+    await requestJobCancel(jobId, setCancelling, (id) => gateway.cancelCreate(id));
   }
 
   function cancelZipDialog() {
@@ -795,51 +871,18 @@ function CreateProgressRunner({ gateway, request, settings }: ProgressWindowRunn
 
   closeHandlerRef.current = () => cancelAndClose();
 
-  useEffect(() => {
-    function handleKeyDown(event: KeyboardEvent) {
-      if (event.key !== 'Escape') return;
-      event.preventDefault();
-      escapeHandlerRef.current();
-    }
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, []);
-
-  useEffect(() => {
-    let cancelled = false;
-    let unlisten: (() => void) | null = null;
-    gateway
-      .onWindowCloseRequested(() => closeHandlerRef.current())
-      .then((off) => {
-        if (cancelled) off();
-        else unlisten = off;
-      })
-      .catch(() => undefined);
-    return () => {
-      cancelled = true;
-      unlisten?.();
-    };
-  }, [gateway]);
+  useProgressWindowEvents(gateway, escapeHandlerRef, closeHandlerRef);
 
   function handleZipSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!draft) return;
-    const trimmedName = zipName.trim();
-    if (trimmedName.length === 0) {
-      setZipError('압축 파일 이름을 입력해 주세요.');
+    const validation = validateZipDialogInput(zipName, zipPassword, zipPasswordConfirm);
+    if (!validation.ok) {
+      setZipError(validation.error);
       return;
     }
-    if (isInvalidZipFileName(trimmedName)) {
-      setZipError('사용할 수 없는 문자가 있거나 올바르지 않은 이름입니다.');
-      return;
-    }
-    const finalName = finalZipFileName(trimmedName);
-    if (zipPassword !== zipPasswordConfirm) {
-      setZipError('비밀번호가 일치하지 않습니다.');
-      return;
-    }
-    const outputPath = joinPath(draft.parentDir, finalName);
-    const createRequest = {
+    const outputPath = joinPath(draft.parentDir, validation.finalName);
+    const createRequest: CreateZipRequest = {
       jobId: createJobId(),
       outputPath,
       sources: [...draft.sources],
@@ -876,77 +919,38 @@ function CreateProgressRunner({ gateway, request, settings }: ProgressWindowRunn
 
   const resultTitle =
     result?.status === 'completed' ? labels.completedTitle : labels.stoppedTitle;
+  const resultMessage = !result
+    ? ''
+    : result.status === 'completed'
+      ? `${result.addedCount}개 항목을 압축했습니다.`
+      : result.status === 'cancelled'
+        ? '중단됨: ZIP 파일이 저장되지 않았습니다.'
+        : '압축하기를 완료하지 못했습니다.';
+  const resultError =
+    result?.status === 'failed' && result.error ? result.error.message : null;
 
   return (
     <div className="progress-window">
       <main className="progress-window-body">
         {phase === 'running' ? (
-          <section className="status-card" aria-label={labels.progressSectionLabel}>
-            <h1>{labels.progressTitle}</h1>
-            <p className="progress-count">
-              {progress ? `${progress.completed} / ${progress.total}` : '준비 중…'}
-            </p>
-            {progress && (
-              <div
-                className="progress-bar"
-                role="progressbar"
-                aria-label={labels.progressBarLabel}
-                aria-valuemin={0}
-                aria-valuemax={progress.total}
-                aria-valuenow={progress.completed}
-              >
-                <span style={{ transform: progressScale(progress.completed, progress.total) }} />
-              </div>
-            )}
-            {progress?.currentEntry && <p className="progress-entry">{progress.currentEntry}</p>}
-            <button
-              type="button"
-              className="secondary-button"
-              onClick={() => void handleCancel()}
-              disabled={cancelling}
-            >
-              {cancelling ? '취소 중…' : '취소'}
-            </button>
-          </section>
+          <ProgressRunningCard
+            labels={labels}
+            progress={progress}
+            cancelling={cancelling}
+            onCancel={() => void handleCancel()}
+          />
         ) : phase === 'result' && result !== null ? (
-          <section className="status-card" aria-label={labels.resultSectionLabel}>
-            <h1>{resultTitle}</h1>
-            {result.status === 'completed' ? (
-              <p>{result.addedCount}개 항목을 압축했습니다.</p>
-            ) : result.status === 'cancelled' ? (
-              <p>중단됨: ZIP 파일이 저장되지 않았습니다.</p>
-            ) : (
-              <p>압축하기를 완료하지 못했습니다.</p>
-            )}
-            {result.status === 'failed' && result.error && (
-              <p className="completion-error" role="alert">
-                {result.error.message}
-              </p>
-            )}
-            {revealError !== null && (
-              <p className="completion-error" role="alert">
-                {revealError}
-              </p>
-            )}
-            {result.outputPath.length > 0 && (
-              <p className="completion-destination">위치: {result.outputPath}</p>
-            )}
-            <div className="status-actions">
-              {result.status === 'completed' && (
-                <button
-                  type="button"
-                  className="primary-button"
-                  onClick={() => void handleReveal()}
-                >
-                  <Icon icon={FolderOpen} />
-                  폴더 열기
-                </button>
-              )}
-              <button type="button" className="secondary-button" onClick={() => void closeWindow()}>
-                닫기
-              </button>
-            </div>
-          </section>
+          <ProgressResultCard
+            sectionLabel={labels.resultSectionLabel}
+            title={resultTitle}
+            message={resultMessage}
+            error={resultError}
+            revealError={revealError}
+            location={result.outputPath.length > 0 ? result.outputPath : null}
+            showReveal={result.status === 'completed'}
+            onReveal={() => void handleReveal()}
+            onClose={() => void closeWindow()}
+          />
         ) : null}
       </main>
 
@@ -1001,11 +1005,12 @@ function CreateProgressRunner({ gateway, request, settings }: ProgressWindowRunn
                   />
                 </div>
               </div>
-              <p className="zip-location">저장 위치: {draft.parentDir}</p>
-              {zipError !== null && (
+              {zipError !== null ? (
                 <p className="password-error" role="alert">
                   {zipError}
                 </p>
+              ) : (
+                <p className="zip-location">저장 위치: {draft.parentDir}</p>
               )}
               <div className="dialog-actions">
                 <button type="button" className="secondary-button" onClick={() => cancelZipDialog()}>

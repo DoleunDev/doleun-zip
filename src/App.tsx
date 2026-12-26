@@ -38,9 +38,8 @@ import {
   joinPath,
 } from './format';
 import {
-  finalZipFileName,
-  isInvalidZipFileName,
   revealTargetForOutput,
+  validateZipDialogInput,
   zipDialogTargetForInfos,
 } from './zipTarget';
 import { errorMessage, createJobId, isPasswordError, progressScale } from './extraction';
@@ -1375,21 +1374,12 @@ export function App({ gateway, initialSettings }: AppProps) {
   async function handleZipSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!zipDraft) return;
-    const trimmedName = zipName.trim();
-    if (trimmedName.length === 0) {
-      setZipError('압축 파일 이름을 입력해 주세요.');
+    const validation = validateZipDialogInput(zipName, zipPassword, zipPasswordConfirm);
+    if (!validation.ok) {
+      setZipError(validation.error);
       return;
     }
-    if (isInvalidZipFileName(trimmedName)) {
-      setZipError('사용할 수 없는 문자가 있거나 올바르지 않은 이름입니다.');
-      return;
-    }
-    const finalName = finalZipFileName(trimmedName);
-    if (zipPassword !== zipPasswordConfirm) {
-      setZipError('비밀번호가 일치하지 않습니다.');
-      return;
-    }
-    const outputPath = joinPath(zipDraft.parentDir, finalName);
+    const outputPath = joinPath(zipDraft.parentDir, validation.finalName);
     const request: CreateZipRequest = {
       jobId: createJobId(),
       outputPath,

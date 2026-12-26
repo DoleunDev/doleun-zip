@@ -6,9 +6,9 @@ use std::time::Duration;
 use doleun_zip_lib::commands::JobRegistry;
 use doleun_zip_lib::conflict::{ConflictAction, ConflictResolution};
 use doleun_zip_lib::launch::{
-    parse_launch_args, plan_launch, progress_window_positions, progress_window_spec, LaunchAction,
-    LaunchPlan, LaunchRequest, ProgressRegistry, WorkArea, PROGRESS_WINDOW_OUTER_HEIGHT,
-    PROGRESS_WINDOW_OUTER_WIDTH,
+    parse_launch_args, plan_launch, progress_window_positions, progress_window_spec,
+    CreateZipBatch, LaunchAction, LaunchPlan, LaunchRequest, ProgressRegistry, WorkArea,
+    PROGRESS_WINDOW_OUTER_HEIGHT, PROGRESS_WINDOW_OUTER_WIDTH,
 };
 
 fn args(items: &[&str]) -> Vec<String> {
@@ -104,6 +104,28 @@ fn create_zip_launch_opens_a_progress_window_for_a_single_path() {
             LaunchAction::CreateZip,
             &[r"C:\Users\tester\Downloads\만화"]
         )])
+    );
+}
+
+#[test]
+fn create_zip_requests_from_separate_launches_are_batched_into_one_request() {
+    let batch = CreateZipBatch::default();
+    assert!(batch.push(vec![r"C:\Users\tester\Downloads\첫".to_string()]));
+    assert!(!batch.push(vec![
+        r"C:\Users\tester\Downloads\둘".to_string(),
+        r"C:\users\tester\downloads\첫".to_string(),
+    ]));
+    assert_eq!(
+        batch.take(),
+        vec![
+            r"C:\Users\tester\Downloads\첫".to_string(),
+            r"C:\Users\tester\Downloads\둘".to_string()
+        ]
+    );
+    assert!(batch.push(vec![r"C:\Users\tester\Downloads\셋".to_string()]));
+    assert_eq!(
+        batch.take(),
+        vec![r"C:\Users\tester\Downloads\셋".to_string()]
     );
 }
 

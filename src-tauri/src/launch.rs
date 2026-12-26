@@ -1,6 +1,7 @@
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Mutex;
+use std::time::Duration;
 
 use serde::Serialize;
 use tauri::{Emitter, LogicalPosition, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
@@ -15,6 +16,7 @@ pub const PROGRESS_WINDOW_GAP: f64 = 8.0;
 pub const PROGRESS_WINDOW_OUTER_WIDTH: f64 = PROGRESS_WINDOW_WIDTH + 16.0;
 pub const PROGRESS_WINDOW_OUTER_HEIGHT: f64 = PROGRESS_WINDOW_HEIGHT + 48.0;
 const PROGRESS_WINDOW_OVERFLOW_OFFSET: f64 = 24.0;
+const CREATE_ZIP_BATCH_WAIT_MS: u64 = 400;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct WorkArea {
@@ -171,6 +173,50 @@ pub fn parse_launch_args(args: &[String]) -> Option<LaunchRequest> {
 pub enum LaunchPlan {
     Main(Option<LaunchRequest>),
     Progress(Vec<LaunchRequest>),
+}
+
+/// 탐색기에서 여러 항목을 골라 압축하기를 실행하면 항목마다 따로 실행 인자가 올 수 있다.
+/// 짧은 시간 안에 들어온 압축하기 경로를 모아 한 진행 창에서 하나의 ZIP으로 묶는다.
+#[derive(Default)]
+pub struct CreateZipBatch {
+    state: Mutex<CreateZipBatchState>,
+}
+
+#[derive(Default)]
+struct CreateZipBatchState {
+    pending: Vec<String>,
+    scheduled: bool,
+}
+
+impl CreateZipBatch {
+    /// 경로를 모으고, 이번 요청으로 모으기 작업을 새로 예약해야 하면 `true`를 돌려준다.
+    pub fn push(&self, paths: Vec<String>) -> bool {
+        if paths.is_empty() {
+            return false;
+        }
+        let Ok(mut state) = self.state.lock() else {
+            return false;
+        };
+        state.pending.extend(paths);
+        if state.scheduled {
+            return false;
+        }
+        state.scheduled = true;
+        true
+    }
+
+    pub fn take(&self) -> Vec<String> {
+        let Ok(mut state) = self.state.lock() else {
+            return Vec::new();
+        };
+        state.scheduled = false;
+        let pending = std::mem::take(&mut state.pending);
+        let mut seen = HashSet::new();
+        pending
+            .into_iter()
+            .filter(|path| seen.insert(path.to_lowercase()))
+            .collect()
+    }
 }
 
 /// 우클릭 풀기·압축하기 요청은 메인 창을 거치지 않고 진행 창 요청으로 나눈다.
@@ -405,20 +451,65 @@ fn show_main_window(app: &tauri::AppHandle, request: Option<LaunchRequest>) {
     }
 }
 
-/// 우클릭 풀기 요청은 진행 창만 열고, 그 외 요청은 메인 창을 열거나 기존 메인 창에 전달한다.
+fn open_progress_requests(
+    app: &tauri::AppHandle,
+    requests: Vec<LaunchRequest>,
+    fallback: Option<LaunchRequest>,
+) {
+    let mut opened = false;
+    for request in requests {
+        if open_progress_window(app, request).is_ok() {
+            opened = true;
+        }
+    }
+    if !opened {
+        show_main_window(app, fallback);
+    }
+}
+
+fn queue_create_zip(app: &tauri::AppHandle, paths: Vec<String>) {
+    let Some(batch) = app.try_state::<CreateZipBatch>() else {
+        let request = LaunchRequest {
+            action: LaunchAction::CreateZip,
+            paths,
+        };
+        open_progress_requests(app, vec![request.clone()], Some(request));
+        return;
+    };
+    if !batch.push(paths) {
+        return;
+    }
+    let app_handle = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(CREATE_ZIP_BATCH_WAIT_MS));
+        let handle = app_handle.clone();
+        let _ = app_handle.run_on_main_thread(move || {
+            let Some(batch) = handle.try_state::<CreateZipBatch>() else {
+                return;
+            };
+            let paths = batch.take();
+            if paths.is_empty() {
+                return;
+            }
+            let request = LaunchRequest {
+                action: LaunchAction::CreateZip,
+                paths,
+            };
+            open_progress_requests(&handle, vec![request.clone()], Some(request));
+        });
+    });
+}
+
+/// 우클릭 풀기·압축하기 요청은 진행 창만 열고, 그 외 요청은 메인 창을 열거나 기존 메인 창에 전달한다.
 pub fn handle_launch(app: &tauri::AppHandle, request: Option<LaunchRequest>) {
+    if let Some(current) = &request {
+        if current.action == LaunchAction::CreateZip {
+            queue_create_zip(app, current.paths.clone());
+            return;
+        }
+    }
     match plan_launch(request.clone()) {
         LaunchPlan::Main(request) => show_main_window(app, request),
-        LaunchPlan::Progress(requests) => {
-            let mut opened = false;
-            for request in requests {
-                if open_progress_window(app, request).is_ok() {
-                    opened = true;
-                }
-            }
-            if !opened {
-                show_main_window(app, request);
-            }
-        }
+        LaunchPlan::Progress(requests) => open_progress_requests(app, requests, request),
     }
 }

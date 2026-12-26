@@ -11,7 +11,9 @@ pub mod split;
 pub mod update;
 pub mod windows_integration;
 
-use crate::launch::{handle_launch, parse_launch_args, LaunchQueue, ProgressRegistry};
+use crate::launch::{
+    handle_launch, parse_launch_args, CreateZipBatch, LaunchQueue, ProgressRegistry,
+};
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -27,6 +29,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(LaunchQueue::default())
+        .manage(CreateZipBatch::default())
         .manage(commands::JobRegistry::default())
         .manage(ProgressRegistry::default())
         .setup(|app| {
