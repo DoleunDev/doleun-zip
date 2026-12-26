@@ -99,30 +99,20 @@ for (const extension of ['zip', '7z', 'rar'] as const) {
     await expect(viewer.getByRole('img', { name: 'cover.jpg' })).toBeVisible();
     await expect(viewer.getByRole('button', { name: '이전 이미지' })).toBeDisabled();
 
-    await expect(viewer.getByRole('button', { name: '높이 맞춤' })).toHaveAttribute(
-      'aria-pressed',
-      'true',
-    );
     await expect(viewer.getByRole('img', { name: 'cover.jpg' })).toHaveAttribute('data-fit', 'height');
-    await viewer.getByRole('button', { name: '폭 맞춤' }).click();
-    await expect(viewer.getByRole('button', { name: '폭 맞춤' })).toHaveAttribute(
-      'aria-pressed',
-      'true',
-    );
-    await expect(viewer.getByRole('img', { name: 'cover.jpg' })).toHaveAttribute(
-      'data-fit',
-      'width',
-    );
+    await expect(viewer.getByRole('button', { name: '높이 맞춤' })).toHaveCount(0);
 
-    await viewer.getByRole('button', { name: '전체화면' }).click();
-    await expect(viewer.getByRole('button', { name: '전체화면 종료' })).toBeVisible();
+    await page.keyboard.press('F11');
+    await expect(viewer).toHaveAttribute('data-fullscreen', 'true');
+    await page.keyboard.press('F11');
+    await expect(viewer).toHaveAttribute('data-fullscreen', 'false');
 
     const viewerOverflow = await page.evaluate(
       () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
     );
     expect(viewerOverflow).toBeLessThanOrEqual(0);
 
-    await viewer.getByRole('button', { name: '목록으로' }).click();
+    await page.keyboard.press('Escape');
     await expect(page.getByRole('region', { name: '내부 뷰어' })).toHaveCount(0);
     await expect(page.getByRole('heading', { name: `comic.${extension}` })).toBeVisible();
     await expect(page.getByRole('button', { name: 'note.txt' })).toBeVisible();

@@ -33,72 +33,15 @@ async function setupFake(page: Page, extra: Record<string, unknown> = {}) {
   await page.goto('/');
 }
 
-async function openViewer(page: Page) {
+async function openViewer(page: Page, image = '1.png') {
   await page.getByRole('button', { name: '압축 파일 열기' }).click();
   await expect(page.getByRole('heading', { name: 'comic.zip' })).toBeVisible();
   await page.getByRole('button', { name: 'pages' }).dblclick();
-  await page.getByRole('button', { name: '1.png' }).dblclick();
+  await page.getByRole('button', { name: image }).dblclick();
   const viewer = page.getByRole('region', { name: '내부 뷰어' });
   await expect(viewer).toBeVisible();
   return viewer;
 }
-
-test('한 장·두 장·세로 스크롤 보기를 전환하고 페이지 표시와 읽던 위치가 일치한다', async ({
-  page,
-}) => {
-  await setupFake(page);
-  const viewer = await openViewer(page);
-
-  await expect(viewer.getByLabel('페이지 위치')).toHaveText('1 / 4');
-  await expect(viewer.getByRole('button', { name: '한 장 보기' })).toHaveAttribute(
-    'aria-pressed',
-    'true',
-  );
-
-  await viewer.getByRole('button', { name: '두 장 보기' }).click();
-  await expect(viewer.getByRole('button', { name: '두 장 보기' })).toHaveAttribute(
-    'aria-pressed',
-    'true',
-  );
-  await expect(viewer.getByLabel('페이지 위치')).toHaveText('1-2 / 4');
-  await expect(viewer.getByRole('img', { name: '1.png' })).toBeVisible();
-  await expect(viewer.getByRole('img', { name: '2.png' })).toBeVisible();
-
-  const firstBox = await viewer.getByRole('img', { name: '1.png' }).boundingBox();
-  const secondBox = await viewer.getByRole('img', { name: '2.png' }).boundingBox();
-  expect(firstBox).not.toBeNull();
-  expect(secondBox).not.toBeNull();
-  expect(firstBox!.x).toBeLessThan(secondBox!.x);
-
-  await viewer.getByRole('button', { name: '다음 이미지' }).click();
-  await expect(viewer.getByLabel('페이지 위치')).toHaveText('3-4 / 4');
-  await viewer.getByRole('button', { name: '이전 이미지' }).click();
-  await expect(viewer.getByLabel('페이지 위치')).toHaveText('1-2 / 4');
-
-  await viewer.getByRole('button', { name: '세로 스크롤' }).click();
-  await expect(viewer.getByRole('button', { name: '세로 스크롤' })).toHaveAttribute(
-    'aria-pressed',
-    'true',
-  );
-  await expect(viewer.getByLabel('페이지 위치')).toHaveText('1 / 4');
-
-  await viewer.getByRole('img', { name: '3.png' }).evaluate((element) => {
-    element.scrollIntoView({ block: 'start' });
-  });
-  await expect(viewer.getByLabel('페이지 위치')).toHaveText('3 / 4');
-
-  await viewer.getByRole('button', { name: '한 장 보기' }).click();
-  await expect(viewer.getByLabel('페이지 위치')).toHaveText('3 / 4');
-  await expect(viewer.getByRole('img', { name: '3.png' })).toBeVisible();
-
-  const overflow = await page.evaluate(
-    () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
-  );
-  expect(overflow).toBeLessThanOrEqual(0);
-
-  await viewer.getByRole('button', { name: '목록으로' }).click();
-  await expect(page.getByRole('button', { name: '이어서 보기 (3쪽)' })).toBeVisible();
-});
 
 test('두 장 보기 방향을 오른쪽→왼쪽으로 바꾸면 배치와 넘김 방향이 바뀌고 설정이 유지된다', async ({
   page,
@@ -107,6 +50,7 @@ test('두 장 보기 방향을 오른쪽→왼쪽으로 바꾸면 배치와 넘�
 
   await openSettingsFromMenu(page);
   await page.getByRole('tab', { name: '뷰어' }).click();
+  await page.getByRole('radio', { name: '두 장 보기' }).click();
   await page.getByRole('radio', { name: '오른쪽 → 왼쪽 (일본 만화)' }).click();
   await expect(page.getByRole('radio', { name: '오른쪽 → 왼쪽 (일본 만화)' })).toBeChecked();
 
@@ -114,11 +58,15 @@ test('두 장 보기 방향을 오른쪽→왼쪽으로 바꾸면 배치와 넘�
   await openSettingsFromMenu(page);
   await page.getByRole('tab', { name: '뷰어' }).click();
   await expect(page.getByRole('radio', { name: '오른쪽 → 왼쪽 (일본 만화)' })).toBeChecked();
+  await expect(page.getByRole('radio', { name: '두 장 보기' })).toBeChecked();
   await page.getByRole('button', { name: '뒤로' }).click();
 
   const viewer = await openViewer(page);
-  await viewer.getByRole('button', { name: '두 장 보기' }).click();
   await expect(viewer.getByLabel('페이지 위치')).toHaveText('1-2 / 4');
+  await expect(viewer.locator('.viewer-spread')).toHaveAttribute(
+    'data-direction',
+    'right_to_left',
+  );
 
   const firstBox = await viewer.getByRole('img', { name: '1.png' }).boundingBox();
   const secondBox = await viewer.getByRole('img', { name: '2.png' }).boundingBox();
@@ -140,10 +88,11 @@ test('두 장 보기 방향을 오른쪽→왼쪽으로 바꾸면 배치와 넘�
   await expect(viewer.getByLabel('페이지 위치')).toHaveText('1-2 / 4');
 });
 
-test('세로 스크롤로 바꾸는 중 이미지가 로딩되는 동안 스크롤 위치가 흔들려도 현재 페이지를 지킨다', async ({
+test('세로 스크롤로 여는 중 이미지가 로딩되는 동안 스크롤 위치가 흔들려도 현재 페이지를 지킨다', async ({
   page,
 }) => {
   await setupFake(page, {
+    settings: { defaultViewMode: 'vertical' },
     readDelays: {
       'pages/1.png': 500,
       'pages/2.png': 500,
@@ -156,7 +105,6 @@ test('세로 스크롤로 바꾸는 중 이미지가 로딩되는 동안 스크�
   const viewer = page.getByRole('region', { name: '내부 뷰어' });
   await expect(viewer.getByLabel('페이지 위치')).toHaveText('3 / 4');
 
-  await viewer.getByRole('button', { name: '세로 스크롤' }).click();
   await page.waitForTimeout(50);
   await page.evaluate(() => {
     const scroll = document.querySelector<HTMLElement>('.viewer-scroll')!;
@@ -182,6 +130,7 @@ test('세로 스크롤로 바꾸는 중 이미지가 로딩되는 동안 스크�
 
 test('이미지가 늦게 도착해도 세로 스크롤 위치가 1쪽으로 돌아가지 않는다', async ({ page }) => {
   await setupFake(page, {
+    settings: { defaultViewMode: 'vertical' },
     readDelays: {
       'pages/1.png': 150,
       'pages/2.png': 250,
@@ -194,7 +143,6 @@ test('이미지가 늦게 도착해도 세로 스크롤 위치가 1쪽으로 돌
   const viewer = page.getByRole('region', { name: '내부 뷰어' });
   await expect(viewer.getByLabel('페이지 위치')).toHaveText('3 / 4');
 
-  await viewer.getByRole('button', { name: '세로 스크롤' }).click();
   await page.waitForTimeout(500);
   await expect(viewer.getByLabel('페이지 위치')).toHaveText('3 / 4');
   await expect
@@ -202,15 +150,14 @@ test('이미지가 늦게 도착해도 세로 스크롤 위치가 1쪽으로 돌
     .toBeGreaterThan(0);
 });
 
-test('이미지를 3쪽에서 직접 연 뒤 세로 스크롤로 바꿔도 3쪽에 남는다', async ({ page }) => {
-  await setupFake(page);
+test('이미지를 3쪽에서 직접 연 뒤 세로 스크롤로 열어도 3쪽에 남는다', async ({ page }) => {
+  await setupFake(page, { settings: { defaultViewMode: 'vertical' } });
   await page.getByRole('button', { name: '압축 파일 열기' }).click();
   await page.getByRole('button', { name: 'pages' }).dblclick();
   await page.getByRole('button', { name: '3.png' }).dblclick();
   const viewer = page.getByRole('region', { name: '내부 뷰어' });
   await expect(viewer.getByLabel('페이지 위치')).toHaveText('3 / 4');
 
-  await viewer.getByRole('button', { name: '세로 스크롤' }).click();
   await expect
     .poll(() => viewer.locator('.viewer-scroll').evaluate((element) => element.scrollTop))
     .toBeGreaterThan(0);
@@ -224,54 +171,4 @@ test('이미지를 3쪽에서 직접 연 뒤 세로 스크롤로 바꿔도 3쪽�
       }),
     )
     .toBe(true);
-});
-
-test('세로 스크롤에서 다른 보기로 갔다가 다시 세로 스크롤로 돌아와도 위치를 유지한다', async ({
-  page,
-}) => {
-  await setupFake(page);
-  const viewer = await openViewer(page);
-  await viewer.getByRole('button', { name: '세로 스크롤' }).click();
-  await viewer.getByRole('img', { name: '3.png' }).evaluate((element) => {
-    element.scrollIntoView({ block: 'start' });
-  });
-  await expect(viewer.getByLabel('페이지 위치')).toHaveText('3 / 4');
-
-  await viewer.getByRole('button', { name: '한 장 보기' }).click();
-  await expect(viewer.getByLabel('페이지 위치')).toHaveText('3 / 4');
-  await viewer.getByRole('button', { name: '두 장 보기' }).click();
-  await expect(viewer.getByLabel('페이지 위치')).toHaveText('3-4 / 4');
-  await viewer.getByRole('button', { name: '한 장 보기' }).click();
-  await expect(viewer.getByLabel('페이지 위치')).toHaveText('3 / 4');
-
-  await viewer.getByRole('button', { name: '세로 스크롤' }).click();
-  await expect(viewer.getByLabel('페이지 위치')).toHaveText('3 / 4');
-  await expect
-    .poll(() => viewer.locator('.viewer-scroll').evaluate((element) => element.scrollTop))
-    .toBeGreaterThan(0);
-});
-
-test('세로 스크롤로 바꾸면 현재 페이지 위치를 유지한다', async ({ page }) => {
-  await setupFake(page);
-  const viewer = await openViewer(page);
-
-  await page.keyboard.press('ArrowRight');
-  await page.keyboard.press('ArrowRight');
-  await expect(viewer.getByLabel('페이지 위치')).toHaveText('3 / 4');
-
-  await viewer.getByRole('button', { name: '세로 스크롤' }).click();
-  await expect(viewer.getByLabel('페이지 위치')).toHaveText('3 / 4');
-  await expect
-    .poll(() => viewer.locator('.viewer-scroll').evaluate((element) => element.scrollTop))
-    .toBeGreaterThan(0);
-  await expect
-    .poll(() =>
-      viewer.getByRole('img', { name: '3.png' }).evaluate((element) => {
-        const rect = element.getBoundingClientRect();
-        const container = element.closest('.viewer-scroll')!.getBoundingClientRect();
-        return rect.top >= container.top - 2 && rect.top < container.bottom;
-      }),
-    )
-    .toBe(true);
-  await expect(viewer.getByLabel('페이지 위치')).toHaveText('3 / 4');
 });

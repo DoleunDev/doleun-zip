@@ -306,15 +306,14 @@ test('뷰어 기본 설정을 저장하면 다시 켜도 유지되고 다음에 
   await page.getByRole('button', { name: '1.jpg' }).dblclick();
   let viewer = page.getByRole('region', { name: '내부 뷰어' });
   await expect(viewer).toBeVisible();
-  await expect(viewer.getByRole('button', { name: '두 장 보기' })).toHaveAttribute(
-    'aria-pressed',
-    'true',
-  );
+  await expect(viewer.locator('.viewer-stage')).toHaveAttribute('data-mode', 'double');
   await expect(viewer.getByLabel('페이지 위치')).toHaveText('1-2 / 3');
   await expect(viewer.getByRole('img', { name: '1.jpg' })).toHaveAttribute('data-fit', 'width');
   await expect(viewer.getByRole('img', { name: '2.jpg' })).toHaveAttribute('data-fit', 'width');
-  await expect(viewer.getByRole('button', { name: '전체화면 종료' })).toBeVisible();
-  await viewer.getByRole('button', { name: '목록으로' }).click();
+  await expect
+    .poll(() => viewer.getAttribute('data-fullscreen'))
+    .toBe('true');
+  await page.keyboard.press('Escape');
   await expect(viewer).toHaveCount(0);
 
   await openSettingsFromMenu(page);
@@ -325,11 +324,7 @@ test('뷰어 기본 설정을 저장하면 다시 켜도 유지되고 다음에 
   await page.getByRole('button', { name: '뒤로' }).click();
   await page.getByRole('button', { name: '1.jpg' }).dblclick();
   viewer = page.getByRole('region', { name: '내부 뷰어' });
-  await expect(viewer.getByRole('button', { name: '세로 스크롤' })).toHaveAttribute(
-    'aria-pressed',
-    'true',
-  );
+  await expect(viewer).toHaveAttribute('data-fullscreen', 'false');
   await expect(viewer.getByLabel('페이지 위치')).toHaveText('1 / 3');
   await expect(viewer.locator('.viewer-stage')).toHaveAttribute('data-mode', 'vertical');
-  await expect(viewer.getByRole('button', { name: '전체화면' })).toBeVisible();
 });

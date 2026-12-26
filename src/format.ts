@@ -42,6 +42,14 @@ export function joinPath(directory: string, fileName: string): string {
   return `${directory}${separator}${fileName}`;
 }
 
+export function viewerFolderLabel(path: string): string {
+  const normalized = path.replace(/\\/g, '/');
+  const separator = normalized.lastIndexOf('/');
+  if (separator <= 0) return '루트';
+  const folder = normalized.slice(0, separator);
+  return folder.length > 0 ? folder : '루트';
+}
+
 export function fileStem(fileName: string): string {
   const lower = fileName.toLowerCase();
   if (lower.endsWith('.tar.gz')) return fileName.slice(0, -7);

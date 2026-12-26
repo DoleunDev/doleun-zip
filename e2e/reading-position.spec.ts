@@ -42,23 +42,27 @@ test('본 마지막 이미지 위치를 저장하고 이어서 보기 버튼과 
   await page.getByRole('button', { name: '2.png' }).dblclick();
   const viewer = page.getByRole('region', { name: '내부 뷰어' });
   await expect(viewer.getByLabel('페이지 위치')).toHaveText('2 / 3');
-  await viewer.getByRole('button', { name: '목록으로' }).click();
+  await page.keyboard.press('Escape');
+  await expect(viewer).toHaveCount(0);
 
   await expect(page.getByRole('button', { name: '이어서 보기 (2쪽)' })).toBeVisible();
 
   await page.getByRole('button', { name: '3.png' }).dblclick();
   await expect(viewer.getByLabel('페이지 위치')).toHaveText('3 / 3');
-  await viewer.getByRole('button', { name: '목록으로' }).click();
+  await page.keyboard.press('Escape');
+  await expect(viewer).toHaveCount(0);
   await expect(page.getByRole('button', { name: '이어서 보기 (3쪽)' })).toBeVisible();
 
   await page.getByRole('button', { name: '이어서 보기 (3쪽)' }).click();
   await expect(viewer.getByLabel('페이지 위치')).toHaveText('3 / 3');
   await expect(viewer.getByRole('img', { name: '3.png' })).toBeVisible();
-  await viewer.getByRole('button', { name: '목록으로' }).click();
+  await page.keyboard.press('Escape');
+  await expect(viewer).toHaveCount(0);
 
   await page.getByRole('button', { name: '1.png' }).dblclick();
   await expect(viewer.getByLabel('페이지 위치')).toHaveText('1 / 3');
-  await viewer.getByRole('button', { name: '목록으로' }).click();
+  await page.keyboard.press('Escape');
+  await expect(viewer).toHaveCount(0);
   await expect(page.getByRole('button', { name: '이어서 보기 (1쪽)' })).toBeVisible();
 
   await page.reload();

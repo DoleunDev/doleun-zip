@@ -36,7 +36,7 @@ const ORDERED_NAMES = [
   'z.png',
 ];
 
-async function setupFake(page: Page) {
+async function setupFake(page: Page, extra: Record<string, unknown> = {}) {
   await page.addInitScript(
     (value) => {
       (window as unknown as { __DOLEUN_FAKE__?: unknown }).__DOLEUN_FAKE__ = value;
@@ -44,6 +44,7 @@ async function setupFake(page: Page) {
     {
       pick: ARCHIVE_PATH,
       archives: { [ARCHIVE_PATH]: { entries, images } },
+      ...extra,
     },
   );
   await page.goto('/');
@@ -51,9 +52,7 @@ async function setupFake(page: Page) {
   await expect(page.getByRole('heading', { name: 'collection.zip' })).toBeVisible();
 }
 
-test('전체 이미지 순서로 폴더 경계를 넘어 넘기고 두 장 보기가 경계를 이어 짝짓는다', async ({
-  page,
-}) => {
+test('전체 이미지 순서로 폴더 경계를 넘어 넘긴다', async ({ page }) => {
   await setupFake(page);
   await page.getByRole('button', { name: 'vol2' }).dblclick();
   await page.getByRole('button', { name: '2.png' }).dblclick();
@@ -74,7 +73,17 @@ test('전체 이미지 순서로 폴더 경계를 넘어 넘기고 두 장 보�
   await page.keyboard.press('ArrowLeft');
   await expect(viewer.getByLabel('페이지 위치')).toHaveText('4 / 8');
 
-  await viewer.getByRole('button', { name: '두 장 보기' }).click();
+  await page.keyboard.press('Escape');
+  await expect(viewer).toHaveCount(0);
+});
+
+test('두 장 보기도 전체 이미지 순서로 폴더 경계를 이어 짝짓는다', async ({ page }) => {
+  await setupFake(page, { settings: { defaultViewMode: 'double' } });
+  await page.getByRole('button', { name: 'vol2' }).dblclick();
+  await page.getByRole('button', { name: '2.png' }).dblclick();
+
+  const viewer = page.getByRole('region', { name: '내부 뷰어' });
+  await expect(viewer).toBeVisible();
   await expect(viewer.getByLabel('페이지 위치')).toHaveText('3-4 / 8');
   await expect(viewer.getByRole('img', { name: '2.png' })).toBeVisible();
   await expect(viewer.getByRole('img', { name: '10.png' })).toBeVisible();
@@ -99,14 +108,13 @@ test('전체 이미지 순서로 폴더 경계를 넘어 넘기고 두 장 보�
 test('세로 스크롤은 모든 폴더의 이미지를 전체 이미지 순서로 보여 주고 위치를 계산한다', async ({
   page,
 }) => {
-  await setupFake(page);
+  await setupFake(page, { settings: { defaultViewMode: 'vertical' } });
   await page.getByRole('button', { name: 'vol2' }).dblclick();
   await page.getByRole('button', { name: '1.png' }).dblclick();
 
   const viewer = page.getByRole('region', { name: '내부 뷰어' });
+  await expect(viewer).toBeVisible();
   await expect(viewer.getByLabel('페이지 위치')).toHaveText('2 / 8');
-
-  await viewer.getByRole('button', { name: '세로 스크롤' }).click();
   await expect(viewer.locator('.viewer-stage')).toHaveAttribute('data-mode', 'vertical');
   await expect(viewer.locator('.viewer-scroll-page')).toHaveCount(8);
   await expect
@@ -128,9 +136,8 @@ test('세로 스크롤은 모든 폴더의 이미지를 전체 이미지 순서�
   });
   await expect(viewer.getByLabel('페이지 위치')).toHaveText('5 / 8');
 
-  await viewer.getByRole('button', { name: '한 장 보기' }).click();
-  await expect(viewer.getByLabel('페이지 위치')).toHaveText('5 / 8');
-  await expect(viewer.getByRole('img', { name: '1.png' })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(viewer).toHaveCount(0);
 });
 
 test('폴더 안 이미지 더블클릭·이어서 보기·읽던 위치가 전체 이미지 순서를 따른다', async ({
@@ -146,13 +153,15 @@ test('폴더 안 이미지 더블클릭·이어서 보기·읽던 위치가 전�
   await page.keyboard.press('ArrowRight');
   await expect(viewer.getByLabel('페이지 위치')).toHaveText('8 / 8');
   await expect(viewer.getByRole('img', { name: 'z.png' })).toBeVisible();
-  await viewer.getByRole('button', { name: '목록으로' }).click();
+  await page.keyboard.press('Escape');
+  await expect(viewer).toHaveCount(0);
 
   await expect(continueButton).toBeVisible();
   await continueButton.click();
   await expect(viewer.getByLabel('페이지 위치')).toHaveText('8 / 8');
   await expect(viewer.getByRole('img', { name: 'z.png' })).toBeVisible();
-  await viewer.getByRole('button', { name: '목록으로' }).click();
+  await page.keyboard.press('Escape');
+  await expect(viewer).toHaveCount(0);
 
   await page.reload();
   await page.getByRole('button', { name: '압축 파일 열기' }).click();

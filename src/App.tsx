@@ -283,6 +283,58 @@ export function App({ gateway, initialSettings }: AppProps) {
   }, [menuOpen]);
 
   useEffect(() => {
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.key === 'F11') {
+        event.preventDefault();
+        return;
+      }
+      if (event.key !== 'Escape') return;
+      if (event.defaultPrevented) return;
+      if (viewer !== null || menuOpen) return;
+      event.preventDefault();
+      if (passwordPrompt !== null) {
+        if (!passwordBusy) handlePasswordCancel();
+        return;
+      }
+      if (conflictPrompt !== null) {
+        setConflictPrompt(null);
+        setApplyToAll(false);
+        if (job !== null) {
+          setCancelling(true);
+          void gateway.cancelExtract(job.jobId).catch((caught) => {
+            setCancelling(false);
+            setError(errorMessage(caught, '취소하지 못했습니다.'));
+          });
+        }
+        return;
+      }
+      if (createConflictPrompt !== null) {
+        setCreateConflictPrompt(null);
+        void handleCancelCreate();
+        return;
+      }
+      if (eachConflictPrompt !== null) {
+        setEachConflictPrompt(null);
+        setEachApplyToAll(false);
+        void handleCancelEach();
+        return;
+      }
+      if (zipDraft !== null) {
+        closeZipDialog();
+        return;
+      }
+      if (screen === 'settings') {
+        setScreen('main');
+        return;
+      }
+      if (job !== null || createJob !== null || eachInProgress) return;
+      void gateway.closeWindow().catch(() => undefined);
+    }
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  });
+
+  useEffect(() => {
     if (settings.theme !== 'system' || typeof window.matchMedia !== 'function') return undefined;
     const media = window.matchMedia('(prefers-color-scheme: dark)');
     const handleChange = () => {

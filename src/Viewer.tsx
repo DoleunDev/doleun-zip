@@ -7,6 +7,7 @@ import type {
   ViewerMode,
 } from './contract';
 import { Icon } from './Icon';
+import { viewerFolderLabel } from './format';
 import { imageMimeType } from './images';
 
 export interface ViewerImage {
@@ -150,8 +151,8 @@ export function Viewer({
   topContent,
 }: ViewerProps) {
   const [index, setIndex] = useState(() => clampIndex(startIndex, images.length));
-  const [mode, setMode] = useState<ViewMode>(initialMode);
-  const [fitMode, setFitMode] = useState<FitMode>(initialFitMode);
+  const mode: ViewMode = initialMode;
+  const fitMode: FitMode = initialFitMode;
   const [fullscreen, setFullscreen] = useState(initialFullscreen);
   const containerRef = useRef<HTMLElement | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
@@ -160,6 +161,7 @@ export function Viewer({
   positionCallbackRef.current = onPositionChange;
   const verticalTargetRef = useRef<number | null>(null);
   const loadedPagesRef = useRef<Set<number>>(new Set());
+  const programmaticScrollTopRef = useRef<number | null>(null);
 
   useEffect(() => {
     if (!initialFullscreen) return;
@@ -191,16 +193,19 @@ export function Viewer({
     if (!target) return;
     const delta = target.getBoundingClientRect().top - container.getBoundingClientRect().top;
     container.scrollTop += delta;
+    programmaticScrollTopRef.current = container.scrollTop;
   }
 
   useEffect(() => {
     if (mode !== 'vertical') {
       verticalTargetRef.current = null;
       loadedPagesRef.current = new Set();
+      programmaticScrollTopRef.current = null;
       return;
     }
     verticalTargetRef.current = index;
     loadedPagesRef.current = new Set();
+    programmaticScrollTopRef.current = null;
     scrollVerticalTo(index);
     if (images.length === 0) {
       verticalTargetRef.current = null;
@@ -225,14 +230,6 @@ export function Viewer({
     }
   }
 
-  function changeMode(next: ViewMode) {
-    if (next === mode) return;
-    if (next === 'double') {
-      setIndex((value) => value - (value % 2));
-    }
-    setMode(next);
-  }
-
   function goPrevious() {
     setIndex((value) => {
       if (mode === 'double') {
@@ -253,8 +250,30 @@ export function Viewer({
     });
   }
 
+  async function closeViewer() {
+    if (document.fullscreenElement && typeof document.exitFullscreen === 'function') {
+      try {
+        await document.exitFullscreen();
+      } catch {
+        // 전체화면을 풀지 못해도 목록으로 돌아간다.
+      }
+    }
+    setFullscreen(false);
+    onClose();
+  }
+
   useEffect(() => {
     function handleKeyDown(event: KeyboardEvent) {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        void closeViewer();
+        return;
+      }
+      if (event.key === 'F11') {
+        event.preventDefault();
+        void toggleFullscreen();
+        return;
+      }
       if (mode === 'vertical') {
         clearVerticalTarget();
         return;
@@ -279,9 +298,17 @@ export function Viewer({
     const container = scrollRef.current;
     if (!container) return;
     if (verticalTargetRef.current !== null) return;
+    if (programmaticScrollTopRef.current !== null) {
+      const unchanged =
+        Math.abs(container.scrollTop - programmaticScrollTopRef.current) <= 1;
+      programmaticScrollTopRef.current = null;
+      if (unchanged) return;
+    }
     const pages = container.querySelectorAll<HTMLElement>('[data-page-index]');
     if (pages.length === 0) return;
-    const anchor = container.getBoundingClientRect().top + 1;
+    // 맨 아래 페이지는 스크롤이 끝까지 밀려 맨 위에 정확히 맞지 않을 수 있어
+    // 화면 위쪽 1/4 지점에 걸친 페이지를 현재 페이지로 본다.
+    const anchor = container.getBoundingClientRect().top + container.clientHeight * 0.25;
     let bestIndex = Number(pages[pages.length - 1].dataset.pageIndex ?? pages.length - 1);
     for (const page of pages) {
       const rect = page.getBoundingClientRect();
@@ -351,65 +378,18 @@ export function Viewer({
       ? spreadStart >= lastSpreadStart || images.length === 0
       : index === images.length - 1 || images.length === 0;
 
+  const statusImage = mode === 'double' ? (images[spreadStart] ?? current) : current;
+  const folderLabel = statusImage ? viewerFolderLabel(statusImage.path) : '루트';
+  const fileName = statusImage?.name ?? '';
+
   return (
-    <section ref={containerRef} className="viewer" aria-label="내부 뷰어">
+    <section
+      ref={containerRef}
+      className="viewer"
+      aria-label="내부 뷰어"
+      data-fullscreen={fullscreen ? 'true' : 'false'}
+    >
       {topContent ? <div className="viewer-top">{topContent}</div> : null}
-      <header className="viewer-bar">
-        <button type="button" className="topbar-action" onClick={onClose}>
-          목록으로
-        </button>
-        <div className="viewer-info">
-          <span className="viewer-page" aria-label="페이지 위치">
-            {pageLabel}
-          </span>
-          <span className="viewer-name">{current?.name}</span>
-        </div>
-        <div className="viewer-actions">
-          <button
-            type="button"
-            className="topbar-action"
-            aria-pressed={mode === 'single'}
-            onClick={() => changeMode('single')}
-          >
-            한 장 보기
-          </button>
-          <button
-            type="button"
-            className="topbar-action"
-            aria-pressed={mode === 'double'}
-            onClick={() => changeMode('double')}
-          >
-            두 장 보기
-          </button>
-          <button
-            type="button"
-            className="topbar-action"
-            aria-pressed={mode === 'vertical'}
-            onClick={() => changeMode('vertical')}
-          >
-            세로 스크롤
-          </button>
-          <button
-            type="button"
-            className="topbar-action"
-            aria-pressed={fitMode === 'width'}
-            onClick={() => setFitMode('width')}
-          >
-            폭 맞춤
-          </button>
-          <button
-            type="button"
-            className="topbar-action"
-            aria-pressed={fitMode === 'height'}
-            onClick={() => setFitMode('height')}
-          >
-            높이 맞춤
-          </button>
-          <button type="button" className="topbar-action" onClick={toggleFullscreen}>
-            {fullscreen ? '전체화면 종료' : '전체화면'}
-          </button>
-        </div>
-      </header>
 
       {mode === 'vertical' ? (
         <div className="viewer-stage" data-mode="vertical">
@@ -486,6 +466,22 @@ export function Viewer({
           </button>
         </div>
       )}
+
+      <footer className="viewer-status-bar" aria-label="뷰어 상태">
+        <div className="viewer-status-line">
+          <span className="viewer-folder">{folderLabel}</span>
+          <span className="viewer-sep" aria-hidden="true">
+            ·
+          </span>
+          <span className="viewer-page" aria-label="페이지 위치">
+            {pageLabel}
+          </span>
+          <span className="viewer-sep" aria-hidden="true">
+            ·
+          </span>
+          <span className="viewer-name">{fileName}</span>
+        </div>
+      </footer>
     </section>
   );
 }
