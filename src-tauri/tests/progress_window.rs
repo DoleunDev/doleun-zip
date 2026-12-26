@@ -77,6 +77,37 @@ fn extract_each_splits_multiple_archives_into_separate_progress_requests() {
 }
 
 #[test]
+fn create_zip_launch_opens_one_progress_window_with_all_selected_paths() {
+    let parsed = parse_launch_args(&args(&[
+        "--create-zip",
+        r"C:\Users\tester\Downloads\만화",
+        r"C:\Users\tester\Downloads\메모.txt",
+    ]));
+    assert_eq!(
+        plan_launch(parsed),
+        LaunchPlan::Progress(vec![request(
+            LaunchAction::CreateZip,
+            &[
+                r"C:\Users\tester\Downloads\만화",
+                r"C:\Users\tester\Downloads\메모.txt"
+            ]
+        )])
+    );
+}
+
+#[test]
+fn create_zip_launch_opens_a_progress_window_for_a_single_path() {
+    let parsed = parse_launch_args(&args(&["--create-zip", r"C:\Users\tester\Downloads\만화"]));
+    assert_eq!(
+        plan_launch(parsed),
+        LaunchPlan::Progress(vec![request(
+            LaunchAction::CreateZip,
+            &[r"C:\Users\tester\Downloads\만화"]
+        )])
+    );
+}
+
+#[test]
 fn regular_open_launch_stays_in_the_main_window() {
     let parsed = parse_launch_args(&args(&[r"C:\Users\tester\Downloads\만화.zip"]));
     assert_eq!(

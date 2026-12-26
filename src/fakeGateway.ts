@@ -621,7 +621,7 @@ export function createFakeGateway(config: FakeConfig = {}): Gateway {
     async getProgressRequest() {
       const params = new URLSearchParams(window.location.search);
       const action = params.get('progress');
-      if (action !== 'extract_here' && action !== 'extract_each') {
+      if (action !== 'extract_here' && action !== 'extract_each' && action !== 'create_zip') {
         return null;
       }
       const paths = params.getAll('path').filter((path) => path.length > 0);

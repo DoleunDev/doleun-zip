@@ -173,7 +173,8 @@ pub enum LaunchPlan {
     Progress(Vec<LaunchRequest>),
 }
 
-/// 우클릭 풀기 요청은 메인 창을 거치지 않고 압축 파일마다 진행 창 요청으로 나눈다.
+/// 우클릭 풀기·압축하기 요청은 메인 창을 거치지 않고 진행 창 요청으로 나눈다.
+/// 풀기는 압축 파일마다 창을 나누고, 압축하기는 선택한 항목을 한 창에서 묶는다.
 pub fn plan_launch(request: Option<LaunchRequest>) -> LaunchPlan {
     match request {
         Some(request) if is_progress_extract(request.action) => {
@@ -186,6 +187,9 @@ pub fn plan_launch(request: Option<LaunchRequest>) -> LaunchPlan {
                 })
                 .collect();
             LaunchPlan::Progress(requests)
+        }
+        Some(request) if request.action == LaunchAction::CreateZip => {
+            LaunchPlan::Progress(vec![request])
         }
         other => LaunchPlan::Main(other),
     }

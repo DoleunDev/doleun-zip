@@ -32,14 +32,17 @@ import {
 import {
   archiveDisplayName,
   defaultExtractDestination,
-  directoryName,
   extractHereDestination,
-  fileStem,
   formatSize,
   isArchiveName,
   joinPath,
-  parentFolderName,
 } from './format';
+import {
+  finalZipFileName,
+  isInvalidZipFileName,
+  revealTargetForOutput,
+  zipDialogTargetForInfos,
+} from './zipTarget';
 import { errorMessage, createJobId, isPasswordError, progressScale } from './extraction';
 import { listChildren, type FolderChild } from './folderView';
 import { collectAllImages } from './imageOrder';
@@ -163,32 +166,6 @@ function resolveContinueTarget(
   const startIndex = images.findIndex((image) => image.path.toLowerCase() === wanted);
   if (startIndex < 0) return null;
   return { images, startIndex, page: startIndex + 1 };
-}
-
-function revealTargetForOutput(outputPath: string): string {
-  const dir = directoryName(outputPath).replace(/[\\/]+$/, '');
-  return dir.length > 0 ? dir : outputPath;
-}
-
-const INVALID_FILE_NAME_CHARS = /[<>:"/\\|?*\u0000-\u001f]/;
-
-function safeZipStem(raw: string, fallback: string): string {
-  const cleaned = raw
-    .replace(/[<>:"/\\|?*\u0000-\u001f]/g, '')
-    .trim()
-    .replace(/[. ]+$/g, '');
-  return cleaned.length > 0 ? cleaned : fallback;
-}
-
-function isInvalidZipFileName(name: string): boolean {
-  return (
-    name.length === 0 ||
-    name === '.' ||
-    name === '..' ||
-    INVALID_FILE_NAME_CHARS.test(name) ||
-    /[. ]$/.test(name) ||
-    /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)/i.test(name)
-  );
 }
 
 export function App({ gateway, initialSettings }: AppProps) {
@@ -917,23 +894,6 @@ export function App({ gateway, initialSettings }: AppProps) {
     setEachView(null);
   }
 
-  function zipDialogTargetForInfos(infos: PathInfo[]) {
-    const first = infos[0];
-    let stem: string;
-    if (infos.length === 1 && first.isDir) {
-      stem = safeZipStem(first.name, 'archive');
-    } else if (infos.length > 1) {
-      stem = safeZipStem(parentFolderName(first.path), 'archive');
-    } else {
-      stem = safeZipStem(fileStem(first.name), 'archive');
-    }
-    return {
-      sources: infos.map((info) => info.path),
-      parentDir: directoryName(first.path),
-      defaultName: `${stem}.zip`,
-    };
-  }
-
   function openZipDialogForInfos(infos: PathInfo[]) {
     if (infos.length === 0) return;
     const target = zipDialogTargetForInfos(infos);
@@ -1424,7 +1384,7 @@ export function App({ gateway, initialSettings }: AppProps) {
       setZipError('사용할 수 없는 문자가 있거나 올바르지 않은 이름입니다.');
       return;
     }
-    const finalName = /\.zip$/i.test(trimmedName) ? trimmedName : `${trimmedName}.zip`;
+    const finalName = finalZipFileName(trimmedName);
     if (zipPassword !== zipPasswordConfirm) {
       setZipError('비밀번호가 일치하지 않습니다.');
       return;

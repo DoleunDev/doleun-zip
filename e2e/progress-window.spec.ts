@@ -4,11 +4,15 @@ const DOWNLOADS = 'C:\\Users\\tester\\Downloads';
 const ARCHIVE_A = `${DOWNLOADS}\\첫.zip`;
 const ARCHIVE_B = `${DOWNLOADS}\\둘.zip`;
 const ARCHIVE_C = `${DOWNLOADS}\\셋.zip`;
+const FOLDER = `${DOWNLOADS}\\만화`;
+const ZIP_OUTPUT = `${DOWNLOADS}\\만화.zip`;
+
+type ProgressAction = 'extract_here' | 'extract_each' | 'create_zip';
 
 async function openProgressWindow(
   page: Page,
   config: unknown,
-  action: 'extract_here' | 'extract_each',
+  action: ProgressAction,
   path: string,
 ) {
   await page.addInitScript((value) => {
@@ -284,7 +288,7 @@ test('진행 창 안에서 이름 충돌을 해결한다', async ({ page }) => {
 async function openSecondProgressWindow(
   page: Page,
   config: unknown,
-  action: 'extract_here' | 'extract_each',
+  action: ProgressAction,
   path: string,
 ) {
   const second = await page.context().newPage();
@@ -431,4 +435,339 @@ test('진행 창마다 오류와 작업 완료 동작을 독립적으로 처리�
     .poll(() => fakeFlag(second, '__DOLEUN_FAKE_REVEALED__'))
     .toEqual([DOWNLOADS]);
   await expect(page.getByRole('heading', { name: '풀기 중단됨' })).toBeVisible();
+});
+
+test('진행 창 안에서 ZIP 이름과 비밀번호를 확인한 뒤 압축하고 완료 결과를 남긴다', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 400, height: 180 });
+  await openProgressWindow(
+    page,
+    {
+      folders: [FOLDER],
+      create: { fileCount: 3, delayMs: 800 },
+      settings: { completionAction: 'show_completion' },
+    },
+    'create_zip',
+    FOLDER,
+  );
+
+  const dialog = page.getByRole('dialog', { name: 'ZIP으로 압축하기' });
+  await expect(dialog).toBeVisible();
+  await expectProgressDialogFits(page);
+  await expect(dialog.getByLabel('압축 파일 이름')).toHaveValue('만화.zip');
+
+  await dialog.getByLabel('압축 파일 이름').fill('bad:name');
+  await dialog.getByRole('button', { name: '압축하기' }).click();
+  await expect(dialog.getByRole('alert')).toHaveText(
+    '사용할 수 없는 문자가 있거나 올바르지 않은 이름입니다.',
+  );
+  await expectProgressDialogFits(page);
+
+  await dialog.getByLabel('압축 파일 이름').fill('새이름');
+  await dialog.getByLabel('비밀번호 (선택)').fill('open-sesame');
+  await dialog.getByLabel('비밀번호 확인').fill('wrong');
+  await dialog.getByRole('button', { name: '압축하기' }).click();
+  await expect(dialog.getByRole('alert')).toHaveText('비밀번호가 일치하지 않습니다.');
+
+  await dialog.getByLabel('비밀번호 확인').fill('open-sesame');
+  await dialog.getByRole('button', { name: '압축하기' }).click();
+  await expect(dialog).toHaveCount(0);
+
+  await expect(page.getByRole('heading', { name: '압축하기 진행 중' })).toBeVisible();
+  const progressbar = page.getByRole('progressbar', { name: '압축하기 진행률' });
+  await expect(progressbar).toBeVisible();
+  await expect(progressbar).toHaveAttribute('aria-valuemax', '3');
+  await expect(page.getByRole('button', { name: '취소' })).toBeVisible();
+
+  await expect(page.getByRole('heading', { name: '압축하기 완료' })).toBeVisible({ timeout: 10000 });
+  await expect(page.getByText('3개 항목을 압축했습니다.')).toBeVisible();
+  await expect(page.getByText(`위치: ${DOWNLOADS}\\새이름.zip`)).toBeVisible();
+  expect(await fakeFlag(page, '__DOLEUN_FAKE_CLOSED__')).toBeUndefined();
+
+  const requests = await page.evaluate(
+    () =>
+      (window as unknown as {
+        __DOLEUN_FAKE_CREATE_REQUESTS__?: {
+          outputPath: string;
+          sources: string[];
+          password?: string | null;
+        }[];
+      }).__DOLEUN_FAKE_CREATE_REQUESTS__ ?? [],
+  );
+  expect(requests).toHaveLength(1);
+  expect(requests[0]).toMatchObject({
+    outputPath: `${DOWNLOADS}\\새이름.zip`,
+    sources: [FOLDER],
+    password: 'open-sesame',
+  });
+
+  await page.getByRole('button', { name: '닫기' }).click();
+  await expect.poll(() => fakeFlag(page, '__DOLEUN_FAKE_CLOSED__')).toBe(true);
+});
+
+test('진행 창의 ZIP 이름 대화상자에서 Esc를 누르면 압축을 시작하지 않고 대화상자를 닫는다', async ({
+  page,
+}) => {
+  await openProgressWindow(page, { folders: [FOLDER] }, 'create_zip', FOLDER);
+  const dialog = page.getByRole('dialog', { name: 'ZIP으로 압축하기' });
+  await expect(dialog).toBeVisible();
+  await dialog.getByLabel('압축 파일 이름').focus();
+
+  await page.keyboard.press('Escape');
+
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByRole('heading', { name: '압축하기 중단됨' })).toBeVisible();
+  await expect(page.getByText('중단됨: ZIP 파일이 저장되지 않았습니다.')).toBeVisible();
+  expect(await fakeFlag(page, '__DOLEUN_FAKE_CREATE_REQUESTS__')).toBeUndefined();
+  expect(await fakeFlag(page, '__DOLEUN_FAKE_CLOSED__')).toBeUndefined();
+});
+
+test('진행 창에서 ZIP 압축을 취소하면 이미 만든 파일 없이 중단 결과를 보여 준다', async ({
+  page,
+}) => {
+  await openProgressWindow(
+    page,
+    { folders: [FOLDER], create: { fileCount: 4, delayMs: 600 } },
+    'create_zip',
+    FOLDER,
+  );
+  const dialog = page.getByRole('dialog', { name: 'ZIP으로 압축하기' });
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole('button', { name: '압축하기' }).click();
+
+  await expect(page.getByRole('heading', { name: '압축하기 진행 중' })).toBeVisible();
+  await expect(page.getByRole('progressbar', { name: '압축하기 진행률' })).toBeVisible();
+  await page.getByRole('button', { name: '취소' }).click();
+
+  await expect(page.getByRole('heading', { name: '압축하기 중단됨' })).toBeVisible();
+  await expect(page.getByText('중단됨: ZIP 파일이 저장되지 않았습니다.')).toBeVisible();
+  await expect
+    .poll(() => fakeFlag(page, '__DOLEUN_FAKE_CANCELLED__'))
+    .toHaveLength(1);
+  expect(await fakeFlag(page, '__DOLEUN_FAKE_CLOSED__')).toBeUndefined();
+});
+
+test('진행 창에서 같은 이름의 ZIP이 있으면 이름 바꿔 저장이나 덮어쓰기를 고른다', async ({
+  page,
+}) => {
+  const config = {
+    folders: [FOLDER],
+    existingPaths: [ZIP_OUTPUT],
+    create: { fileCount: 2, delayMs: 10 },
+  };
+  await openProgressWindow(page, config, 'create_zip', FOLDER);
+  await page
+    .getByRole('dialog', { name: 'ZIP으로 압축하기' })
+    .getByRole('button', { name: '압축하기' })
+    .click();
+
+  const conflict = page.getByRole('dialog', { name: '같은 이름의 ZIP 파일이 있습니다' });
+  await expect(conflict).toBeVisible();
+  await expect(conflict.getByText('만화.zip')).toBeVisible();
+  await conflict.getByRole('button', { name: '이름 바꿔 저장' }).click();
+  await expect(conflict).toHaveCount(0);
+  await expect(page.getByRole('heading', { name: '압축하기 완료' })).toBeVisible();
+  await expect(page.getByText(`위치: ${DOWNLOADS}\\만화 (1).zip`)).toBeVisible();
+
+  const second = await openSecondProgressWindow(page, config, 'create_zip', FOLDER);
+  await second
+    .getByRole('dialog', { name: 'ZIP으로 압축하기' })
+    .getByRole('button', { name: '압축하기' })
+    .click();
+  const overwrite = second.getByRole('dialog', { name: '같은 이름의 ZIP 파일이 있습니다' });
+  await expect(overwrite).toBeVisible();
+  await overwrite.getByRole('button', { name: '덮어쓰기' }).click();
+  await expect(second.getByRole('heading', { name: '압축하기 완료' })).toBeVisible();
+  await expect(second.getByText(`위치: ${ZIP_OUTPUT}`)).toBeVisible();
+});
+
+test('진행 창의 ZIP 이름 충돌 대화상자에서 Esc를 누르면 압축을 취소한다', async ({ page }) => {
+  await openProgressWindow(
+    page,
+    {
+      folders: [FOLDER],
+      existingPaths: [ZIP_OUTPUT],
+      create: { fileCount: 2, delayMs: 100 },
+    },
+    'create_zip',
+    FOLDER,
+  );
+  await page
+    .getByRole('dialog', { name: 'ZIP으로 압축하기' })
+    .getByRole('button', { name: '압축하기' })
+    .click();
+  const conflict = page.getByRole('dialog', { name: '같은 이름의 ZIP 파일이 있습니다' });
+  await expect(conflict).toBeVisible();
+
+  await page.keyboard.press('Escape');
+
+  await expect(conflict).toHaveCount(0);
+  await expect(page.getByRole('heading', { name: '압축하기 중단됨' })).toBeVisible();
+  await expect(page.getByText('중단됨: ZIP 파일이 저장되지 않았습니다.')).toBeVisible();
+  await expect
+    .poll(() => fakeFlag(page, '__DOLEUN_FAKE_CANCELLED__'))
+    .toHaveLength(1);
+  expect(await fakeFlag(page, '__DOLEUN_FAKE_CLOSED__')).toBeUndefined();
+});
+
+test('진행 창의 ZIP 압축도 작업 완료 동작을 따른다', async ({ page }) => {
+  const config = {
+    folders: [FOLDER],
+    create: { fileCount: 1, delayMs: 10 },
+  };
+  await openProgressWindow(
+    page,
+    { ...config, settings: { completionAction: 'open_folder' } },
+    'create_zip',
+    FOLDER,
+  );
+  await page
+    .getByRole('dialog', { name: 'ZIP으로 압축하기' })
+    .getByRole('button', { name: '압축하기' })
+    .click();
+  await expect.poll(() => fakeFlag(page, '__DOLEUN_FAKE_CLOSED__')).toBe(true);
+  await expect
+    .poll(() => fakeFlag(page, '__DOLEUN_FAKE_REVEALED__'))
+    .toEqual([DOWNLOADS]);
+
+  const second = await openSecondProgressWindow(
+    page,
+    { ...config, settings: { completionAction: 'close_silently' } },
+    'create_zip',
+    FOLDER,
+  );
+  await second
+    .getByRole('dialog', { name: 'ZIP으로 압축하기' })
+    .getByRole('button', { name: '압축하기' })
+    .click();
+  await expect.poll(() => fakeFlag(second, '__DOLEUN_FAKE_CLOSED__')).toBe(true);
+  expect(await fakeFlag(second, '__DOLEUN_FAKE_REVEALED__')).toBeUndefined();
+});
+
+test('진행 창의 ZIP 압축 오류는 창에 남고 닫을 수 있다', async ({ page }) => {
+  await openProgressWindow(
+    page,
+    {
+      folders: [FOLDER],
+      create: {
+        startError: {
+          code: 'io_error',
+          message: '압축 파일을 저장하지 못했습니다.',
+        },
+      },
+    },
+    'create_zip',
+    FOLDER,
+  );
+  await page
+    .getByRole('dialog', { name: 'ZIP으로 압축하기' })
+    .getByRole('button', { name: '압축하기' })
+    .click();
+
+  await expect(page.getByRole('heading', { name: '압축하기 중단됨' })).toBeVisible();
+  await expect(page.getByRole('alert')).toHaveText('압축 파일을 저장하지 못했습니다.');
+  expect(await fakeFlag(page, '__DOLEUN_FAKE_CLOSED__')).toBeUndefined();
+  await page.getByRole('button', { name: '닫기' }).click();
+  await expect.poll(() => fakeFlag(page, '__DOLEUN_FAKE_CLOSED__')).toBe(true);
+});
+
+test('진행 창의 비밀번호 대화상자에서 Esc를 누르면 작업을 취소하고 대화상자를 닫는다', async ({
+  page,
+}) => {
+  await openProgressWindow(
+    page,
+    {
+      archives: {
+        [ARCHIVE_A]: {
+          entries: [{ path: '001.png', isDir: false, size: 10 }],
+          password: 'secret',
+        },
+      },
+    },
+    'extract_here',
+    ARCHIVE_A,
+  );
+  const dialog = page.getByRole('dialog', { name: '비밀번호가 필요합니다' });
+  await expect(dialog).toBeVisible();
+
+  await page.keyboard.press('Escape');
+
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByRole('heading', { name: '풀기 중단됨' })).toBeVisible();
+  await expect(page.getByText('중단됨: 이미 0개 풀림')).toBeVisible();
+  expect(await fakeFlag(page, '__DOLEUN_FAKE_CLOSED__')).toBeUndefined();
+});
+
+test('진행 창의 이름 충돌 대화상자에서 Esc를 누르면 작업을 취소하고 이미 풀린 파일은 남긴다', async ({
+  page,
+}) => {
+  await openProgressWindow(
+    page,
+    {
+      archives: {
+        [ARCHIVE_A]: {
+          entries: [
+            { path: '001.png', isDir: false, size: 10 },
+            { path: '002.png', isDir: false, size: 10 },
+            { path: '003.png', isDir: false, size: 10 },
+          ],
+        },
+      },
+      extract: { [ARCHIVE_A]: { conflicts: ['002.png'], delayMs: 10 } },
+    },
+    'extract_here',
+    ARCHIVE_A,
+  );
+  const dialog = page.getByRole('dialog', { name: '같은 이름의 파일이 있습니다' });
+  await expect(dialog).toBeVisible();
+
+  await page.keyboard.press('Escape');
+
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByRole('heading', { name: '풀기 중단됨' })).toBeVisible();
+  await expect(page.getByText('중단됨: 이미 1개 풀림')).toBeVisible();
+  await expect
+    .poll(() => fakeFlag(page, '__DOLEUN_FAKE_CANCELLED__'))
+    .toHaveLength(1);
+  expect(await fakeFlag(page, '__DOLEUN_FAKE_CLOSED__')).toBeUndefined();
+});
+
+test('진행 창의 이름 충돌에서 모두 적용을 고르면 다음 충돌은 다시 묻지 않는다', async ({
+  page,
+}) => {
+  await openProgressWindow(
+    page,
+    {
+      archives: {
+        [ARCHIVE_A]: {
+          entries: [
+            { path: '001.png', isDir: false, size: 10 },
+            { path: '002.png', isDir: false, size: 10 },
+            { path: '003.png', isDir: false, size: 10 },
+          ],
+        },
+      },
+      extract: { [ARCHIVE_A]: { conflicts: ['001.png', '002.png'], delayMs: 10 } },
+    },
+    'extract_here',
+    ARCHIVE_A,
+  );
+  const dialog = page.getByRole('dialog', { name: '같은 이름의 파일이 있습니다' });
+  await expect(dialog).toBeVisible();
+  await dialog.getByLabel('모두 적용').check();
+  await dialog.getByRole('button', { name: '이름 바꿔 저장' }).click();
+
+  await expect(page.getByRole('heading', { name: '풀기 완료' })).toBeVisible();
+  await expect(page.getByText('3개 항목을 풀었습니다.')).toBeVisible();
+  const decisions = await page.evaluate(
+    () =>
+      (window as unknown as {
+        __DOLEUN_FAKE_CONFLICT_DECISIONS__?: {
+          resolution: { action: string; applyAll: boolean };
+        }[];
+      }).__DOLEUN_FAKE_CONFLICT_DECISIONS__ ?? [],
+  );
+  expect(decisions).toHaveLength(1);
+  expect(decisions[0].resolution).toEqual({ action: 'rename', applyAll: true });
 });
