@@ -1265,8 +1265,9 @@ input:focus-visible {
 }
 
 .viewer-folder {
-  flex: 0 1 auto;
+  flex: 0 0 auto;
   min-width: 0;
+  max-width: 60%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
