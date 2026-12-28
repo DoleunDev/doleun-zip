@@ -74,7 +74,7 @@ ADR 0008에 따라 8MB 이상 파일 **항목**을 4MB **압축 블록**으로 �
 | 큰 파일 단독 출력 크기 | 414,093,797바이트 | 414,294,340바이트 | +200,543바이트 (+0.048%) | 406,271,651바이트 |
 
 - 예상했던 큰 파일 단독 1.5~2.0초, 전체 폴더 3~5초 범위 안에 들어왔다. 전체 폴더는 반디집 레벨 6 기준보다 약 2.2배 빠르고, 큰 파일 단독도 약 2.4배 빠르다.
-- 출력 크기 증가는 조사 때 예상한 조각 독립 압축 손실(큰 파일 +0.049%, 전체 +0.02%)과 거의 같다. 반디집보다는 전체 +1.35%, 큰 파일 +1.97% 크다.
+- 출력 크기 증가는 조사 때 예상한 압축 블록 독립 압축 손실(큰 파일 +0.049%, 전체 +0.02%)과 비슷한 수준이고, 큰 파일은 +0.048%, 전체는 예상보다 약간 큰 +0.032%다. 반디집보다는 전체 +1.35%, 큰 파일 +1.97% 크다.
 - `ticket40-folder.zip`은 Python `zipfile.testzip()`으로 전체 항목 CRC 오류가 없음을, `ticket40-big-only.zip`은 Windows 기본 `tar.exe`로 풀어 원본과 SHA-256이 같음을 확인했다.
 - Windows 탐색기에서 결과 ZIP을 직접 푸는 호환 확인은 사람 확인 항목이다(`docs/manual-checks/windows-integration.md`).
 
@@ -91,32 +91,32 @@ cargo test --release --manifest-path src-tauri/Cargo.toml --test extract_benchma
 
 # 실제 폴더 압축하기 (같은 디스크의 임시 폴더 사용)
 $env:DOLEUN_BENCH_FOLDER = 'D:\압축8초_풀기4초'
-$env:DOLEUN_BENCH_OUTPUT = 'D:\doleun-zip-bench-tmp\after.zip'
+$env:DOLEUN_BENCH_OUTPUT = 'D:\doleun-zip-bench-tmp\ticket40-folder.zip'
 $env:DOLEUN_BENCH_RUNS = '3'
 cargo test --release --manifest-path src-tauri/Cargo.toml --test extract_benchmark benchmark_create_folder -- --ignored --nocapture --test-threads=1
 
 # 실제 폴더 풀기 (위에서 만든 ZIP 사용)
-$env:DOLEUN_BENCH_ZIP = 'D:\doleun-zip-bench-tmp\after.zip'
+$env:DOLEUN_BENCH_ZIP = 'D:\doleun-zip-bench-tmp\ticket40-folder.zip'
 $env:DOLEUN_BENCH_DEST = 'D:\doleun-zip-bench-tmp\extract'
 $env:DOLEUN_BENCH_RUNS = '3'
 cargo test --release --manifest-path src-tauri/Cargo.toml --test extract_benchmark benchmark_extract_folder -- --ignored --nocapture --test-threads=1
 
 # 가장 큰 파일 하나만 압축하기 (원인 수치 재현, DOLEUN_BENCH_FOLDER에는 파일도 넣을 수 있다)
 $env:DOLEUN_BENCH_FOLDER = 'D:\압축8초_풀기4초\PapakatsuPandemics_Data\sharedassets0.assets.resS'
-$env:DOLEUN_BENCH_OUTPUT = 'D:\doleun-zip-bench-tmp\big-only.zip'
+$env:DOLEUN_BENCH_OUTPUT = 'D:\doleun-zip-bench-tmp\ticket40-big-only.zip'
 $env:DOLEUN_BENCH_RUNS = '3'
 cargo test --release --manifest-path src-tauri/Cargo.toml --test extract_benchmark benchmark_create_folder -- --ignored --nocapture --test-threads=1
 ```
 
 ## 큰 파일 하나 ZIP 압축 속도 조사 (#33)
 
-**구현·의존성 변경 없이 조사만 했다.** 같은 PC·같은 디스크(`D:`)·같은 폴더(`D:\압축8초_풀기4초`)에서 기존 문서값과 다시 측정한 값을 비교했다. 재측정 절대값은 시스템 상태에 따라 #32 문서값보다 느리게 나왔다(전체 **압축하기** 17.27~18.99초, 큰 파일 단독 15.34~15.83초, 출력 크기는 동일). 상대 비교는 같은 조건에서 측정한 값을 쓴다. 단계별 측정과 선택지 시험은 저장소 밖 임시 Rust 측정 코드(현재 제품과 같은 `flate2 1.1.11`·`zlib-rs 0.6.10`, 64KB 읽기)로 하고 지웠다.
+**구현·의존성 변경 없이 조사만 했다(조사 당시 구현은 아래 #40의 압축 블록 적용 전 기준이다).** 같은 PC·같은 디스크(`D:`)·같은 폴더(`D:\압축8초_풀기4초`)에서 기존 문서값과 다시 측정한 값을 비교했다. 재측정 절대값은 시스템 상태에 따라 #32 문서값보다 느리게 나왔다(전체 **압축하기** 17.27~18.99초, 큰 파일 단독 15.34~15.83초, 출력 크기는 동일). 상대 비교는 같은 조건에서 측정한 값을 쓴다. 단계별 측정과 선택지 시험은 저장소 밖 임시 Rust 측정 코드(현재 제품과 같은 `flate2 1.1.11`·`zlib-rs 0.6.10`, 64KB 읽기)로 하고 지웠다.
 
-### 현재 구현의 위치
+### 조사 당시 구현의 위치
 
-- 현재 제품의 `flate2`는 `zip` 크레이트가 켜는 `flate2/zlib-rs` 기능이 합쳐져 **zlib-rs 0.6.10** 백엔드로 동작한다. 큰 파일 출력 414,093,797바이트가 zlib-rs 레벨 6 결과와 정확히 같다.
+- 조사 당시 제품의 `flate2`는 `zip` 크레이트가 켜는 `flate2/zlib-rs` 기능이 합쳐져 **zlib-rs 0.6.10** 백엔드로 동작했다. 큰 파일 출력 414,093,797바이트가 zlib-rs 레벨 6 결과와 정확히 같다.
 - 기존 #32 값: 전체 14.8289초, ZIP 968,243,709바이트(압축률 34.71%, 큰 파일 24.39%).
-- 큰 파일 하나(1,697,517,808바이트)만 현재 구현과 같은 순서로 단계별 측정한 값:
+- 큰 파일 하나(1,697,517,808바이트)만 조사 당시 구현과 같은 순서로 단계별 측정한 값:
 
 | 단계 | 시간 | 비고 |
 |---|---:|---|
@@ -140,9 +140,9 @@ cargo test --release --manifest-path src-tauri/Cargo.toml --test extract_benchma
 | 레벨 1 / 4 / 7 / 8 / 9 (기본) | - | 3.00 / 3.24 / 4.67 / 6.39 / 8.70초 | 7.15~13.09코어 | 452,471,338 / 421,491,708 / 404,900,893 / 402,755,074 / 402,287,956바이트 |
 
 - 반디집은 **큰 파일 하나도 여러 코어로** 압축한다(레벨 6 전체 8초 기준 평균 약 11~12코어). 레벨 5 한 스레드와 기본 스레드의 출력 크기가 같은 것은 같은 블록 분할을 여러 스레드로 처리한다는 뜻이다. 표준 ZIP(Deflate, method 8) 그대로 호환된다.
-- 현재 구현이 반디집보다 큰 파일에서 약 1.93%(7.82MB), 전체에서 약 1.32%(12.57MB) 더 크다. 압축률 핸디캡보다 **단일 코어로 처리하는 속도**가 8초 기준과의 차이를 만든다.
+- 조사 당시 구현이 반디집보다 큰 파일에서 약 1.93%(7.82MB), 전체에서 약 1.32%(12.57MB) 더 컸다. 압축률 핸디캡보다 **단일 코어로 처리하는 속도**가 8초 기준과의 차이를 만들었다.
 
-### 현재 zlib-rs의 압축 레벨별 비교(큰 파일 단독, 한 스레드, 메모리 압축)
+### 조사 당시 zlib-rs의 압축 레벨별 비교(큰 파일 단독, 한 스레드, 메모리 압축)
 
 | 레벨 | Deflate 시간 | CRC 시간 | 출력 크기 | 레벨 6 대비 크기 |
 |---:|---:|---:|---:|---:|
@@ -168,7 +168,7 @@ zlib-rs 레벨 6, 4MB 조각 기준:
 
 - 16스레드 조각 크기별(레벨 6): 1MB 1.2439초(+0.196%), 2MB 1.2316초(+0.097%), 4MB 1.1366초(+0.049%), 8MB 1.3716초(+0.026%), 16MB 1.3087초(+0.014%). 16MB 이상은 메모리 사용이 커진다.
 - 16스레드 4MB 레벨별: 레벨 1 0.3793초(529,447,809바이트, +27.86%), 레벨 4 0.9280초(422,216,690바이트, +1.96%), 레벨 5 1.0369초(417,025,026바이트, +0.71%), 레벨 6 1.1366초(414,296,610바이트, +0.049%).
-- 위 값은 메모리에 올린 파일의 압축 시간이고 CRC 포함이다. 현재 파이프라인의 디스크 읽기·spool 쓰기·ZIP 복사는 약 0.2~0.4초 수준이므로, 큰 파일 단독 예상 시간은 약 1.5~2.0초(현재 13.58초), 전체 폴더는 압축 연산 약 28.6 CPU초 ÷ 16스레드 ≈ 1.8초에 입출력·오버헤드를 더해 **약 3~5초**로 추정한다(실제 통합 후 측정 필요).
+- 위 값은 메모리에 올린 파일의 압축 시간이고 CRC 포함이다. 조사 당시 파이프라인의 디스크 읽기·spool 쓰기·ZIP 복사는 약 0.2~0.4초 수준이므로, 큰 파일 단독 예상 시간은 약 1.5~2.0초(당시 13.58초), 전체 폴더는 압축 연산 약 28.6 CPU초 ÷ 16스레드 ≈ 1.8초에 입출력·오버헤드를 더해 **약 3~5초**로 추정한다(실제 통합 후 측정 필요).
 
 ### 선택지 요약
 
