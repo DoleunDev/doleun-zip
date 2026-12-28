@@ -31,6 +31,7 @@ interface ViewerProps {
   initialMode: ViewerMode;
   initialFitMode: ViewerFitMode;
   initialFullscreen: boolean;
+  menuOpen?: boolean;
   onClose: () => void;
   onPositionChange?: (position: { entryPath: string; page: number }) => void;
   topContent?: ReactNode;
@@ -47,6 +48,43 @@ function shiftIndex(current: number, delta: number, total: number): number {
 function clampIndex(current: number, total: number): number {
   if (total <= 0) return 0;
   return Math.min(Math.max(0, current), total - 1);
+}
+
+function folderKey(path: string): string {
+  const normalized = path.replace(/\\/g, '/');
+  const separator = normalized.lastIndexOf('/');
+  return separator > 0 ? normalized.slice(0, separator) : '';
+}
+
+interface FolderBounds {
+  start: number;
+  end: number;
+  previousStart: number | null;
+  nextStart: number | null;
+}
+
+/** 전체 이미지 순서에서 같은 폴더 이미지가 이어지는 구간의 양끝과 이웃 구간 첫 페이지를 찾는다. */
+function folderBounds(images: ViewerImage[], index: number): FolderBounds | null {
+  if (images.length === 0) return null;
+  const current = clampIndex(index, images.length);
+  const key = folderKey(images[current].path);
+  let start = current;
+  while (start > 0 && folderKey(images[start - 1].path) === key) start -= 1;
+  let end = current;
+  while (end < images.length - 1 && folderKey(images[end + 1].path) === key) end += 1;
+  let previousStart: number | null = null;
+  if (start > 0) {
+    const previousKey = folderKey(images[start - 1].path);
+    previousStart = start - 1;
+    while (
+      previousStart > 0 &&
+      folderKey(images[previousStart - 1].path) === previousKey
+    ) {
+      previousStart -= 1;
+    }
+  }
+  const nextStart = end < images.length - 1 ? end + 1 : null;
+  return { start, end, previousStart, nextStart };
 }
 
 interface ViewerPageProps {
@@ -218,6 +256,7 @@ export function Viewer({
   initialMode,
   initialFitMode,
   initialFullscreen,
+  menuOpen = false,
   onClose,
   onPositionChange,
   topContent,
@@ -255,6 +294,7 @@ export function Viewer({
   positionCallbackRef.current = onPositionChange;
   const verticalTargetRef = useRef<number | null>(null);
   const verticalPendingRef = useRef<Set<number> | null>(null);
+  const verticalJumpRef = useRef<number | null>(null);
   const verticalRestoreRef = useRef<{ index: number; top: number } | null>(null);
   const verticalAnchorRef = useRef<{ index: number; top: number } | null>(null);
   const loadedPagesRef = useRef<Set<number>>(new Set());
@@ -401,6 +441,19 @@ export function Viewer({
     });
   }
 
+  function jumpTo(target: number) {
+    const next = clampIndex(target, images.length);
+    if (mode === 'vertical') {
+      if (next === index) {
+        verticalRestoreRef.current = null;
+        scrollVerticalTo(next);
+        return;
+      }
+      verticalJumpRef.current = next;
+    }
+    setIndex(next);
+  }
+
   wheelActionsRef.current = { next: goNext, previous: goPrevious };
 
   useEffect(() => {
@@ -459,6 +512,22 @@ export function Viewer({
         void gatewayRef.current.toggleMaximizeWindow().catch(() => undefined);
         return;
       }
+      const plainKey = !event.ctrlKey && !event.altKey && !event.metaKey && !event.shiftKey;
+      if (plainKey && !menuOpen) {
+        const bounds = folderBounds(images, index);
+        let target: number | null = null;
+        if (bounds !== null) {
+          if (event.key === 'Home') target = bounds.start;
+          else if (event.key === 'End') target = bounds.end;
+          else if (event.key === 'PageUp') target = bounds.previousStart;
+          else if (event.key === 'PageDown') target = bounds.nextStart;
+        }
+        if (target !== null) {
+          event.preventDefault();
+          jumpTo(target);
+          return;
+        }
+      }
       if (mode === 'vertical') {
         clearVerticalTarget();
         return;
@@ -509,6 +578,32 @@ export function Viewer({
       setIndex(bestIndex);
     }
   }
+
+  useLayoutEffect(() => {
+    if (mode !== 'vertical') return;
+    const target = verticalJumpRef.current;
+    if (target === null || target !== index) return;
+    verticalJumpRef.current = null;
+    const container = scrollRef.current;
+    if (!container) return;
+    verticalRestoreRef.current = null;
+    verticalTargetRef.current = target;
+    scrollVerticalTo(target);
+    const pending = new Set(
+      prefetchIndices(target, images.length).filter(
+        (pageIndex) =>
+          container.querySelector(
+            `[data-page-index="${pageIndex}"] .viewer-scroll-content[data-loaded="true"]`,
+          ) === null,
+      ),
+    );
+    verticalPendingRef.current = pending;
+    if (pending.size === 0) {
+      verticalTargetRef.current = null;
+      verticalPendingRef.current = null;
+      captureVerticalAnchor(target);
+    }
+  }, [index, images.length, mode]);
 
   useLayoutEffect(() => {
     if (mode !== 'vertical') return;

@@ -2502,6 +2502,7 @@ export function App({ gateway, initialSettings, settingsPromise }: AppProps) {
           initialMode={settings.defaultViewMode}
           initialFitMode={settings.defaultFitMode}
           initialFullscreen={settings.openViewerFullscreen}
+          menuOpen={menuOpen}
           onClose={() => void leaveViewer()}
           onPositionChange={handleViewerPositionChange}
           topContent={
