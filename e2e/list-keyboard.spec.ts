@@ -99,7 +99,7 @@ test('방향키로 하이라이트를 옮겨도 체크박스 선택은 유지되
   await expect(page.getByText('1개 선택됨')).toBeVisible();
 });
 
-test('Enter로 폴더에 들어가고 이미지 뷰어를 열며 비이미지 항목에는 안내를 띄운다', async ({
+test('Enter로 폴더에 들어가고 내부 뷰어를 열며 비이미지 항목에는 안내를 띄운다', async ({
   page,
 }) => {
   await openArchive(page);
@@ -124,6 +124,22 @@ test('Enter로 폴더에 들어가고 이미지 뷰어를 열며 비이미지 �
   await expect(page.getByRole('alert')).toHaveText('내부에서 열 수 없는 형식입니다.');
   await expect(viewer).toHaveCount(0);
   await expect(row(page, 'note.txt')).toBeFocused();
+});
+
+test('Enter 반복 입력으로는 폴더에 들어간 직후 첫 항목을 바로 열지 않는다', async ({ page }) => {
+  await openArchive(page);
+  await expect(row(page, 'folderA')).toBeFocused();
+
+  await page.keyboard.press('Enter');
+  await expect(row(page, '1.png')).toBeFocused();
+
+  await page.evaluate(() => {
+    window.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Enter', repeat: true, bubbles: true, cancelable: true }),
+    );
+  });
+  await expect(row(page, '1.png')).toBeFocused();
+  await expect(page.getByRole('region', { name: '내부 뷰어' })).toHaveCount(0);
 });
 
 test('오른쪽/왼쪽 키로 폴더를 오가고 돌아오면 방금 들어갔던 폴더가 하이라이트된다', async ({

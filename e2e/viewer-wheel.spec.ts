@@ -1,4 +1,5 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
+import { WHEEL_COOLDOWN_MS, WHEEL_THRESHOLD } from '../src/wheelPager';
 
 const PNG_DATA_URL =
   'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
@@ -51,7 +52,7 @@ async function wheelOn(target: Locator, deltaY: number) {
 }
 
 async function waitCooldown(page: Page) {
-  await page.waitForTimeout(300);
+  await page.waitForTimeout(WHEEL_COOLDOWN_MS + 50);
 }
 
 test('한 장 보기에서 휠 아래/위로 다음/이전 사진으로 한 장씩 넘기고 양끝에서 멈춘다', async ({
@@ -140,11 +141,12 @@ test('빠른 연속 휠과 작은 델타 누적은 한 번에 한 페이지씩�
   await expect(viewer.getByLabel('페이지 위치')).toHaveText('2 / 6');
   await waitCooldown(page);
 
-  await page.mouse.wheel(0, 10);
-  await page.mouse.wheel(0, 10);
-  await page.mouse.wheel(0, 10);
+  const smallStep = Math.floor(WHEEL_THRESHOLD / 4);
+  await page.mouse.wheel(0, smallStep);
+  await page.mouse.wheel(0, smallStep);
+  await page.mouse.wheel(0, smallStep);
   await expect(viewer.getByLabel('페이지 위치')).toHaveText('2 / 6');
-  await page.mouse.wheel(0, 15);
+  await page.mouse.wheel(0, WHEEL_THRESHOLD - smallStep * 3 + 5);
   await expect(viewer.getByLabel('페이지 위치')).toHaveText('3 / 6');
 });
 

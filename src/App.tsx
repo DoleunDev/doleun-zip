@@ -486,7 +486,7 @@ export function App({ gateway, initialSettings, settingsPromise }: AppProps) {
   );
 
   const archiveFolderKey = archive
-    ? `${archive.path}\u0000${archive.currentDir.join('/')}`
+    ? JSON.stringify([archive.path, archive.currentDir])
     : null;
   const archiveListVisible =
     screen === 'main' &&
@@ -508,20 +508,34 @@ export function App({ gateway, initialSettings, settingsPromise }: AppProps) {
     eachConflictPrompt === null &&
     zipDraft === null;
 
+  function entryRows(): HTMLButtonElement[] {
+    const list = entryListRef.current;
+    return list ? Array.from(list.querySelectorAll<HTMLButtonElement>('.entry-row')) : [];
+  }
+
+  function focusEntryElement(row: HTMLButtonElement) {
+    row.focus();
+    if (typeof row.scrollIntoView === 'function') {
+      row.scrollIntoView({ block: 'nearest' });
+    }
+  }
+
+  function focusEntryRow(index: number) {
+    const rows = entryRows();
+    if (rows.length === 0) return;
+    const clamped = Math.min(Math.max(index, 0), rows.length - 1);
+    focusEntryElement(rows[clamped]);
+  }
+
   useEffect(() => {
     if (!entryListFocusReady) return;
-    const list = entryListRef.current;
-    if (!list) return;
-    const rows = Array.from(list.querySelectorAll<HTMLButtonElement>('.entry-row'));
+    const rows = entryRows();
     const wanted = pendingEntryFocusRef.current;
     pendingEntryFocusRef.current = null;
     if (rows.length === 0) return;
     const target =
       (wanted !== null && rows.find((row) => row.dataset.entryPath === wanted)) || rows[0];
-    target.focus();
-    if (typeof target.scrollIntoView === 'function') {
-      target.scrollIntoView({ block: 'nearest' });
-    }
+    focusEntryElement(target);
   }, [entryListFocusReady, archiveFolderKey]);
 
   useEffect(() => {
@@ -535,11 +549,9 @@ export function App({ gateway, initialSettings, settingsPromise }: AppProps) {
       if (event.defaultPrevented) return;
       if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
       if (!entryListFocusReady) return;
+      if (event.repeat && event.key === 'Enter') return;
       if (isEditable(event.target) || isEditable(document.activeElement)) return;
-      const list = entryListRef.current;
-      const rows = list
-        ? Array.from(list.querySelectorAll<HTMLButtonElement>('.entry-row'))
-        : [];
+      const rows = entryRows();
       const activeIndex = rows.findIndex((row) => row === document.activeElement);
       const onRow = activeIndex >= 0;
       const emptyList = rows.length === 0;
@@ -1618,19 +1630,6 @@ export function App({ gateway, initialSettings, settingsPromise }: AppProps) {
       currentDir: [...archive.currentDir, child.name],
       selectedPaths: [],
     });
-  }
-
-  function focusEntryRow(index: number) {
-    const list = entryListRef.current;
-    if (!list) return;
-    const rows = Array.from(list.querySelectorAll<HTMLButtonElement>('.entry-row'));
-    if (rows.length === 0) return;
-    const clamped = Math.min(Math.max(index, 0), rows.length - 1);
-    const row = rows[clamped];
-    row.focus();
-    if (typeof row.scrollIntoView === 'function') {
-      row.scrollIntoView({ block: 'nearest' });
-    }
   }
 
   function goToParentFolder() {

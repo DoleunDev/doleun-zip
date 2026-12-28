@@ -9,7 +9,6 @@ export interface WheelPagerOptions {
 export interface WheelPager {
   /** 아래로 굴리면 1(다음), 위로 굴리면 -1(이전), 아직 넘길 때가 아니면 0. */
   push(deltaY: number, now: number): -1 | 0 | 1;
-  reset(): void;
 }
 
 /** 줄·페이지 단위 휠 델타를 픽셀 기준으로 환산한다. */
@@ -38,10 +37,6 @@ export function createWheelPager({
       accumulated = 0;
       cooldownUntil = now + cooldownMs;
       return direction;
-    },
-    reset() {
-      accumulated = 0;
-      cooldownUntil = Number.NEGATIVE_INFINITY;
     },
   };
 }
