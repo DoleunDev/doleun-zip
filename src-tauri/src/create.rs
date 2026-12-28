@@ -356,7 +356,7 @@ impl<F: FnMut(CreateProgress)> ProgressReporter<'_, F> {
         self.emit_current(false);
     }
 
-    fn show_entry(&mut self, entry_name: String) {
+    fn show_current_entry(&mut self, entry_name: String) {
         self.current_entry = Some(entry_name);
         self.emit_current(true);
     }
@@ -658,12 +658,58 @@ fn compress_block(
     }))
 }
 
-struct BigEntrySpool {
+struct LargeEntrySpool {
     entry_index: usize,
     next_block: usize,
     sink: SpoolSink,
     hasher: crc32fast::Hasher,
     total_uncompressed: u64,
+}
+
+impl LargeEntrySpool {
+    fn new(entry_index: usize, path: PathBuf) -> io::Result<Self> {
+        Ok(Self {
+            entry_index,
+            next_block: 0,
+            sink: SpoolSink::file(path)?,
+            hasher: crc32fast::Hasher::new(),
+            total_uncompressed: 0,
+        })
+    }
+
+    fn push_block(&mut self, block: BlockResult, total_blocks: usize) -> Result<bool, AppError> {
+        if block.block_index != self.next_block {
+            return Err(AppError::creation_failed());
+        }
+        self.sink
+            .write_all(&block.payload)
+            .map_err(|_| AppError::creation_failed())?;
+        self.hasher.combine(&block.hasher);
+        self.total_uncompressed = self
+            .total_uncompressed
+            .saturating_add(block.uncompressed_len);
+        self.next_block += 1;
+        Ok(self.next_block >= total_blocks)
+    }
+
+    fn finish(mut self) -> Result<PreparedEntry, AppError> {
+        let crc = self.hasher.finalize();
+        let uncompressed_size =
+            u32::try_from(self.total_uncompressed).map_err(|_| AppError::creation_failed())?;
+        let final_block = final_empty_block()?;
+        self.sink
+            .write_all(&final_block)
+            .map_err(|_| AppError::creation_failed())?;
+        let payload = self
+            .sink
+            .finish()
+            .map_err(|_| AppError::creation_failed())?;
+        Ok(PreparedEntry::File(CompressedEntry {
+            crc,
+            uncompressed_size,
+            payload,
+        }))
+    }
 }
 
 struct CreateZipObserver<'r, 'p, 'c, F> {
@@ -672,7 +718,7 @@ struct CreateZipObserver<'r, 'p, 'c, F> {
     zip: &'r mut ZipBuilder<BufWriter<File>>,
     cancel: &'c AtomicBool,
     spool_base: PathBuf,
-    big: Option<BigEntrySpool>,
+    large: Option<LargeEntrySpool>,
 }
 
 impl<F: FnMut(CreateProgress)> WorkerObserver<WorkResult> for CreateZipObserver<'_, '_, '_, F> {
@@ -684,15 +730,7 @@ impl<F: FnMut(CreateProgress)> WorkerObserver<WorkResult> for CreateZipObserver<
             WorkResult::Entry {
                 entry_index,
                 prepared,
-            } => {
-                let entry = &self.entries[entry_index];
-                self.zip
-                    .add_prepared_entry(&entry.archive_name, prepared)
-                    .map_err(|_| AppError::creation_failed())?;
-                if !entry.is_dir {
-                    self.progress.complete_entry(entry.archive_name.clone());
-                }
-            }
+            } => self.commit_entry(entry_index, prepared)?,
             WorkResult::Block(block) => self.handle_block(block)?,
         }
         Ok(WorkerAction::Continue)
@@ -705,72 +743,57 @@ impl<F: FnMut(CreateProgress)> WorkerObserver<WorkResult> for CreateZipObserver<
 }
 
 impl<F: FnMut(CreateProgress)> CreateZipObserver<'_, '_, '_, F> {
+    fn commit_entry(
+        &mut self,
+        entry_index: usize,
+        prepared: PreparedEntry,
+    ) -> Result<(), AppError> {
+        let entry = self
+            .entries
+            .get(entry_index)
+            .ok_or_else(AppError::creation_failed)?;
+        let archive_name = entry.archive_name.clone();
+        let is_dir = entry.is_dir;
+        self.zip
+            .add_prepared_entry(&archive_name, prepared)
+            .map_err(|_| AppError::creation_failed())?;
+        if !is_dir {
+            self.progress.complete_entry(archive_name);
+        }
+        Ok(())
+    }
+
     fn handle_block(&mut self, block: BlockResult) -> Result<(), AppError> {
+        let entry_index = block.entry_index;
         let (entry_name, entry_size) = {
             let entry = self
                 .entries
-                .get(block.entry_index)
+                .get(entry_index)
                 .ok_or_else(AppError::creation_failed)?;
             (entry.archive_name.clone(), entry.size)
         };
         let total_blocks = block_count(entry_size);
-        let needs_new_spool = match &self.big {
-            Some(state) => state.entry_index != block.entry_index,
+        let needs_new_spool = match &self.large {
+            Some(state) => state.entry_index != entry_index,
             None => true,
         };
         if needs_new_spool {
-            if self.big.is_some() {
+            if self.large.is_some() {
                 return Err(AppError::creation_failed());
             }
-            let path = spool_path(&self.spool_base, block.entry_index);
-            let sink = SpoolSink::file(path).map_err(|_| AppError::creation_failed())?;
-            self.big = Some(BigEntrySpool {
-                entry_index: block.entry_index,
-                next_block: 0,
-                sink,
-                hasher: crc32fast::Hasher::new(),
-                total_uncompressed: 0,
-            });
-            self.progress.show_entry(entry_name.clone());
+            let path = spool_path(&self.spool_base, entry_index);
+            let state =
+                LargeEntrySpool::new(entry_index, path).map_err(|_| AppError::creation_failed())?;
+            self.large = Some(state);
+            self.progress.show_current_entry(entry_name);
         }
-        let state = self.big.as_mut().ok_or_else(AppError::creation_failed)?;
-        if block.block_index != state.next_block {
-            return Err(AppError::creation_failed());
-        }
-        state
-            .sink
-            .write_all(&block.payload)
-            .map_err(|_| AppError::creation_failed())?;
-        state.hasher.combine(&block.hasher);
-        state.total_uncompressed = state
-            .total_uncompressed
-            .saturating_add(block.uncompressed_len);
-        state.next_block += 1;
-        if state.next_block < total_blocks {
+        let state = self.large.as_mut().ok_or_else(AppError::creation_failed)?;
+        if !state.push_block(block, total_blocks)? {
             return Ok(());
         }
-        let mut state = self.big.take().ok_or_else(AppError::creation_failed)?;
-        let final_block = final_empty_block()?;
-        state
-            .sink
-            .write_all(&final_block)
-            .map_err(|_| AppError::creation_failed())?;
-        let payload = state
-            .sink
-            .finish()
-            .map_err(|_| AppError::creation_failed())?;
-        let uncompressed_size =
-            u32::try_from(state.total_uncompressed).map_err(|_| AppError::creation_failed())?;
-        let prepared = PreparedEntry::File(CompressedEntry {
-            crc: state.hasher.finalize(),
-            uncompressed_size,
-            payload,
-        });
-        self.zip
-            .add_prepared_entry(&entry_name, prepared)
-            .map_err(|_| AppError::creation_failed())?;
-        self.progress.complete_entry(entry_name);
-        Ok(())
+        let state = self.large.take().ok_or_else(AppError::creation_failed)?;
+        let prepared = state.finish()?;
+        self.commit_entry(entry_index, prepared)
     }
 }
 
@@ -813,7 +836,7 @@ fn write_archive<F: FnMut(CreateProgress)>(
             zip: &mut zip,
             cancel,
             spool_base: spool_base.clone(),
-            big: None,
+            large: None,
         };
         workers::run_ordered_with_observer(
             &jobs,

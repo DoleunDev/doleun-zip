@@ -143,6 +143,22 @@ fn is_spool_temp(path: &Path) -> bool {
         .is_some_and(|name| name.contains(".partial."))
 }
 
+fn observe_temp_files(
+    dir: &Path,
+    saw_partial: &mut bool,
+    saw_spool: &mut bool,
+    visible: &mut Vec<String>,
+) {
+    for path in temp_files(dir) {
+        if is_spool_temp(&path) {
+            *saw_spool = true;
+        } else {
+            *saw_partial = true;
+        }
+    }
+    visible.extend(visible_temp_files(dir));
+}
+
 fn pattern_bytes(size: usize, seed: u64) -> Vec<u8> {
     let mut state = seed | 1;
     let mut bytes = Vec::with_capacity(size);
@@ -1079,14 +1095,7 @@ fn creates_mixed_large_and_small_files_in_order_and_hides_temp_files() {
         &request("job-block-mixed", &output, &[&folder], None),
         &cancel,
         |_| {
-            for path in temp_files(&dir) {
-                if is_spool_temp(&path) {
-                    saw_spool = true;
-                } else {
-                    saw_partial = true;
-                }
-            }
-            visible.extend(visible_temp_files(&dir));
+            observe_temp_files(&dir, &mut saw_partial, &mut saw_spool, &mut visible);
         },
         |_| panic!("no conflict expected"),
     )
@@ -1262,14 +1271,7 @@ fn cancelling_a_large_file_cleans_up_spool_and_keeps_existing_output() {
         &request("job-block-cancel", &output, &[&folder], None),
         &cancel,
         |update| {
-            for path in temp_files(&dir) {
-                if is_spool_temp(&path) {
-                    saw_spool = true;
-                } else {
-                    saw_partial = true;
-                }
-            }
-            visible.extend(visible_temp_files(&dir));
+            observe_temp_files(&dir, &mut saw_partial, &mut saw_spool, &mut visible);
             if update.current_entry.as_deref() == Some("cancel-big/big.bin")
                 && update.completed == 0
             {
