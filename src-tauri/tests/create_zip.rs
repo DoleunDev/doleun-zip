@@ -1,6 +1,8 @@
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, MutexGuard};
 use std::thread;
 use std::time::Duration;
 
@@ -19,6 +21,15 @@ fn temp_dir(name: &str) -> PathBuf {
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     dir
+}
+
+static LARGE_FILE_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+/// 8MB 이상 파일 테스트는 작업자 코어를 모두 쓰므로 한 번에 하나씩 돌려 다른 테스트의 시간 측정을 방해하지 않게 한다.
+fn lock_large_file_tests() -> MutexGuard<'static, ()> {
+    LARGE_FILE_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 fn write_file(path: &Path, data: &[u8]) {
@@ -62,6 +73,18 @@ fn zip_entry_names(path: &Path) -> Vec<String> {
         .file_names()
         .map(|name| name.unwrap().into_owned())
         .collect()
+}
+
+fn assert_standard_zip_entry(path: &Path, name: &str, expected: &[u8]) {
+    let file = fs::File::open(path).unwrap();
+    let mut archive = zip::ZipArchive::new(file).unwrap();
+    let mut entry = archive.by_name(name).unwrap();
+    assert_eq!(entry.compression(), zip::CompressionMethod::Deflated);
+    assert_eq!(entry.crc32(), crc32fast::hash(expected));
+    assert_eq!(entry.size(), expected.len() as u64);
+    let mut data = Vec::with_capacity(expected.len());
+    entry.read_to_end(&mut data).unwrap();
+    assert_eq!(data, expected);
 }
 
 fn assert_no_partial_files(dir: &Path) {
@@ -932,6 +955,461 @@ fn reports_monotonic_byte_progress_for_parallel_compression() {
         .iter()
         .all(|update| update.remaining_state != RemainingState::Ready
             || update.remaining_seconds.is_some()));
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn reports_large_file_as_current_entry_while_blocks_are_processed() {
+    let _guard = lock_large_file_tests();
+    let dir = temp_dir("block-current");
+    let folder = dir.join("bundle");
+    let big = pattern_bytes(8 * 1024 * 1024 + 12_345, 0x7777);
+    write_file(&folder.join("big.bin"), &big);
+    let output = dir.join("bundle.zip");
+    let cancel = AtomicBool::new(false);
+    let mut progress = Vec::new();
+
+    let result = create_zip_with_conflict(
+        &request("job-block-current", &output, &[&folder], None),
+        &cancel,
+        |update| progress.push(update),
+        |_| panic!("no conflict expected"),
+    )
+    .unwrap();
+
+    assert_eq!(result.status, CreateStatus::Completed);
+    assert_eq!(result.added_count, 1);
+    assert!(
+        progress.iter().any(|update| {
+            update.current_entry.as_deref() == Some("bundle/big.bin")
+                && update.completed == 0
+                && update.processed_bytes > 0
+        }),
+        "large file was not reported as the current entry while blocks were processed"
+    );
+    let last = progress.last().unwrap();
+    assert_eq!(last.completed, 1);
+    assert_eq!(last.processed_bytes, big.len() as u64);
+    assert_eq!(read_entry(&output, "bundle/big.bin", None).unwrap(), big);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn compresses_and_extracts_files_around_threshold_and_block_boundaries() {
+    let _guard = lock_large_file_tests();
+    let dir = temp_dir("block-boundaries");
+    let folder = dir.join("boundary");
+    let under = pattern_bytes(8 * 1024 * 1024 - 1, 0xa1a1);
+    let exact = pattern_bytes(8 * 1024 * 1024, 0xb2b2);
+    let over = pattern_bytes(8 * 1024 * 1024 + 12_345, 0xc3c3);
+    write_file(&folder.join("a-under.bin"), &under);
+    write_file(&folder.join("b-exact.bin"), &exact);
+    write_file(&folder.join("c-over.bin"), &over);
+    let output = dir.join("boundary.zip");
+    let cancel = AtomicBool::new(false);
+
+    let result = create_zip_with_conflict(
+        &request("job-block-boundaries", &output, &[&folder], None),
+        &cancel,
+        |_| {},
+        |_| panic!("no conflict expected"),
+    )
+    .unwrap();
+
+    assert_eq!(result.status, CreateStatus::Completed);
+    assert_eq!(result.added_count, 3);
+    assert_no_partial_files(&dir);
+    assert_eq!(
+        zip_entry_names(&output),
+        vec![
+            "boundary/",
+            "boundary/a-under.bin",
+            "boundary/b-exact.bin",
+            "boundary/c-over.bin",
+        ]
+    );
+    assert_standard_zip_entry(&output, "boundary/a-under.bin", &under);
+    assert_standard_zip_entry(&output, "boundary/b-exact.bin", &exact);
+    assert_standard_zip_entry(&output, "boundary/c-over.bin", &over);
+    assert_eq!(
+        read_entry(&output, "boundary/a-under.bin", None).unwrap(),
+        under
+    );
+    assert_eq!(
+        read_entry(&output, "boundary/b-exact.bin", None).unwrap(),
+        exact
+    );
+    assert_eq!(
+        read_entry(&output, "boundary/c-over.bin", None).unwrap(),
+        over
+    );
+
+    let dest = dir.join("extracted");
+    let extracted =
+        extract_archive(&extract_request(&output, &dest, None), &cancel, |_| {}).unwrap();
+    assert_eq!(extracted.status, ExtractStatus::Completed);
+    assert_eq!(fs::read(dest.join("boundary/a-under.bin")).unwrap(), under);
+    assert_eq!(fs::read(dest.join("boundary/b-exact.bin")).unwrap(), exact);
+    assert_eq!(fs::read(dest.join("boundary/c-over.bin")).unwrap(), over);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn creates_mixed_large_and_small_files_in_order_and_hides_temp_files() {
+    let _guard = lock_large_file_tests();
+    let dir = temp_dir("block-mixed");
+    let folder = dir.join("mix");
+    let big_one = pattern_bytes(8 * 1024 * 1024, 0x1111);
+    let big_two = pattern_bytes(8 * 1024 * 1024 + 70_000, 0x2222);
+    write_file(&folder.join("a-small.txt"), b"first small");
+    write_file(&folder.join("b-big-one.bin"), &big_one);
+    write_file(&folder.join("c-small.txt"), b"middle small");
+    write_file(&folder.join("d-big-two.bin"), &big_two);
+    write_file(&folder.join("e-small.txt"), b"last small");
+    let output = dir.join("mix.zip");
+    let cancel = AtomicBool::new(false);
+    let mut saw_partial = false;
+    let mut saw_spool = false;
+    let mut visible = Vec::new();
+
+    let result = create_zip_with_conflict(
+        &request("job-block-mixed", &output, &[&folder], None),
+        &cancel,
+        |_| {
+            for path in temp_files(&dir) {
+                if is_spool_temp(&path) {
+                    saw_spool = true;
+                } else {
+                    saw_partial = true;
+                }
+            }
+            visible.extend(visible_temp_files(&dir));
+        },
+        |_| panic!("no conflict expected"),
+    )
+    .unwrap();
+
+    assert_eq!(result.status, CreateStatus::Completed);
+    assert_eq!(result.added_count, 5);
+    assert!(
+        visible.is_empty(),
+        "visible temp files during large-file creation: {visible:?}"
+    );
+    assert!(
+        saw_partial,
+        "partial output was not observed in progress callbacks"
+    );
+    assert!(
+        saw_spool,
+        "large-file spool was not observed in progress callbacks"
+    );
+    assert_no_partial_files(&dir);
+    #[cfg(windows)]
+    assert_eq!(hidden_attribute(&output), Some(false));
+    assert_eq!(
+        zip_entry_names(&output),
+        vec![
+            "mix/",
+            "mix/a-small.txt",
+            "mix/b-big-one.bin",
+            "mix/c-small.txt",
+            "mix/d-big-two.bin",
+            "mix/e-small.txt",
+        ]
+    );
+    assert_standard_zip_entry(&output, "mix/b-big-one.bin", &big_one);
+    assert_standard_zip_entry(&output, "mix/d-big-two.bin", &big_two);
+    assert_eq!(
+        read_entry(&output, "mix/a-small.txt", None).unwrap(),
+        b"first small"
+    );
+    assert_eq!(
+        read_entry(&output, "mix/b-big-one.bin", None).unwrap(),
+        big_one
+    );
+    assert_eq!(
+        read_entry(&output, "mix/c-small.txt", None).unwrap(),
+        b"middle small"
+    );
+    assert_eq!(
+        read_entry(&output, "mix/d-big-two.bin", None).unwrap(),
+        big_two
+    );
+    assert_eq!(
+        read_entry(&output, "mix/e-small.txt", None).unwrap(),
+        b"last small"
+    );
+
+    let dest = dir.join("extracted");
+    let extracted =
+        extract_archive(&extract_request(&output, &dest, None), &cancel, |_| {}).unwrap();
+    assert_eq!(extracted.status, ExtractStatus::Completed);
+    assert_eq!(
+        fs::read(dest.join("mix/a-small.txt")).unwrap(),
+        b"first small"
+    );
+    assert_eq!(fs::read(dest.join("mix/b-big-one.bin")).unwrap(), big_one);
+    assert_eq!(
+        fs::read(dest.join("mix/c-small.txt")).unwrap(),
+        b"middle small"
+    );
+    assert_eq!(fs::read(dest.join("mix/d-big-two.bin")).unwrap(), big_two);
+    assert_eq!(
+        fs::read(dest.join("mix/e-small.txt")).unwrap(),
+        b"last small"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn creates_a_password_protected_zip_with_a_large_file() {
+    let _guard = lock_large_file_tests();
+    let dir = temp_dir("block-password");
+    let folder = dir.join("vault");
+    let big = pattern_bytes(8 * 1024 * 1024 + 4_321, 0x3333);
+    write_file(&folder.join("a-small.txt"), b"small secret");
+    write_file(&folder.join("b-big.bin"), &big);
+    write_file(&folder.join("c-last.txt"), b"last secret");
+    let output = dir.join("vault.zip");
+    let cancel = AtomicBool::new(false);
+
+    let result = create_zip_with_conflict(
+        &request(
+            "job-block-password",
+            &output,
+            &[&folder],
+            Some("open-sesame"),
+        ),
+        &cancel,
+        |_| {},
+        |_| panic!("no conflict expected"),
+    )
+    .unwrap();
+    assert_eq!(result.status, CreateStatus::Completed);
+    assert_eq!(result.added_count, 3);
+    assert_no_partial_files(&dir);
+    assert_eq!(
+        zip_entry_names(&output),
+        vec![
+            "vault/",
+            "vault/a-small.txt",
+            "vault/b-big.bin",
+            "vault/c-last.txt",
+        ]
+    );
+
+    let listing = list_archive_entries(&output, None).unwrap();
+    assert!(listing.password_required);
+    let wrong = list_archive_entries(&output, Some("wrong")).unwrap_err();
+    assert_eq!(wrong.code, ErrorCode::WrongPassword);
+    let opened = list_archive_entries(&output, Some("open-sesame")).unwrap();
+    assert!(!opened.password_required);
+
+    assert_eq!(
+        read_entry(&output, "vault/b-big.bin", Some("open-sesame")).unwrap(),
+        big
+    );
+    assert_eq!(
+        read_entry(&output, "vault/a-small.txt", Some("open-sesame")).unwrap(),
+        b"small secret"
+    );
+    assert_eq!(
+        read_entry(&output, "vault/c-last.txt", Some("open-sesame")).unwrap(),
+        b"last secret"
+    );
+
+    let dest = dir.join("extracted");
+    let extracted = extract_archive(
+        &extract_request(&output, &dest, Some("open-sesame")),
+        &cancel,
+        |_| {},
+    )
+    .unwrap();
+    assert_eq!(extracted.status, ExtractStatus::Completed);
+    assert_eq!(fs::read(dest.join("vault/b-big.bin")).unwrap(), big);
+    assert_eq!(
+        fs::read(dest.join("vault/a-small.txt")).unwrap(),
+        b"small secret"
+    );
+    assert_eq!(
+        fs::read(dest.join("vault/c-last.txt")).unwrap(),
+        b"last secret"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn cancelling_a_large_file_cleans_up_spool_and_keeps_existing_output() {
+    let _guard = lock_large_file_tests();
+    let dir = temp_dir("block-cancel");
+    let folder = dir.join("cancel-big");
+    let big = pattern_bytes(8 * 1024 * 1024 + 7_777, 0x4444);
+    write_file(&folder.join("big.bin"), &big);
+    let output = dir.join("cancel-big.zip");
+    write_file(&output, b"existing archive");
+    let cancel = AtomicBool::new(false);
+    let mut progress = Vec::new();
+    let mut saw_partial = false;
+    let mut saw_spool = false;
+    let mut visible = Vec::new();
+
+    let result = create_zip_with_conflict(
+        &request("job-block-cancel", &output, &[&folder], None),
+        &cancel,
+        |update| {
+            for path in temp_files(&dir) {
+                if is_spool_temp(&path) {
+                    saw_spool = true;
+                } else {
+                    saw_partial = true;
+                }
+            }
+            visible.extend(visible_temp_files(&dir));
+            if update.current_entry.as_deref() == Some("cancel-big/big.bin")
+                && update.completed == 0
+            {
+                cancel.store(true, Ordering::SeqCst);
+            }
+            progress.push(update);
+        },
+        |_| {
+            Ok(ConflictResolution {
+                action: ConflictAction::Overwrite,
+                apply_all: false,
+            })
+        },
+    )
+    .unwrap();
+
+    assert_eq!(result.status, CreateStatus::Cancelled);
+    assert_eq!(result.added_count, 0);
+    assert!(
+        visible.is_empty(),
+        "visible temp files during cancel: {visible:?}"
+    );
+    assert!(saw_partial, "partial output was not observed before cancel");
+    assert!(saw_spool, "large-file spool was not observed before cancel");
+    assert!(progress.iter().all(|update| update.completed == 0));
+    assert_eq!(fs::read(&output).unwrap(), b"existing archive");
+    assert!(temp_files(&dir).is_empty());
+    let mut leftover: Vec<String> = fs::read_dir(&dir)
+        .unwrap()
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .collect();
+    leftover.sort();
+    assert_eq!(
+        leftover,
+        vec!["cancel-big".to_string(), "cancel-big.zip".to_string()]
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn reports_monotonic_progress_and_single_completion_for_large_files() {
+    let _guard = lock_large_file_tests();
+    let dir = temp_dir("block-progress");
+    let folder = dir.join("progress-big");
+    let big = pattern_bytes(8 * 1024 * 1024 + 1, 0x5555);
+    write_file(&folder.join("a-big.bin"), &big);
+    write_file(&folder.join("b-small.txt"), b"note");
+    let expected_total = big.len() as u64 + 4;
+    let output = dir.join("progress-big.zip");
+    let cancel = AtomicBool::new(false);
+    let mut progress = Vec::new();
+
+    let result = create_zip_with_conflict(
+        &request("job-block-progress", &output, &[&folder], None),
+        &cancel,
+        |update| progress.push(update),
+        |_| panic!("no conflict expected"),
+    )
+    .unwrap();
+
+    assert_eq!(result.status, CreateStatus::Completed);
+    assert_eq!(result.added_count, 2);
+    let processed: Vec<u64> = progress.iter().map(|u| u.processed_bytes).collect();
+    assert_eq!(progress.first().unwrap().processed_bytes, 0);
+    assert!(processed.windows(2).all(|pair| pair[1] >= pair[0]));
+    assert_eq!(*processed.last().unwrap(), expected_total);
+    assert!(progress.iter().all(|u| u.total_bytes == expected_total));
+    assert!(progress.iter().all(|u| u.completed <= 2));
+    assert_eq!(progress.last().unwrap().completed, 2);
+    let transitions: Vec<_> = progress
+        .windows(2)
+        .filter(|pair| pair[1].completed != pair[0].completed)
+        .collect();
+    assert_eq!(
+        transitions.len(),
+        2,
+        "completed must increase once per file"
+    );
+    for pair in transitions {
+        assert_eq!(pair[1].completed, pair[0].completed + 1);
+    }
+    assert!(progress.iter().any(|update| {
+        update.current_entry.as_deref() == Some("progress-big/a-big.bin") && update.completed == 0
+    }));
+    for update in &progress {
+        match update.remaining_state {
+            RemainingState::Ready => assert!(update.remaining_seconds.is_some()),
+            RemainingState::Calculating | RemainingState::Unavailable => {
+                assert!(update.remaining_seconds.is_none());
+            }
+        }
+    }
+    assert_no_partial_files(&dir);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn failed_large_file_creation_cleans_up_and_keeps_existing_output() {
+    let _guard = lock_large_file_tests();
+    let dir = temp_dir("block-error");
+    let folder = dir.join("error-big");
+    let big = pattern_bytes(8 * 1024 * 1024 + 99, 0x6666);
+    let source = folder.join("big.bin");
+    write_file(&source, &big);
+    let output = dir.join("error-big.zip");
+    write_file(&output, b"existing archive");
+    let cancel = AtomicBool::new(false);
+    let mut first_progress = true;
+    let mut visible = Vec::new();
+
+    let result = create_zip_with_conflict(
+        &request("job-block-error", &output, &[&folder], None),
+        &cancel,
+        |_| {
+            visible.extend(visible_temp_files(&dir));
+            if first_progress {
+                first_progress = false;
+                fs::remove_file(&source).unwrap();
+            }
+        },
+        |_| {
+            Ok(ConflictResolution {
+                action: ConflictAction::Overwrite,
+                apply_all: false,
+            })
+        },
+    )
+    .unwrap();
+
+    assert_eq!(result.status, CreateStatus::Failed);
+    assert_eq!(result.added_count, 0);
+    let error = result.error.unwrap();
+    assert_eq!(error.code, ErrorCode::IoError);
+    assert_eq!(error.message, "파일을 읽을 수 없습니다.");
+    assert!(visible.is_empty(), "visible temp files: {visible:?}");
+    assert!(temp_files(&dir).is_empty());
+    assert_eq!(fs::read(&output).unwrap(), b"existing archive");
 
     let _ = fs::remove_dir_all(&dir);
 }

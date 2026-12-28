@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 use std::fs::{self, File};
-use std::io::{self, BufReader, BufWriter, Read, Write};
+use std::io::{self, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::num::Wrapping;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -8,13 +8,16 @@ use std::sync::OnceLock;
 use std::time::Instant;
 
 use flate2::write::DeflateEncoder;
-use flate2::Compression;
+use flate2::{Compress, Compression, FlushCompress, Status};
 use serde::{Deserialize, Serialize};
 
 use crate::conflict::{apply_conflict_action, ConflictAction, ConflictPrompt, ConflictResolution};
 use crate::error::AppError;
 use crate::progress::{ProgressClock, ProgressSampler, RemainingState};
 use crate::workers::{self, RunStatus, WorkerAction, WorkerObserver, CHUNK_SIZE};
+
+const LARGE_FILE_THRESHOLD: u64 = 8 * 1024 * 1024;
+const COMPRESSION_BLOCK_SIZE: u64 = 4 * 1024 * 1024;
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -353,6 +356,11 @@ impl<F: FnMut(CreateProgress)> ProgressReporter<'_, F> {
         self.emit_current(false);
     }
 
+    fn show_entry(&mut self, entry_name: String) {
+        self.current_entry = Some(entry_name);
+        self.emit_current(true);
+    }
+
     fn complete_entry(&mut self, entry_name: String) {
         self.completed += 1;
         self.current_entry = Some(entry_name);
@@ -504,34 +512,264 @@ fn compress_entry(
     })))
 }
 
+fn block_count(size: u64) -> usize {
+    size.div_ceil(COMPRESSION_BLOCK_SIZE) as usize
+}
+
+struct CompressionBlockJob {
+    entry_index: usize,
+    block_index: usize,
+    offset: u64,
+    len: u64,
+}
+
+enum WorkJob {
+    Entry { entry_index: usize },
+    Block(CompressionBlockJob),
+}
+
+struct BlockResult {
+    entry_index: usize,
+    block_index: usize,
+    payload: Vec<u8>,
+    hasher: crc32fast::Hasher,
+    uncompressed_len: u64,
+}
+
+enum WorkResult {
+    Entry {
+        entry_index: usize,
+        prepared: PreparedEntry,
+    },
+    Block(BlockResult),
+}
+
+const COMPRESS_OUTPUT_SPARE: usize = 256 * 1024;
+
+fn compress_input(
+    compressor: &mut Compress,
+    input: &[u8],
+    out: &mut Vec<u8>,
+) -> Result<(), AppError> {
+    let mut consumed = 0usize;
+    while consumed < input.len() {
+        if out.capacity() - out.len() < CHUNK_SIZE {
+            out.reserve(CHUNK_SIZE);
+        }
+        let before_in = compressor.total_in();
+        let before_out = compressor.total_out();
+        compressor
+            .compress_vec(&input[consumed..], out, FlushCompress::None)
+            .map_err(|_| AppError::creation_failed())?;
+        let advanced_in = (compressor.total_in() - before_in) as usize;
+        let advanced_out = compressor.total_out() - before_out;
+        consumed += advanced_in;
+        if advanced_in == 0 && advanced_out == 0 {
+            return Err(AppError::creation_failed());
+        }
+    }
+    Ok(())
+}
+
+/// 블록 끝에서 현재 Deflate 블록을 비최종 상태로 닫고 바이트 경계에 맞춘다.
+fn sync_flush_block(compressor: &mut Compress, out: &mut Vec<u8>) -> Result<(), AppError> {
+    loop {
+        if out.capacity() - out.len() < COMPRESS_OUTPUT_SPARE {
+            out.reserve(COMPRESS_OUTPUT_SPARE);
+        }
+        let spare = out.capacity() - out.len();
+        let before_out = compressor.total_out();
+        compressor
+            .compress_vec(&[], out, FlushCompress::Sync)
+            .map_err(|_| AppError::creation_failed())?;
+        let produced = (compressor.total_out() - before_out) as usize;
+        if produced < spare {
+            return Ok(());
+        }
+    }
+}
+
+/// 스트림 마지막에 붙일 빈 최종 Deflate 블록.
+fn final_empty_block() -> Result<Vec<u8>, AppError> {
+    let mut compressor = Compress::new(Compression::default(), false);
+    let mut out = Vec::with_capacity(16);
+    let mut reserve = 16usize;
+    loop {
+        out.reserve(reserve);
+        let before_out = compressor.total_out();
+        let status = compressor
+            .compress_vec(&[], &mut out, FlushCompress::Finish)
+            .map_err(|_| AppError::creation_failed())?;
+        if status == Status::StreamEnd {
+            return Ok(out);
+        }
+        if compressor.total_out() == before_out {
+            reserve = reserve.saturating_mul(2);
+            if reserve > CHUNK_SIZE {
+                return Err(AppError::creation_failed());
+            }
+        }
+    }
+}
+
+fn compress_block(
+    scratch: &mut WorkerScratch,
+    entry: &PlannedEntry,
+    block: &CompressionBlockJob,
+    cancel: &AtomicBool,
+    stop: &AtomicBool,
+    processed: &AtomicU64,
+) -> Result<Option<BlockResult>, AppError> {
+    let path = entry.fs_path.as_deref().ok_or_else(AppError::io_error)?;
+    let mut reader = File::open(path).map_err(|_| AppError::io_error())?;
+    reader
+        .seek(SeekFrom::Start(block.offset))
+        .map_err(|_| AppError::io_error())?;
+    let mut compressor = Compress::new(Compression::default(), false);
+    let mut out =
+        Vec::with_capacity(block.len as usize + (block.len as usize / 16) + COMPRESS_OUTPUT_SPARE);
+    let mut hasher = crc32fast::Hasher::new();
+    let mut remaining = block.len;
+    while remaining > 0 {
+        if cancel.load(Ordering::SeqCst) || stop.load(Ordering::SeqCst) {
+            return Ok(None);
+        }
+        let want = remaining.min(CHUNK_SIZE as u64) as usize;
+        let mut filled = 0usize;
+        while filled < want {
+            match reader.read(&mut scratch.buffer[filled..want]) {
+                Ok(0) => return Err(AppError::io_error()),
+                Ok(read) => filled += read,
+                Err(_) => return Err(AppError::io_error()),
+            }
+        }
+        processed.fetch_add(want as u64, Ordering::SeqCst);
+        hasher.update(&scratch.buffer[..want]);
+        compress_input(&mut compressor, &scratch.buffer[..want], &mut out)?;
+        remaining -= want as u64;
+    }
+    sync_flush_block(&mut compressor, &mut out)?;
+    Ok(Some(BlockResult {
+        entry_index: block.entry_index,
+        block_index: block.block_index,
+        payload: out,
+        hasher,
+        uncompressed_len: block.len,
+    }))
+}
+
+struct BigEntrySpool {
+    entry_index: usize,
+    next_block: usize,
+    sink: SpoolSink,
+    hasher: crc32fast::Hasher,
+    total_uncompressed: u64,
+}
+
 struct CreateZipObserver<'r, 'p, 'c, F> {
     progress: &'r mut ProgressReporter<'p, F>,
     entries: &'r [PlannedEntry],
     zip: &'r mut ZipBuilder<BufWriter<File>>,
     cancel: &'c AtomicBool,
+    spool_base: PathBuf,
+    big: Option<BigEntrySpool>,
 }
 
-impl<F: FnMut(CreateProgress)> WorkerObserver<PreparedEntry> for CreateZipObserver<'_, '_, '_, F> {
-    fn on_result(
-        &mut self,
-        index: usize,
-        prepared: PreparedEntry,
-    ) -> Result<WorkerAction, AppError> {
+impl<F: FnMut(CreateProgress)> WorkerObserver<WorkResult> for CreateZipObserver<'_, '_, '_, F> {
+    fn on_result(&mut self, _index: usize, result: WorkResult) -> Result<WorkerAction, AppError> {
         if self.cancel.load(Ordering::SeqCst) {
             return Ok(WorkerAction::Stop);
         }
-        let entry = &self.entries[index];
-        self.zip
-            .add_prepared_entry(&entry.archive_name, prepared)
-            .map_err(|_| AppError::creation_failed())?;
-        if !entry.is_dir {
-            self.progress.complete_entry(entry.archive_name.clone());
+        match result {
+            WorkResult::Entry {
+                entry_index,
+                prepared,
+            } => {
+                let entry = &self.entries[entry_index];
+                self.zip
+                    .add_prepared_entry(&entry.archive_name, prepared)
+                    .map_err(|_| AppError::creation_failed())?;
+                if !entry.is_dir {
+                    self.progress.complete_entry(entry.archive_name.clone());
+                }
+            }
+            WorkResult::Block(block) => self.handle_block(block)?,
         }
         Ok(WorkerAction::Continue)
     }
 
     fn on_tick(&mut self) -> Result<(), AppError> {
         self.progress.tick();
+        Ok(())
+    }
+}
+
+impl<F: FnMut(CreateProgress)> CreateZipObserver<'_, '_, '_, F> {
+    fn handle_block(&mut self, block: BlockResult) -> Result<(), AppError> {
+        let (entry_name, entry_size) = {
+            let entry = self
+                .entries
+                .get(block.entry_index)
+                .ok_or_else(AppError::creation_failed)?;
+            (entry.archive_name.clone(), entry.size)
+        };
+        let total_blocks = block_count(entry_size);
+        let needs_new_spool = match &self.big {
+            Some(state) => state.entry_index != block.entry_index,
+            None => true,
+        };
+        if needs_new_spool {
+            if self.big.is_some() {
+                return Err(AppError::creation_failed());
+            }
+            let path = spool_path(&self.spool_base, block.entry_index);
+            let sink = SpoolSink::file(path).map_err(|_| AppError::creation_failed())?;
+            self.big = Some(BigEntrySpool {
+                entry_index: block.entry_index,
+                next_block: 0,
+                sink,
+                hasher: crc32fast::Hasher::new(),
+                total_uncompressed: 0,
+            });
+            self.progress.show_entry(entry_name.clone());
+        }
+        let state = self.big.as_mut().ok_or_else(AppError::creation_failed)?;
+        if block.block_index != state.next_block {
+            return Err(AppError::creation_failed());
+        }
+        state
+            .sink
+            .write_all(&block.payload)
+            .map_err(|_| AppError::creation_failed())?;
+        state.hasher.combine(&block.hasher);
+        state.total_uncompressed = state
+            .total_uncompressed
+            .saturating_add(block.uncompressed_len);
+        state.next_block += 1;
+        if state.next_block < total_blocks {
+            return Ok(());
+        }
+        let mut state = self.big.take().ok_or_else(AppError::creation_failed)?;
+        let final_block = final_empty_block()?;
+        state
+            .sink
+            .write_all(&final_block)
+            .map_err(|_| AppError::creation_failed())?;
+        let payload = state
+            .sink
+            .finish()
+            .map_err(|_| AppError::creation_failed())?;
+        let uncompressed_size =
+            u32::try_from(state.total_uncompressed).map_err(|_| AppError::creation_failed())?;
+        let prepared = PreparedEntry::File(CompressedEntry {
+            crc: state.hasher.finalize(),
+            uncompressed_size,
+            payload,
+        });
+        self.zip
+            .add_prepared_entry(&entry_name, prepared)
+            .map_err(|_| AppError::creation_failed())?;
+        self.progress.complete_entry(entry_name);
         Ok(())
     }
 }
@@ -551,29 +789,63 @@ fn write_archive<F: FnMut(CreateProgress)>(
     let mut zip = ZipBuilder::new(BufWriter::new(file), password);
     let max_in_flight = workers::worker_count();
     let spool_base = temp_path.to_path_buf();
+    let mut jobs = Vec::new();
+    for (entry_index, entry) in entries.iter().enumerate() {
+        if !entry.is_dir && entry.size >= LARGE_FILE_THRESHOLD {
+            for block_index in 0..block_count(entry.size) {
+                let offset = block_index as u64 * COMPRESSION_BLOCK_SIZE;
+                let len = (entry.size - offset).min(COMPRESSION_BLOCK_SIZE);
+                jobs.push(WorkJob::Block(CompressionBlockJob {
+                    entry_index,
+                    block_index,
+                    offset,
+                    len,
+                }));
+            }
+        } else {
+            jobs.push(WorkJob::Entry { entry_index });
+        }
+    }
     let outcome = {
         let mut observer = CreateZipObserver {
             progress,
             entries,
             zip: &mut zip,
             cancel,
+            spool_base: spool_base.clone(),
+            big: None,
         };
         workers::run_ordered_with_observer(
-            entries,
+            &jobs,
             cancel,
             max_in_flight,
             || WorkerScratch {
                 buffer: vec![0u8; CHUNK_SIZE],
             },
-            |scratch, index, entry, stop| {
-                compress_entry(
+            |scratch, _index, job, stop| match job {
+                WorkJob::Entry { entry_index } => compress_entry(
                     scratch,
-                    entry,
-                    spool_path(&spool_base, index),
+                    &entries[*entry_index],
+                    spool_path(&spool_base, *entry_index),
                     cancel,
                     stop,
                     processed,
                 )
+                .map(|prepared| {
+                    prepared.map(|prepared| WorkResult::Entry {
+                        entry_index: *entry_index,
+                        prepared,
+                    })
+                }),
+                WorkJob::Block(block) => compress_block(
+                    scratch,
+                    &entries[block.entry_index],
+                    block,
+                    cancel,
+                    stop,
+                    processed,
+                )
+                .map(|result| result.map(WorkResult::Block)),
             },
             &mut observer,
         )
@@ -672,6 +944,17 @@ impl SpoolSink {
             path: Some(path),
             len: 0,
         }
+    }
+
+    /// 큰 파일 항목처럼 블록 결과를 바로 항목 spool 파일 하나에 순서대로 쓰는 경우.
+    fn file(path: PathBuf) -> io::Result<Self> {
+        let file = create_hidden_file(&path)?;
+        Ok(Self {
+            memory: Vec::new(),
+            file: Some(BufWriter::new(file)),
+            path: Some(path),
+            len: 0,
+        })
     }
 
     fn finish(mut self) -> io::Result<Spool> {
