@@ -265,12 +265,12 @@ where
                 let _ = fs::remove_file(&temp_path);
                 return Err(AppError::output_conflict());
             }
-            if fs::rename(&temp_path, &final_output).is_err() {
+            if mark_visible(&temp_path).is_err() {
                 let _ = fs::remove_file(&temp_path);
                 return Err(AppError::save_failed());
             }
-            if mark_visible(&final_output).is_err() {
-                let _ = fs::remove_file(&final_output);
+            if fs::rename(&temp_path, &final_output).is_err() {
+                let _ = fs::remove_file(&temp_path);
                 return Err(AppError::save_failed());
             }
             Ok(result_for(
@@ -373,12 +373,15 @@ fn spool_path(temp_path: &Path, index: usize) -> PathBuf {
 }
 
 #[cfg(target_os = "windows")]
+const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
+#[cfg(target_os = "windows")]
+const FILE_ATTRIBUTE_NORMAL: u32 = 0x80;
+#[cfg(target_os = "windows")]
+const INVALID_FILE_ATTRIBUTES: u32 = u32::MAX;
+
+#[cfg(target_os = "windows")]
 fn update_hidden_attribute(path: &Path, hidden: bool) -> io::Result<()> {
     use std::os::windows::ffi::OsStrExt;
-
-    const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
-    const FILE_ATTRIBUTE_NORMAL: u32 = 0x80;
-    const INVALID_FILE_ATTRIBUTES: u32 = u32::MAX;
 
     #[link(name = "kernel32")]
     unsafe extern "system" {
@@ -414,13 +417,13 @@ fn update_hidden_attribute(path: &Path, hidden: bool) -> io::Result<()> {
 fn create_hidden_file(path: &Path) -> io::Result<File> {
     use std::os::windows::fs::OpenOptionsExt;
 
-    const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
     let file = fs::OpenOptions::new()
         .write(true)
         .create(true)
         .truncate(true)
         .attributes(FILE_ATTRIBUTE_HIDDEN)
         .open(path)?;
+    // 새 파일은 생성 순간부터 숨기고, 이전 실행에서 남은 파일처럼 이미 있던 파일도 숨김을 보장한다.
     update_hidden_attribute(path, true)?;
     Ok(file)
 }

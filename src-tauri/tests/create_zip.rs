@@ -101,6 +101,25 @@ fn hidden_attribute(_path: &Path) -> Option<bool> {
     Some(true)
 }
 
+fn visible_temp_files(dir: &Path) -> Vec<String> {
+    temp_files(dir)
+        .into_iter()
+        .filter(|path| hidden_attribute(path) == Some(false))
+        .map(|path| {
+            path.file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect()
+}
+
+fn is_spool_temp(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.contains(".partial."))
+}
+
 fn pattern_bytes(size: usize, seed: u64) -> Vec<u8> {
     let mut state = seed | 1;
     let mut bytes = Vec::with_capacity(size);
@@ -696,14 +715,11 @@ fn cancelling_parallel_compression_leaves_no_partial_or_spool_files() {
         &cancel,
         |update| {
             for path in temp_files(&dir) {
-                let name = path.file_name().unwrap().to_string_lossy().into_owned();
-                if !name.contains(".partial.") {
+                if !is_spool_temp(&path) {
                     saw_partial = true;
                 }
-                if hidden_attribute(&path) == Some(false) {
-                    visible.push(name);
-                }
             }
+            visible.extend(visible_temp_files(&dir));
             if update.completed == 1 {
                 cancel.store(true, Ordering::SeqCst);
             }
@@ -750,18 +766,10 @@ fn hides_partial_file_for_small_files_during_progress_and_cleans_up() {
         &request("job-hidden-small", &output, &[&source], None),
         &cancel,
         |_| {
-            let partial = dir.join(".note.zip.job-hidden-small.partial");
-            if partial.exists() {
+            if temp_files(&dir).iter().any(|path| !is_spool_temp(path)) {
                 saw_partial = true;
-                if hidden_attribute(&partial) == Some(false) {
-                    visible.push(partial);
-                }
             }
-            for path in temp_files(&dir) {
-                if hidden_attribute(&path) == Some(false) {
-                    visible.push(path);
-                }
-            }
+            visible.extend(visible_temp_files(&dir));
         },
         |_| panic!("no conflict expected"),
     )
@@ -783,37 +791,36 @@ fn hides_partial_file_for_small_files_during_progress_and_cleans_up() {
 #[test]
 fn hides_temporary_spool_and_partial_files_during_creation_and_cleans_up() {
     let dir = temp_dir("hidden-complete");
-    let source = dir.join("large.bin");
-    let data = pattern_bytes(8 * 1024 * 1024, 0x5151);
-    write_file(&source, &data);
-    let output = dir.join("large.zip");
+    let folder = dir.join("bundle");
+    let large = pattern_bytes(4 * 1024 * 1024, 0x5151);
+    let second = pattern_bytes(2 * 1024 * 1024 + 17, 0x9292);
+    write_file(&folder.join("a-large.bin"), &large);
+    write_file(&folder.join("b-spool.bin"), &second);
+    let output = dir.join("bundle.zip");
     let cancel = AtomicBool::new(false);
     let mut saw_partial = false;
     let mut saw_spool = false;
     let mut visible = Vec::new();
 
     let result = create_zip_with_conflict(
-        &request("job-hidden", &output, &[&source], None),
+        &request("job-hidden", &output, &[&folder], None),
         &cancel,
         |_| {
             for path in temp_files(&dir) {
-                let name = path.file_name().unwrap().to_string_lossy().into_owned();
-                if name.contains(".partial.") {
+                if is_spool_temp(&path) {
                     saw_spool = true;
                 } else {
                     saw_partial = true;
                 }
-                if hidden_attribute(&path) == Some(false) {
-                    visible.push(name);
-                }
             }
+            visible.extend(visible_temp_files(&dir));
         },
         |_| panic!("no conflict expected"),
     )
     .unwrap();
 
     assert_eq!(result.status, CreateStatus::Completed);
-    assert_eq!(result.added_count, 1);
+    assert_eq!(result.added_count, 2);
     assert!(
         visible.is_empty(),
         "visible temp files during creation: {visible:?}"
@@ -829,7 +836,14 @@ fn hides_temporary_spool_and_partial_files_during_creation_and_cleans_up() {
     assert!(temp_files(&dir).is_empty());
     #[cfg(windows)]
     assert_eq!(hidden_attribute(&output), Some(false));
-    assert_eq!(read_entry(&output, "large.bin", None).unwrap(), data);
+    assert_eq!(
+        read_entry(&output, "bundle/a-large.bin", None).unwrap(),
+        large
+    );
+    assert_eq!(
+        read_entry(&output, "bundle/b-spool.bin", None).unwrap(),
+        second
+    );
 
     let _ = fs::remove_dir_all(&dir);
 }
@@ -849,11 +863,7 @@ fn failed_creation_cleans_up_temporary_files_and_keeps_existing_output() {
         &request("job-hidden-error", &output, &[&source], None),
         &cancel,
         |_| {
-            for path in temp_files(&dir) {
-                if hidden_attribute(&path) == Some(false) {
-                    visible.push(path);
-                }
-            }
+            visible.extend(visible_temp_files(&dir));
             if first_progress {
                 first_progress = false;
                 fs::remove_file(&source).unwrap();
