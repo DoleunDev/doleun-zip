@@ -14,6 +14,7 @@ import {
   prefetchIndices,
   viewerCacheKey,
 } from './viewerCache';
+import { createWheelPager, normalizeWheelDelta } from './wheelPager';
 
 export interface ViewerImage {
   path: string;
@@ -212,7 +213,16 @@ export function Viewer({
   const fitMode: FitMode = initialFitMode;
   const [fullscreen, setFullscreen] = useState(initialFullscreen);
   const containerRef = useRef<HTMLElement | null>(null);
+  const stageRef = useRef<HTMLDivElement | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const wheelPagerRef = useRef<ReturnType<typeof createWheelPager> | null>(null);
+  if (wheelPagerRef.current === null) {
+    wheelPagerRef.current = createWheelPager();
+  }
+  const wheelActionsRef = useRef<{ next: () => void; previous: () => void }>({
+    next: () => undefined,
+    previous: () => undefined,
+  });
   const gatewayRef = useRef(gateway);
   gatewayRef.current = gateway;
   const cacheRef = useRef<ViewerImageCache | null>(null);
@@ -376,6 +386,26 @@ export function Viewer({
       return shiftIndex(value, 1, images.length);
     });
   }
+
+  wheelActionsRef.current = { next: goNext, previous: goPrevious };
+
+  useEffect(() => {
+    if (mode === 'vertical') return undefined;
+    const stage = stageRef.current;
+    if (!stage) return undefined;
+    function handleWheel(event: WheelEvent) {
+      if (event.deltaY === 0) return;
+      event.preventDefault();
+      const delta = normalizeWheelDelta(event.deltaY, event.deltaMode);
+      const step = wheelPagerRef.current?.push(delta, performance.now()) ?? 0;
+      if (step > 0) wheelActionsRef.current.next();
+      else if (step < 0) wheelActionsRef.current.previous();
+    }
+    stage.addEventListener('wheel', handleWheel, { passive: false });
+    return () => stage.removeEventListener('wheel', handleWheel);
+    // 보기 모드는 뷰어를 열 때 정해지고 열려 있는 동안 바뀌지 않는다.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mode]);
 
   async function closeViewer() {
     if (document.fullscreenElement && typeof document.exitFullscreen === 'function') {
@@ -580,7 +610,7 @@ export function Viewer({
           </div>
         </div>
       ) : (
-        <div className="viewer-stage" data-mode={mode}>
+        <div ref={stageRef} className="viewer-stage" data-mode={mode}>
           <button
             type="button"
             className="viewer-nav viewer-prev"

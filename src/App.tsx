@@ -251,6 +251,8 @@ export function App({ gateway, initialSettings, settingsPromise }: AppProps) {
   const eachBatchConflictRef = useRef<ConflictAction | null>(null);
   const titlebarMenuRef = useRef<HTMLDivElement | null>(null);
   const titlebarMenuButtonRef = useRef<HTMLButtonElement | null>(null);
+  const entryListRef = useRef<HTMLUListElement | null>(null);
+  const pendingEntryFocusRef = useRef<string | null>(null);
 
   useEffect(() => {
     if (initialSettings !== undefined) return undefined;
@@ -483,6 +485,101 @@ export function App({ gateway, initialSettings, settingsPromise }: AppProps) {
     [archive, readingPosition],
   );
 
+  const archiveFolderKey = archive
+    ? `${archive.path}\u0000${archive.currentDir.join('/')}`
+    : null;
+  const archiveListVisible =
+    screen === 'main' &&
+    viewer === null &&
+    archive !== null &&
+    !archiveLoading &&
+    eachView === null &&
+    droppedArchives === null &&
+    createJob === null &&
+    createCompletion === null &&
+    job === null &&
+    completion === null;
+  const entryListFocusReady =
+    archiveListVisible &&
+    !menuOpen &&
+    passwordPrompt === null &&
+    conflictPrompt === null &&
+    createConflictPrompt === null &&
+    eachConflictPrompt === null &&
+    zipDraft === null;
+
+  useEffect(() => {
+    if (!entryListFocusReady) return;
+    const list = entryListRef.current;
+    if (!list) return;
+    const rows = Array.from(list.querySelectorAll<HTMLButtonElement>('.entry-row'));
+    const wanted = pendingEntryFocusRef.current;
+    pendingEntryFocusRef.current = null;
+    if (rows.length === 0) return;
+    const target =
+      (wanted !== null && rows.find((row) => row.dataset.entryPath === wanted)) || rows[0];
+    target.focus();
+    if (typeof target.scrollIntoView === 'function') {
+      target.scrollIntoView({ block: 'nearest' });
+    }
+  }, [entryListFocusReady, archiveFolderKey]);
+
+  useEffect(() => {
+    function isEditable(node: EventTarget | null): boolean {
+      if (!(node instanceof HTMLElement)) return false;
+      if (node.isContentEditable) return true;
+      return node.tagName === 'INPUT' || node.tagName === 'TEXTAREA' || node.tagName === 'SELECT';
+    }
+
+    function handleListKeyDown(event: KeyboardEvent) {
+      if (event.defaultPrevented) return;
+      if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+      if (!entryListFocusReady) return;
+      if (isEditable(event.target) || isEditable(document.activeElement)) return;
+      const list = entryListRef.current;
+      const rows = list
+        ? Array.from(list.querySelectorAll<HTMLButtonElement>('.entry-row'))
+        : [];
+      const activeIndex = rows.findIndex((row) => row === document.activeElement);
+      const onRow = activeIndex >= 0;
+      const emptyList = rows.length === 0;
+      if (!onRow && !(emptyList && event.key === 'ArrowLeft')) return;
+      switch (event.key) {
+        case 'ArrowDown':
+          event.preventDefault();
+          focusEntryRow(activeIndex + 1);
+          break;
+        case 'ArrowUp':
+          event.preventDefault();
+          focusEntryRow(activeIndex - 1);
+          break;
+        case 'Enter': {
+          const child = children[activeIndex];
+          if (!child) return;
+          event.preventDefault();
+          handleEntryDoubleClick(child);
+          break;
+        }
+        case 'ArrowRight': {
+          const child = children[activeIndex];
+          if (!child) return;
+          event.preventDefault();
+          if (child.isDir) handleEntryDoubleClick(child);
+          break;
+        }
+        case 'ArrowLeft':
+          event.preventDefault();
+          goToParentFolder();
+          break;
+        default:
+          break;
+      }
+    }
+
+    window.addEventListener('keydown', handleListKeyDown);
+    return () => window.removeEventListener('keydown', handleListKeyDown);
+  });
+
   function showPasswordPrompt(prompt: PasswordPrompt, errorText: string | null) {
     setPasswordPrompt(prompt);
     setPasswordInput('');
@@ -625,6 +722,7 @@ export function App({ gateway, initialSettings, settingsPromise }: AppProps) {
   function clearOpenedArchive() {
     archivePathRef.current = null;
     readingPositionTokenRef.current += 1;
+    pendingEntryFocusRef.current = null;
     setArchive(null);
     setCompletion(null);
     setArchivePassword(null);
@@ -647,6 +745,7 @@ export function App({ gateway, initialSettings, settingsPromise }: AppProps) {
 
   function applyOpenedArchive(path: string, entries: ArchiveEntry[], password: string | null) {
     archivePathRef.current = path;
+    pendingEntryFocusRef.current = null;
     setArchive(createArchiveView(path, entries));
     setArchivePassword(password);
     setCompletion(null);
@@ -1513,9 +1612,36 @@ export function App({ gateway, initialSettings, settingsPromise }: AppProps) {
 
   function enterFolder(child: FolderChild) {
     if (!archive) return;
+    pendingEntryFocusRef.current = null;
     setArchive({
       ...archive,
       currentDir: [...archive.currentDir, child.name],
+      selectedPaths: [],
+    });
+  }
+
+  function focusEntryRow(index: number) {
+    const list = entryListRef.current;
+    if (!list) return;
+    const rows = Array.from(list.querySelectorAll<HTMLButtonElement>('.entry-row'));
+    if (rows.length === 0) return;
+    const clamped = Math.min(Math.max(index, 0), rows.length - 1);
+    const row = rows[clamped];
+    row.focus();
+    if (typeof row.scrollIntoView === 'function') {
+      row.scrollIntoView({ block: 'nearest' });
+    }
+  }
+
+  function goToParentFolder() {
+    if (!archive || archive.currentDir.length === 0) return;
+    const folderName = archive.currentDir[archive.currentDir.length - 1];
+    const parentDir = archive.currentDir.slice(0, -1);
+    const parentPrefix = parentDir.join('/');
+    pendingEntryFocusRef.current = parentPrefix ? `${parentPrefix}/${folderName}` : folderName;
+    setArchive({
+      ...archive,
+      currentDir: parentDir,
       selectedPaths: [],
     });
   }
@@ -1539,13 +1665,6 @@ export function App({ gateway, initialSettings, settingsPromise }: AppProps) {
     void enterViewer({ images, startIndex: foundIndex });
   }
 
-  function handleEntryKeyDown(event: React.KeyboardEvent<HTMLButtonElement>, child: FolderChild) {
-    if (event.key === 'Enter') {
-      event.preventDefault();
-      handleEntryDoubleClick(child);
-    }
-  }
-
   function toggleSelected(path: string) {
     setArchive((current) => {
       if (!current) return current;
@@ -1558,6 +1677,7 @@ export function App({ gateway, initialSettings, settingsPromise }: AppProps) {
 
   function goToDir(depth: number) {
     if (!archive) return;
+    pendingEntryFocusRef.current = null;
     setArchive({
       ...archive,
       currentDir: archive.currentDir.slice(0, depth),
@@ -1945,7 +2065,7 @@ export function App({ gateway, initialSettings, settingsPromise }: AppProps) {
                 <span>크기</span>
                 <span>종류</span>
               </div>
-              <ul className="entry-list" aria-label="압축 파일 항목">
+              <ul ref={entryListRef} className="entry-list" aria-label="압축 파일 항목">
                 {children.map((child) => (
                   <li key={child.path} className="entry-item">
                     <input
@@ -1959,9 +2079,9 @@ export function App({ gateway, initialSettings, settingsPromise }: AppProps) {
                       type="button"
                       className="entry-row"
                       data-dir={child.isDir}
+                      data-entry-path={child.path}
                       aria-label={child.name}
                       onDoubleClick={() => handleEntryDoubleClick(child)}
-                      onKeyDown={(event) => handleEntryKeyDown(event, child)}
                     >
                       <span className="entry-name-cell">
                         <span className="entry-icon" aria-hidden="true">
