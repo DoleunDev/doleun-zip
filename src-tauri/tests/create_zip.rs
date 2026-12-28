@@ -65,13 +65,40 @@ fn zip_entry_names(path: &Path) -> Vec<String> {
 }
 
 fn assert_no_partial_files(dir: &Path) {
-    let leftovers: Vec<String> = fs::read_dir(dir)
+    let leftovers = temp_files(dir);
+    assert!(leftovers.is_empty(), "leftover temp files: {leftovers:?}");
+}
+
+fn temp_files(dir: &Path) -> Vec<PathBuf> {
+    let mut paths: Vec<PathBuf> = fs::read_dir(dir)
         .unwrap()
         .filter_map(|entry| entry.ok())
-        .map(|entry| entry.file_name().to_string_lossy().into_owned())
-        .filter(|name| name.contains("partial"))
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.contains("partial"))
+        })
         .collect();
-    assert!(leftovers.is_empty(), "leftover temp files: {leftovers:?}");
+    paths.sort();
+    paths
+}
+
+#[cfg(windows)]
+fn hidden_attribute(path: &Path) -> Option<bool> {
+    use std::os::windows::fs::MetadataExt;
+
+    const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
+    match fs::metadata(path) {
+        Ok(metadata) => Some(metadata.file_attributes() & FILE_ATTRIBUTE_HIDDEN != 0),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => panic!("failed to read attributes of {}: {error}", path.display()),
+    }
+}
+
+#[cfg(not(windows))]
+fn hidden_attribute(_path: &Path) -> Option<bool> {
+    Some(true)
 }
 
 fn pattern_bytes(size: usize, seed: u64) -> Vec<u8> {
@@ -661,11 +688,22 @@ fn cancelling_parallel_compression_leaves_no_partial_or_spool_files() {
     let output = dir.join("big.zip");
     write_file(&output, b"existing archive");
     let cancel = AtomicBool::new(false);
+    let mut saw_partial = false;
+    let mut visible = Vec::new();
 
     let result = create_zip_with_conflict(
         &request("job-cancel-parallel", &output, &[&folder], None),
         &cancel,
         |update| {
+            for path in temp_files(&dir) {
+                let name = path.file_name().unwrap().to_string_lossy().into_owned();
+                if !name.contains(".partial.") {
+                    saw_partial = true;
+                }
+                if hidden_attribute(&path) == Some(false) {
+                    visible.push(name);
+                }
+            }
             if update.completed == 1 {
                 cancel.store(true, Ordering::SeqCst);
             }
@@ -681,6 +719,11 @@ fn cancelling_parallel_compression_leaves_no_partial_or_spool_files() {
 
     assert_eq!(result.status, CreateStatus::Cancelled);
     assert_eq!(result.added_count, 0);
+    assert!(saw_partial, "partial output was not observed before cancel");
+    assert!(
+        visible.is_empty(),
+        "visible temp files during cancel: {visible:?}"
+    );
     assert_eq!(fs::read(&output).unwrap(), b"existing archive");
     let mut leftover: Vec<String> = fs::read_dir(&dir)
         .unwrap()
@@ -689,6 +732,150 @@ fn cancelling_parallel_compression_leaves_no_partial_or_spool_files() {
         .collect();
     leftover.sort();
     assert_eq!(leftover, vec!["big".to_string(), "big.zip".to_string()]);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn hides_partial_file_for_small_files_during_progress_and_cleans_up() {
+    let dir = temp_dir("hidden-small");
+    let source = dir.join("note.txt");
+    write_file(&source, b"small note");
+    let output = dir.join("note.zip");
+    let cancel = AtomicBool::new(false);
+    let mut saw_partial = false;
+    let mut visible = Vec::new();
+
+    let result = create_zip_with_conflict(
+        &request("job-hidden-small", &output, &[&source], None),
+        &cancel,
+        |_| {
+            let partial = dir.join(".note.zip.job-hidden-small.partial");
+            if partial.exists() {
+                saw_partial = true;
+                if hidden_attribute(&partial) == Some(false) {
+                    visible.push(partial);
+                }
+            }
+            for path in temp_files(&dir) {
+                if hidden_attribute(&path) == Some(false) {
+                    visible.push(path);
+                }
+            }
+        },
+        |_| panic!("no conflict expected"),
+    )
+    .unwrap();
+
+    assert_eq!(result.status, CreateStatus::Completed);
+    assert!(
+        saw_partial,
+        "partial output was not observed during progress"
+    );
+    assert!(visible.is_empty(), "visible temp files: {visible:?}");
+    assert!(temp_files(&dir).is_empty());
+    #[cfg(windows)]
+    assert_eq!(hidden_attribute(&output), Some(false));
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn hides_temporary_spool_and_partial_files_during_creation_and_cleans_up() {
+    let dir = temp_dir("hidden-complete");
+    let source = dir.join("large.bin");
+    let data = pattern_bytes(8 * 1024 * 1024, 0x5151);
+    write_file(&source, &data);
+    let output = dir.join("large.zip");
+    let cancel = AtomicBool::new(false);
+    let mut saw_partial = false;
+    let mut saw_spool = false;
+    let mut visible = Vec::new();
+
+    let result = create_zip_with_conflict(
+        &request("job-hidden", &output, &[&source], None),
+        &cancel,
+        |_| {
+            for path in temp_files(&dir) {
+                let name = path.file_name().unwrap().to_string_lossy().into_owned();
+                if name.contains(".partial.") {
+                    saw_spool = true;
+                } else {
+                    saw_partial = true;
+                }
+                if hidden_attribute(&path) == Some(false) {
+                    visible.push(name);
+                }
+            }
+        },
+        |_| panic!("no conflict expected"),
+    )
+    .unwrap();
+
+    assert_eq!(result.status, CreateStatus::Completed);
+    assert_eq!(result.added_count, 1);
+    assert!(
+        visible.is_empty(),
+        "visible temp files during creation: {visible:?}"
+    );
+    assert!(
+        saw_partial,
+        "partial output file was not observed in progress callbacks"
+    );
+    assert!(
+        saw_spool,
+        "spool file was not observed in progress callbacks"
+    );
+    assert!(temp_files(&dir).is_empty());
+    #[cfg(windows)]
+    assert_eq!(hidden_attribute(&output), Some(false));
+    assert_eq!(read_entry(&output, "large.bin", None).unwrap(), data);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn failed_creation_cleans_up_temporary_files_and_keeps_existing_output() {
+    let dir = temp_dir("hidden-error");
+    let source = dir.join("vanishing.txt");
+    write_file(&source, b"data");
+    let output = dir.join("bundle.zip");
+    write_file(&output, b"existing archive");
+    let cancel = AtomicBool::new(false);
+    let mut first_progress = true;
+    let mut visible = Vec::new();
+
+    let result = create_zip_with_conflict(
+        &request("job-hidden-error", &output, &[&source], None),
+        &cancel,
+        |_| {
+            for path in temp_files(&dir) {
+                if hidden_attribute(&path) == Some(false) {
+                    visible.push(path);
+                }
+            }
+            if first_progress {
+                first_progress = false;
+                fs::remove_file(&source).unwrap();
+            }
+        },
+        |_| {
+            Ok(ConflictResolution {
+                action: ConflictAction::Overwrite,
+                apply_all: false,
+            })
+        },
+    )
+    .unwrap();
+
+    assert_eq!(result.status, CreateStatus::Failed);
+    assert_eq!(result.added_count, 0);
+    let error = result.error.unwrap();
+    assert_eq!(error.code, ErrorCode::IoError);
+    assert_eq!(error.message, "파일을 읽을 수 없습니다.");
+    assert!(visible.is_empty(), "visible temp files: {visible:?}");
+    assert!(temp_files(&dir).is_empty());
+    assert_eq!(fs::read(&output).unwrap(), b"existing archive");
 
     let _ = fs::remove_dir_all(&dir);
 }

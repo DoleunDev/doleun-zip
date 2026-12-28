@@ -269,6 +269,10 @@ where
                 let _ = fs::remove_file(&temp_path);
                 return Err(AppError::save_failed());
             }
+            if mark_visible(&final_output).is_err() {
+                let _ = fs::remove_file(&final_output);
+                return Err(AppError::save_failed());
+            }
             Ok(result_for(
                 &final_output,
                 total,
@@ -366,6 +370,76 @@ fn spool_path(temp_path: &Path, index: usize) -> PathBuf {
     let mut name = temp_path.as_os_str().to_os_string();
     name.push(format!(".{index}.partial"));
     PathBuf::from(name)
+}
+
+#[cfg(target_os = "windows")]
+fn update_hidden_attribute(path: &Path, hidden: bool) -> io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+
+    const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
+    const FILE_ATTRIBUTE_NORMAL: u32 = 0x80;
+    const INVALID_FILE_ATTRIBUTES: u32 = u32::MAX;
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetFileAttributesW(file_name: *const u16) -> u32;
+        fn SetFileAttributesW(file_name: *const u16, attributes: u32) -> i32;
+    }
+
+    let wide_path: Vec<u16> = path
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let current = unsafe { GetFileAttributesW(wide_path.as_ptr()) };
+    if current == INVALID_FILE_ATTRIBUTES {
+        return Err(io::Error::last_os_error());
+    }
+    let mut updated = if hidden {
+        (current | FILE_ATTRIBUTE_HIDDEN) & !FILE_ATTRIBUTE_NORMAL
+    } else {
+        current & !FILE_ATTRIBUTE_HIDDEN
+    };
+    if updated == 0 {
+        updated = FILE_ATTRIBUTE_NORMAL;
+    }
+    if unsafe { SetFileAttributesW(wide_path.as_ptr(), updated) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// 출력 폴더에 만드는 임시 파일은 Windows 탐색기에 보이지 않도록 숨김 속성으로 만든다.
+#[cfg(target_os = "windows")]
+fn create_hidden_file(path: &Path) -> io::Result<File> {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
+    let file = fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .attributes(FILE_ATTRIBUTE_HIDDEN)
+        .open(path)?;
+    update_hidden_attribute(path, true)?;
+    Ok(file)
+}
+
+#[cfg(not(target_os = "windows"))]
+fn create_hidden_file(path: &Path) -> io::Result<File> {
+    File::create(path)
+}
+
+fn mark_visible(path: &Path) -> io::Result<()> {
+    #[cfg(target_os = "windows")]
+    {
+        update_hidden_attribute(path, false)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = path;
+        Ok(())
+    }
 }
 
 struct WorkerScratch {
@@ -467,7 +541,7 @@ fn write_archive<F: FnMut(CreateProgress)>(
     processed: &AtomicU64,
     progress: &mut ProgressReporter<F>,
 ) -> WriteOutcome {
-    let file = match File::create(temp_path) {
+    let file = match create_hidden_file(temp_path) {
         Ok(file) => file,
         Err(_) => return WriteOutcome::Failed(AppError::save_failed()),
     };
@@ -633,7 +707,7 @@ impl Write for SpoolSink {
                 .path
                 .as_ref()
                 .ok_or_else(|| io::Error::other("missing spool path"))?;
-            let file = File::create(path)?;
+            let file = create_hidden_file(path)?;
             let mut file = BufWriter::new(file);
             if !self.memory.is_empty() {
                 file.write_all(&self.memory)?;
