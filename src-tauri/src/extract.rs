@@ -4,7 +4,6 @@ use std::io::{self, BufReader, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-use flate2::bufread::GzDecoder;
 use rar_rs::{
     ArchiveReader as RarArchiveReader, EntryId as RarEntryId, ReadOptions as RarReadOptions,
 };
@@ -14,14 +13,12 @@ use zip::ZipArchive;
 
 use crate::archive::{
     list_raw_entries, map_rar_error, map_sevenz_error, map_zip_error, normalize_password,
-    normalize_path, ArchiveFormat,
+    normalize_path, open_gzip_decoder, open_tar_reader, ArchiveFormat,
 };
 use crate::conflict::{apply_conflict_action, ConflictAction, ConflictPrompt, ConflictResolution};
 use crate::error::AppError;
 use crate::split::{resolve_archive, ArchiveSource, MultiPartReader};
 use crate::workers::{self, RunStatus, WorkerAction, CHUNK_SIZE};
-
-const STREAM_BUFFER_SIZE: usize = 64 * 1024;
 
 static NEXT_TEMP_FILE: AtomicU64 = AtomicU64::new(0);
 
@@ -260,7 +257,7 @@ fn open_zip_archive(
     source: &ArchiveSource,
 ) -> Result<ZipArchive<BufReader<MultiPartReader>>, AppError> {
     let reader = source.open_reader()?;
-    ZipArchive::new(BufReader::new(reader)).map_err(|_| AppError::corrupt_archive())
+    ZipArchive::new(BufReader::new(reader)).map_err(map_zip_error)
 }
 
 struct TempOutput {
@@ -519,17 +516,9 @@ where
     if cancel.load(Ordering::SeqCst) {
         return RunOutcome::Cancelled;
     }
-    let file = match File::open(source.primary_path()) {
-        Ok(file) => file,
-        Err(_) => return RunOutcome::Failed(AppError::io_error()),
-    };
-    let reader: Box<dyn Read> = if gzip {
-        Box::new(GzDecoder::new(BufReader::with_capacity(
-            STREAM_BUFFER_SIZE,
-            file,
-        )))
-    } else {
-        Box::new(BufReader::with_capacity(STREAM_BUFFER_SIZE, file))
+    let reader = match open_tar_reader(source.primary_path(), gzip) {
+        Ok(reader) => reader,
+        Err(error) => return RunOutcome::Failed(error),
     };
     let mut archive = TarArchive::new(reader);
     let entries = match archive.entries() {
@@ -580,11 +569,10 @@ where
     if cancel.load(Ordering::SeqCst) {
         return RunOutcome::Cancelled;
     }
-    let file = match File::open(source.primary_path()) {
-        Ok(file) => file,
-        Err(_) => return RunOutcome::Failed(AppError::io_error()),
+    let mut decoder = match open_gzip_decoder(source.primary_path()) {
+        Ok(decoder) => decoder,
+        Err(error) => return RunOutcome::Failed(error),
     };
-    let mut decoder = GzDecoder::new(BufReader::with_capacity(STREAM_BUFFER_SIZE, file));
     match write_entry(&mut decoder, &target.output_path, cancel) {
         EntryOutcome::Completed => {
             run.complete_entry(target.entry_path);

@@ -11,10 +11,24 @@ use zip::{HasZipMetadata, ZipArchive};
 
 use crate::error::{AppError, ErrorCode};
 use crate::split::{next_rar_part_name, resolve_archive, ArchiveSource};
+use crate::workers::CHUNK_SIZE;
 
 pub(crate) const UTF8_FLAG: u16 = 0x0800;
 
-const STREAM_BUFFER_SIZE: usize = 64 * 1024;
+pub(crate) fn open_tar_reader(path: &Path, gzip: bool) -> Result<Box<dyn Read>, AppError> {
+    let file = File::open(path).map_err(|_| AppError::io_error())?;
+    let buffered = BufReader::with_capacity(CHUNK_SIZE, file);
+    Ok(if gzip {
+        Box::new(GzDecoder::new(buffered))
+    } else {
+        Box::new(buffered)
+    })
+}
+
+pub(crate) fn open_gzip_decoder(path: &Path) -> Result<GzDecoder<BufReader<File>>, AppError> {
+    let file = File::open(path).map_err(|_| AppError::io_error())?;
+    Ok(GzDecoder::new(BufReader::with_capacity(CHUNK_SIZE, file)))
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ArchiveFormat {
@@ -379,15 +393,7 @@ pub(crate) fn map_zip_error(error: ZipError) -> AppError {
 }
 
 fn list_tar_entries(path: &Path, gzip: bool) -> Result<Vec<RawArchiveEntry>, AppError> {
-    let file = File::open(path).map_err(|_| AppError::io_error())?;
-    let reader: Box<dyn Read> = if gzip {
-        Box::new(GzDecoder::new(BufReader::with_capacity(
-            STREAM_BUFFER_SIZE,
-            file,
-        )))
-    } else {
-        Box::new(BufReader::with_capacity(STREAM_BUFFER_SIZE, file))
-    };
+    let reader = open_tar_reader(path, gzip)?;
     let mut archive = tar::Archive::new(reader);
     let entries = archive.entries().map_err(|_| AppError::corrupt_archive())?;
     let mut result = Vec::new();
@@ -433,10 +439,9 @@ fn gzip_entry_name(path: &Path) -> Result<String, AppError> {
 }
 
 fn list_gzip_entries(path: &Path) -> Result<Vec<RawArchiveEntry>, AppError> {
-    let file = File::open(path).map_err(|_| AppError::io_error())?;
-    let mut decoder = GzDecoder::new(BufReader::with_capacity(STREAM_BUFFER_SIZE, file));
+    let mut decoder = open_gzip_decoder(path)?;
     let mut size = 0u64;
-    let mut buffer = [0u8; STREAM_BUFFER_SIZE];
+    let mut buffer = [0u8; CHUNK_SIZE];
     loop {
         match decoder.read(&mut buffer) {
             Ok(0) => break,
@@ -609,16 +614,7 @@ fn read_rar_entry(
 }
 
 fn read_tar_entry(source: &ArchiveSource, wanted: &str, gzip: bool) -> Result<Vec<u8>, AppError> {
-    let path = source.primary_path();
-    let file = File::open(path).map_err(|_| AppError::io_error())?;
-    let reader: Box<dyn Read> = if gzip {
-        Box::new(GzDecoder::new(BufReader::with_capacity(
-            STREAM_BUFFER_SIZE,
-            file,
-        )))
-    } else {
-        Box::new(BufReader::with_capacity(STREAM_BUFFER_SIZE, file))
-    };
+    let reader = open_tar_reader(source.primary_path(), gzip)?;
     let mut archive = tar::Archive::new(reader);
     let entries = archive.entries().map_err(|_| AppError::corrupt_archive())?;
     for entry_result in entries {
@@ -648,8 +644,7 @@ fn read_gzip_entry(source: &ArchiveSource, wanted: &str) -> Result<Vec<u8>, AppE
     if gzip_entry_name(path)? != wanted {
         return Err(AppError::corrupt_archive());
     }
-    let file = File::open(path).map_err(|_| AppError::io_error())?;
-    let mut decoder = GzDecoder::new(BufReader::with_capacity(STREAM_BUFFER_SIZE, file));
+    let mut decoder = open_gzip_decoder(path)?;
     let mut bytes = Vec::new();
     decoder
         .read_to_end(&mut bytes)
