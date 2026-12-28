@@ -92,6 +92,7 @@ function ViewerPage({
   const mediaReadyRef = useRef(onMediaReady);
   mediaReadyRef.current = onMediaReady;
   const [state, setState] = useState<ViewerPageState>({ status: 'idle' });
+  const [loaded, setLoaded] = useState(false);
   const urlRef = useRef<string | null>(null);
   const revokeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -149,6 +150,12 @@ function ViewerPage({
     }
   }, [state]);
 
+  // 세로 보기는 이미지 높이가 정해진 뒤에 자리 표시를 줄여야 스크롤 위치가 튀지 않는다.
+  useLayoutEffect(() => {
+    if (!loaded) return;
+    mediaReadyRef.current?.();
+  }, [loaded]);
+
   function handleDisplayError() {
     cache.invalidate(archivePath, image.path, password);
     if (urlRef.current !== null) {
@@ -169,11 +176,23 @@ function ViewerPage({
     );
   }
 
-  if (vertical && state.status !== 'ready') {
-    return placeholder !== null ? (
-      <div className="viewer-scroll-placeholder">{placeholder}</div>
-    ) : (
-      <div className="viewer-scroll-placeholder" aria-hidden="true" />
+  if (vertical) {
+    const ready = state.status === 'ready';
+    return (
+      <div className="viewer-scroll-content" data-loaded={ready && loaded ? 'true' : 'false'}>
+        {ready ? (
+          <img
+            className="viewer-image"
+            data-fit={fitMode}
+            src={state.url}
+            alt={image.name}
+            onLoad={() => setLoaded(true)}
+            onError={handleDisplayError}
+          />
+        ) : placeholder !== null ? (
+          placeholder
+        ) : null}
+      </div>
     );
   }
 

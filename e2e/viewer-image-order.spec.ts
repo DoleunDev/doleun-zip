@@ -52,6 +52,42 @@ async function setupFake(page: Page, extra: Record<string, unknown> = {}) {
   await expect(page.getByRole('heading', { name: 'collection.zip' })).toBeVisible();
 }
 
+// 가짜 백엔드는 이미지 디코딩을 늦출 수 없어, 새 이미지의 src 반영을 늦춰 느린 디코딩을 재현한다.
+async function delayImageSources(page: Page, delayMs: number) {
+  await page.evaluate((delay) => {
+    const descriptor = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, 'src');
+    const originalSetAttribute = Element.prototype.setAttribute;
+    if (descriptor?.set) {
+      Object.defineProperty(HTMLImageElement.prototype, 'src', {
+        configurable: true,
+        get() {
+          return descriptor.get!.call(this);
+        },
+        set(value: string) {
+          const image = this as HTMLImageElement;
+          setTimeout(() => descriptor.set!.call(image, value), delay);
+        },
+      });
+    }
+    Element.prototype.setAttribute = function (name: string, value: string) {
+      if (this instanceof HTMLImageElement && name === 'src') {
+        const image = this;
+        setTimeout(() => originalSetAttribute.call(image, name, value), delay);
+        return;
+      }
+      return originalSetAttribute.call(this, name, value);
+    };
+  }, delayMs);
+}
+
+function loadedImageAlts() {
+  return (nodes: Element[]) =>
+    nodes.map((node) => {
+      const image = node as HTMLImageElement;
+      return image.complete && image.naturalWidth > 0 ? image.getAttribute('alt') : null;
+    });
+}
+
 test('전체 이미지 순서로 폴더 경계를 넘어 넘긴다', async ({ page }) => {
   await setupFake(page);
   await page.getByRole('button', { name: 'vol2' }).dblclick();
@@ -118,11 +154,7 @@ test('세로 스크롤은 폴더 경계를 넘어 전체 이미지 순서로 보
   await expect(viewer.locator('.viewer-stage')).toHaveAttribute('data-mode', 'vertical');
   await expect(viewer.locator('.viewer-scroll-page')).toHaveCount(8);
   await expect
-    .poll(() =>
-      viewer.locator('.viewer-scroll-page img').evaluateAll((nodes) =>
-        nodes.map((node) => node.getAttribute('alt')),
-      ),
-    )
+    .poll(() => viewer.locator('.viewer-scroll-page img').evaluateAll(loadedImageAlts()))
     .toEqual(ORDERED_NAMES.slice(0, 5));
   await expect(viewer.getByLabel('페이지 위치')).toHaveText('2 / 8');
 
@@ -138,6 +170,41 @@ test('세로 스크롤은 폴더 경계를 넘어 전체 이미지 순서로 보
 
   await page.keyboard.press('Escape');
   await expect(viewer).toHaveCount(0);
+});
+
+test('이미지가 늦게 표시되어도 세로 스크롤 위치가 튀지 않는다', async ({ page }) => {
+  await setupFake(page, { settings: { defaultViewMode: 'vertical' } });
+  await page.getByRole('button', { name: 'vol2' }).dblclick();
+  await page.getByRole('button', { name: '1.png' }).dblclick();
+
+  const viewer = page.getByRole('region', { name: '내부 뷰어' });
+  await expect(viewer).toBeVisible();
+  await expect(viewer.getByLabel('페이지 위치')).toHaveText('2 / 8');
+  await expect
+    .poll(() => viewer.locator('.viewer-scroll-page img').evaluateAll(loadedImageAlts()))
+    .toEqual(ORDERED_NAMES.slice(0, 5));
+
+  await delayImageSources(page, 150);
+  await viewer.locator('[data-page-index="6"]').evaluate((element) => {
+    element.scrollIntoView({ block: 'start' });
+  });
+  await expect
+    .poll(() =>
+      viewer.locator('.viewer-scroll-page img').evaluateAll((nodes) => {
+        if (nodes.length !== 5) return false;
+        return nodes.every((node) => {
+          const image = node as HTMLImageElement;
+          return image.complete && image.naturalWidth > 0;
+        });
+      }),
+    )
+    .toBe(true);
+  await expect(viewer.getByLabel('페이지 위치')).toHaveText('7 / 8');
+
+  await viewer.locator('[data-page-index="4"]').evaluate((element) => {
+    element.scrollIntoView({ block: 'start' });
+  });
+  await expect(viewer.getByLabel('페이지 위치')).toHaveText('5 / 8');
 });
 
 test('폴더 안 이미지 더블클릭·이어서 보기·읽던 위치가 전체 이미지 순서를 따른다', async ({

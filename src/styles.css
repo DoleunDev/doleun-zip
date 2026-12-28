@@ -1390,6 +1390,18 @@ input:focus-visible {
   justify-content: center;
 }
 
+.viewer-scroll-content {
+  width: 100%;
+  min-height: 100vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.viewer-scroll-content[data-loaded='true'] {
+  min-height: 0;
+}
+
 .viewer-scroll-placeholder {
   width: 100%;
   min-height: 100vh;
