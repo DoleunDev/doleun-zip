@@ -92,7 +92,7 @@ function ViewerPage({
   const mediaReadyRef = useRef(onMediaReady);
   mediaReadyRef.current = onMediaReady;
   const [state, setState] = useState<ViewerPageState>({ status: 'idle' });
-  const [loaded, setLoaded] = useState(false);
+  const [imageLoaded, setImageLoaded] = useState(false);
   const urlRef = useRef<string | null>(null);
   const revokeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -152,9 +152,9 @@ function ViewerPage({
 
   // 세로 보기는 이미지 높이가 정해진 뒤에 자리 표시를 줄여야 스크롤 위치가 튀지 않는다.
   useLayoutEffect(() => {
-    if (!loaded) return;
+    if (!imageLoaded) return;
     mediaReadyRef.current?.();
-  }, [loaded]);
+  }, [imageLoaded]);
 
   function handleDisplayError() {
     cache.invalidate(archivePath, image.path, password);
@@ -176,22 +176,26 @@ function ViewerPage({
     );
   }
 
+  const imageElement =
+    state.status === 'ready' ? (
+      <img
+        className="viewer-image"
+        data-fit={fitMode}
+        src={state.url}
+        alt={image.name}
+        onLoad={vertical ? () => setImageLoaded(true) : () => mediaReadyRef.current?.()}
+        onError={handleDisplayError}
+      />
+    ) : null;
+
   if (vertical) {
     const ready = state.status === 'ready';
     return (
-      <div className="viewer-scroll-content" data-loaded={ready && loaded ? 'true' : 'false'}>
-        {ready ? (
-          <img
-            className="viewer-image"
-            data-fit={fitMode}
-            src={state.url}
-            alt={image.name}
-            onLoad={() => setLoaded(true)}
-            onError={handleDisplayError}
-          />
-        ) : placeholder !== null ? (
-          placeholder
-        ) : null}
+      <div
+        className="viewer-scroll-content"
+        data-loaded={ready && imageLoaded ? 'true' : 'false'}
+      >
+        {ready ? imageElement : placeholder}
       </div>
     );
   }
@@ -199,16 +203,7 @@ function ViewerPage({
   return (
     <>
       {placeholder}
-      {state.status === 'ready' && (
-        <img
-          className="viewer-image"
-          data-fit={fitMode}
-          src={state.url}
-          alt={image.name}
-          onLoad={() => mediaReadyRef.current?.()}
-          onError={handleDisplayError}
-        />
-      )}
+      {imageElement}
     </>
   );
 }
