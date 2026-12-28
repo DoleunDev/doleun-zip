@@ -44,7 +44,7 @@ import {
 } from './zipTarget';
 import { errorMessage, createJobId, isPasswordError } from './extraction';
 import { ProgressMeter } from './ProgressMeter';
-import { emptyProgressMetrics } from './progress';
+import { initialProgress } from './progress';
 import { listChildren, type FolderChild } from './folderView';
 import { collectAllImages } from './imageOrder';
 import { isImageName } from './images';
@@ -768,7 +768,7 @@ export function App({ gateway, initialSettings, settingsPromise }: AppProps) {
     const password = passwordOverride === undefined ? archivePassword : passwordOverride;
     const jobId = createJobId();
     setJob({ jobId });
-    setProgress({ jobId, completed: 0, total: 0, currentEntry: null, ...emptyProgressMetrics() });
+    setProgress(initialProgress(jobId));
     try {
       const result = await gateway.extractArchive(
         { jobId, archivePath, destination, entries, password },
@@ -907,13 +907,7 @@ export function App({ gateway, initialSettings, settingsPromise }: AppProps) {
     setCreateCancelling(false);
     showCreateConflictPrompt(null);
     setCreateJob({ jobId: request.jobId });
-    setCreateProgress({
-      jobId: request.jobId,
-      completed: 0,
-      total: 0,
-      currentEntry: null,
-      ...emptyProgressMetrics(),
-    });
+    setCreateProgress(initialProgress(request.jobId));
     try {
       const result = await gateway.createZip(
         request,
@@ -1196,7 +1190,7 @@ export function App({ gateway, initialSettings, settingsPromise }: AppProps) {
         setEachView({
           items: results.map((entry) => ({ ...entry })),
           activeIndex: index,
-          progress: { jobId, completed: 0, total: 0, currentEntry: null, ...emptyProgressMetrics() },
+          progress: initialProgress(jobId),
           cancelling: false,
           done: false,
         });

@@ -95,13 +95,7 @@ impl EtaTracker {
     pub fn update(&mut self, processed_bytes: u64, elapsed: Duration) -> ProgressMetrics {
         let elapsed = elapsed.max(self.last_elapsed);
         self.last_elapsed = elapsed;
-        let processed = if self.total_bytes > 0 {
-            processed_bytes
-                .max(self.processed_bytes)
-                .min(self.total_bytes)
-        } else {
-            processed_bytes.max(self.processed_bytes)
-        };
+        let processed = processed_bytes.max(self.processed_bytes);
         self.processed_bytes = processed;
 
         if let Some(back) = self.samples.back_mut() {
@@ -143,6 +137,9 @@ impl EtaTracker {
             (RemainingState::Unavailable, None)
         } else if elapsed < REMAINING_CALCULATION_WINDOW {
             (RemainingState::Calculating, None)
+        } else if processed > self.total_bytes {
+            // 알려진 크기 합보다 많이 처리됐다면 크기를 모르는 항목이 섞인 것이다.
+            (RemainingState::Unavailable, None)
         } else if remaining_bytes == 0 {
             (RemainingState::Ready, Some(0))
         } else if rate <= 0.0 {
@@ -296,17 +293,22 @@ mod tests {
 
     #[test]
     fn recent_speed_changes_move_remaining_time_gradually() {
-        let mut tracker = EtaTracker::new(10_000);
+        let mut tracker = EtaTracker::new(20_000);
         tracker.update(0, Duration::ZERO);
         let mut remaining = Vec::new();
-        for step in 1..=24 {
-            let elapsed_ms = step * 500;
+        let mut processed_f = 0.0f64;
+        for step in 1..=120 {
+            let elapsed_ms = step * 100;
             let seconds = elapsed_ms as f64 / 1000.0;
-            let processed = if seconds <= 4.0 {
-                (1_000.0 * seconds) as u64
+            let speed = if seconds <= 3.0 {
+                200.0
+            } else if seconds <= 6.0 {
+                1_000.0
             } else {
-                (4_000.0 + 250.0 * (seconds - 4.0)) as u64
+                200.0
             };
+            processed_f += speed * 0.1;
+            let processed = processed_f as u64;
             let metrics = tracker.update(processed, Duration::from_millis(elapsed_ms));
             if Duration::from_millis(elapsed_ms) < REMAINING_CALCULATION_WINDOW {
                 assert_eq!(metrics.remaining_state, RemainingState::Calculating);
@@ -315,21 +317,25 @@ mod tests {
             assert_eq!(metrics.remaining_state, RemainingState::Ready);
             remaining.push(metrics.remaining_seconds.unwrap());
         }
-        let fastest = remaining[1];
-        let slowest = *remaining.last().unwrap();
+        let before_speedup = remaining[10]; // t=3.5s, still mostly the slow recent window
+        let after_speedup = remaining[40]; // t=6.5s, fast window lowers remaining
+        let after_slowdown = *remaining.last().unwrap(); // t=12s, slow window raises it again
         assert!(
-            slowest > fastest,
-            "remaining should grow when speed drops: {remaining:?}"
+            after_speedup < before_speedup,
+            "remaining should shrink after speeding up: {remaining:?}"
         );
         assert!(
-            slowest <= 30,
+            after_slowdown > after_speedup,
+            "remaining should grow after slowing down: {remaining:?}"
+        );
+        assert!(
+            after_slowdown <= 150,
             "remaining should stay bounded: {remaining:?}"
         );
         for pair in remaining.windows(2) {
             let (before, after) = (pair[0] as f64, pair[1] as f64);
-            let allowed = before * 1.6 + 1.0;
             assert!(
-                after <= allowed,
+                after <= before * 1.5 + 1.0 && after >= before * 0.7 - 1.0,
                 "remaining jumped too sharply: {remaining:?}"
             );
         }
@@ -394,6 +400,17 @@ mod tests {
         assert_eq!(metrics.remaining_state, RemainingState::Unavailable);
         assert_eq!(metrics.remaining_seconds, None);
         assert_eq!(metrics.total_bytes, 0);
+    }
+
+    #[test]
+    fn processed_bytes_exceeding_known_total_hides_remaining_time() {
+        let mut tracker = EtaTracker::new(100);
+        tracker.update(0, Duration::ZERO);
+        let metrics = tracker.update(150, Duration::from_secs(3));
+        assert_eq!(metrics.processed_bytes, 150);
+        assert_eq!(metrics.total_bytes, 100);
+        assert_eq!(metrics.remaining_state, RemainingState::Unavailable);
+        assert_eq!(metrics.remaining_seconds, None);
     }
 
     #[test]

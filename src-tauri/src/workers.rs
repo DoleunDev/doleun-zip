@@ -38,17 +38,6 @@ pub trait WorkerObserver<R> {
     }
 }
 
-struct ClosureObserver<C>(C);
-
-impl<R, C> WorkerObserver<R> for ClosureObserver<C>
-where
-    C: FnMut(usize, R) -> Result<WorkerAction, AppError>,
-{
-    fn on_result(&mut self, index: usize, value: R) -> Result<WorkerAction, AppError> {
-        (self.0)(index, value)
-    }
-}
-
 /// 동시에 진행하거나 결과를 기다리는 작업 수를 제한하는 슬롯.
 struct InFlightSlots {
     available: Mutex<usize>,
@@ -286,56 +275,6 @@ where
     } else {
         Ok(RunStatus::Completed)
     }
-}
-
-/// 작업을 논리 CPU 코어 수만큼의 작업자로 동시에 실행하고 결과를 작업 번호 순서대로 돌려준다.
-/// 진행/대기 중인 작업 수는 `max_in_flight`를 넘지 않아 동시에 유지하는 버퍼가 제한된다.
-/// `work`의 마지막 인자는 다른 작업의 오류로 중단 요청이 들어왔는지 알려 주는 깃발이다.
-pub fn run_ordered<T, R, S, I, W, C>(
-    jobs: &[T],
-    cancel: &AtomicBool,
-    max_in_flight: usize,
-    init: I,
-    work: W,
-    on_result: C,
-) -> Result<RunStatus, AppError>
-where
-    T: Sync,
-    R: Send,
-    I: Fn() -> S + Sync,
-    W: Fn(&mut S, usize, &T, &AtomicBool) -> Result<Option<R>, AppError> + Sync,
-    C: FnMut(usize, R) -> Result<WorkerAction, AppError>,
-{
-    let mut observer = ClosureObserver(on_result);
-    run(jobs, cancel, max_in_flight, true, init, work, &mut observer)
-}
-
-/// 서로 독립적인 작업(예: ZIP 항목 풀기)을 여러 작업자로 동시에 실행하고 끝나는 순서대로 돌려준다.
-pub fn run_parallel<T, R, S, I, W, C>(
-    jobs: &[T],
-    cancel: &AtomicBool,
-    max_in_flight: usize,
-    init: I,
-    work: W,
-    on_result: C,
-) -> Result<RunStatus, AppError>
-where
-    T: Sync,
-    R: Send,
-    I: Fn() -> S + Sync,
-    W: Fn(&mut S, usize, &T, &AtomicBool) -> Result<Option<R>, AppError> + Sync,
-    C: FnMut(usize, R) -> Result<WorkerAction, AppError>,
-{
-    let mut observer = ClosureObserver(on_result);
-    run(
-        jobs,
-        cancel,
-        max_in_flight,
-        false,
-        init,
-        work,
-        &mut observer,
-    )
 }
 
 pub fn run_ordered_with_observer<T, R, S, I, W, O>(

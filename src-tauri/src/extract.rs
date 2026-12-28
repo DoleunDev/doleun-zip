@@ -146,6 +146,45 @@ where
         self.current_entry = Some(entry_path);
         self.emit_current(true);
     }
+
+    fn write_entry_progress<R: Read + ?Sized>(
+        &mut self,
+        reader: &mut R,
+        output_path: &Path,
+    ) -> EntryOutcome {
+        let processed = self.processed;
+        let cancel = self.cancel;
+        let mut on_bytes = |bytes: usize| {
+            processed.fetch_add(bytes as u64, Ordering::SeqCst);
+            self.tick();
+        };
+        write_entry(reader, output_path, cancel, &mut on_bytes)
+    }
+
+    fn write_rar_progress(
+        &mut self,
+        archive: &mut RarArchiveReader,
+        id: RarEntryId,
+        archive_path: &Path,
+        output_path: &Path,
+        password_provided: bool,
+    ) -> EntryOutcome {
+        let processed = self.processed;
+        let cancel = self.cancel;
+        let mut on_bytes = |bytes: usize| {
+            processed.fetch_add(bytes as u64, Ordering::SeqCst);
+            self.tick();
+        };
+        write_rar_entry(
+            archive,
+            id,
+            archive_path,
+            output_path,
+            cancel,
+            password_provided,
+            &mut on_bytes,
+        )
+    }
 }
 
 pub fn extract_archive<F>(
@@ -509,14 +548,7 @@ where
         if !queued.is_empty() {
             targets_by_name.insert(name, queued);
         }
-        let processed = run.processed;
-        let outcome = {
-            let mut on_bytes = |bytes: usize| {
-                processed.fetch_add(bytes as u64, Ordering::SeqCst);
-                run.tick();
-            };
-            write_entry(data, &target.output_path, cancel, &mut on_bytes)
-        };
+        let outcome = run.write_entry_progress(data, &target.output_path);
         match outcome {
             EntryOutcome::Completed => {
                 run.complete_entry(target.entry_path);
@@ -574,22 +606,13 @@ where
         let Some(&id) = ids.get(target.index) else {
             return RunOutcome::Failed(AppError::corrupt_archive());
         };
-        let processed = run.processed;
-        let outcome = {
-            let mut on_bytes = |bytes: usize| {
-                processed.fetch_add(bytes as u64, Ordering::SeqCst);
-                run.tick();
-            };
-            write_rar_entry(
-                &mut archive,
-                id,
-                archive_path,
-                &target.output_path,
-                cancel,
-                password.is_some(),
-                &mut on_bytes,
-            )
-        };
+        let outcome = run.write_rar_progress(
+            &mut archive,
+            id,
+            archive_path,
+            &target.output_path,
+            password.is_some(),
+        );
         match outcome {
             EntryOutcome::Completed => run.complete_entry(target.entry_path),
             EntryOutcome::Cancelled => return RunOutcome::Cancelled,
@@ -637,14 +660,7 @@ where
         let Some(target) = planned_by_index.remove(&index) else {
             continue;
         };
-        let processed = run.processed;
-        let outcome = {
-            let mut on_bytes = |bytes: usize| {
-                processed.fetch_add(bytes as u64, Ordering::SeqCst);
-                run.tick();
-            };
-            write_entry(&mut entry, &target.output_path, cancel, &mut on_bytes)
-        };
+        let outcome = run.write_entry_progress(&mut entry, &target.output_path);
         match outcome {
             EntryOutcome::Completed => run.complete_entry(target.entry_path),
             EntryOutcome::Cancelled => return RunOutcome::Cancelled,
@@ -677,14 +693,7 @@ where
         Ok(decoder) => decoder,
         Err(error) => return RunOutcome::Failed(error),
     };
-    let processed = run.processed;
-    let outcome = {
-        let mut on_bytes = |bytes: usize| {
-            processed.fetch_add(bytes as u64, Ordering::SeqCst);
-            run.tick();
-        };
-        write_entry(&mut decoder, &target.output_path, cancel, &mut on_bytes)
-    };
+    let outcome = run.write_entry_progress(&mut decoder, &target.output_path);
     match outcome {
         EntryOutcome::Completed => {
             run.complete_entry(target.entry_path);

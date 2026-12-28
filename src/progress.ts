@@ -1,8 +1,20 @@
-import type { ProgressMetrics, RemainingTimeState } from './contract';
+import type { ExtractProgress, ProgressMetrics, RemainingTimeState } from './contract';
 import { formatSize } from './format';
 
 /** 남은 시간을 표시할 수 있는 기준 시간. 실제 백엔드 계산 단위와 같은 값이다. */
 export const REMAINING_CALCULATION_WINDOW_MS = 2500;
+export const REMAINING_RATE_WINDOW_MS = 3000;
+export const MAX_REMAINING_SECONDS = 24 * 60 * 60;
+
+export function initialProgress(jobId: string): ExtractProgress {
+  return {
+    jobId,
+    completed: 0,
+    total: 0,
+    currentEntry: null,
+    ...emptyProgressMetrics(),
+  };
+}
 
 export function emptyProgressMetrics(): ProgressMetrics {
   return {

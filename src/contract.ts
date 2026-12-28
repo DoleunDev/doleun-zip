@@ -144,12 +144,7 @@ export interface CreateZipRequest {
   password?: string | null;
 }
 
-export interface CreateProgress extends ProgressMetrics {
-  jobId: string;
-  completed: number;
-  total: number;
-  currentEntry: string | null;
-}
+export type CreateProgress = ExtractProgress;
 
 export type CreateStatus = 'completed' | 'cancelled' | 'failed';
 

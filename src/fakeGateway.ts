@@ -17,7 +17,7 @@ import {
   type ReadingPosition,
   type UpdateInfo,
 } from './contract';
-import { FakeProgressTracker } from './fakeProgress';
+import { advanceFakeProgress, FakeProgressTracker, pauseWhileWaiting } from './fakeProgress';
 import { archiveDisplayName, directoryName, isArchiveName, joinPath } from './format';
 import { DEFAULT_SETTINGS, normalizeSettings } from './settings';
 
@@ -378,8 +378,8 @@ export function createFakeGateway(config: FakeConfig = {}): Gateway {
       const targets = archive.entries.filter(
         (entry) => !entry.isDir && matchesSelection(request.entries, entry.path),
       );
-      const total = targets.length;
-      const totalBytes = targets.reduce(
+      let total = targets.length;
+      let totalBytes = targets.reduce(
         (sum, entry) => sum + (Number.isFinite(entry.size) ? Math.max(0, entry.size) : 0),
         0,
       );
@@ -412,12 +412,14 @@ export function createFakeGateway(config: FakeConfig = {}): Gateway {
                   .filter((entry) => conflictSet.has(entry.path))
                   .map((entry) => entry.path);
                 const prompt: ConflictPrompt = { jobId: request.jobId, conflicts: remaining };
-                tracker.pause(Date.now());
-                resolution = await new Promise<ConflictResolution>((resolve) => {
-                  pendingConflicts.set(request.jobId, resolve);
-                  onConflict(prompt);
-                });
-                tracker.resume(Date.now());
+                resolution = await pauseWhileWaiting(
+                  tracker,
+                  () =>
+                    new Promise<ConflictResolution>((resolve) => {
+                      pendingConflicts.set(request.jobId, resolve);
+                      onConflict(prompt);
+                    }),
+                );
                 if (cancelled.has(request.jobId)) {
                   return result(request.destination, completed, 'cancelled');
                 }
@@ -436,6 +438,11 @@ export function createFakeGateway(config: FakeConfig = {}): Gateway {
               }
             }
             if (resolution.action === 'skip') {
+              total -= 1;
+              const skippedSize = Number.isFinite(target.size) ? Math.max(0, target.size) : 0;
+              totalBytes = Math.max(0, totalBytes - skippedSize);
+              tracker.setTotalBytes(totalBytes);
+              emitProgress();
               continue;
             }
           }
@@ -446,22 +453,18 @@ export function createFakeGateway(config: FakeConfig = {}): Gateway {
             totalBytes,
             startProcessed + (Number.isFinite(target.size) ? Math.max(0, target.size) : 0),
           );
-          if (delay > 0) {
-            const step = Math.min(100, delay);
-            let elapsed = 0;
-            while (elapsed < delay) {
-              const chunk = Math.min(step, delay - elapsed);
-              const wasCancelled = await sleepUnlessCancelled(chunk, request.jobId);
-              elapsed += chunk;
-              if (wasCancelled) {
-                return result(request.destination, completed, 'cancelled');
-              }
-              const fraction = elapsed / delay;
-              processedBytes = Math.floor(
-                startProcessed + (endProcessed - startProcessed) * fraction,
-              );
+          const wasCancelled = await advanceFakeProgress(
+            startProcessed,
+            endProcessed,
+            delay,
+            (ms) => sleepUnlessCancelled(ms, request.jobId),
+            (processed) => {
+              processedBytes = processed;
               emitProgress();
-            }
+            },
+          );
+          if (wasCancelled) {
+            return result(request.destination, completed, 'cancelled');
           }
           if (behavior.failAfter !== undefined && completed === behavior.failAfter) {
             return result(
@@ -554,12 +557,14 @@ export function createFakeGateway(config: FakeConfig = {}): Gateway {
               jobId: request.jobId,
               conflicts: [outputPath],
             };
-            tracker.pause(Date.now());
-            resolution = await new Promise<ConflictResolution>((resolve) => {
-              pendingConflicts.set(request.jobId, resolve);
-              onConflict(prompt);
-            });
-            tracker.resume(Date.now());
+            resolution = await pauseWhileWaiting(
+              tracker,
+              () =>
+                new Promise<ConflictResolution>((resolve) => {
+                  pendingConflicts.set(request.jobId, resolve);
+                  onConflict(prompt);
+                }),
+            );
             if (cancelled.has(request.jobId)) {
               return recordCreateResult(createResult(outputPath, 0, 'cancelled'));
             }
@@ -585,22 +590,18 @@ export function createFakeGateway(config: FakeConfig = {}): Gateway {
           const startProcessed = processedBytes;
           const endProcessed = Math.floor(((index + 1) * totalBytes) / total);
           const delay = Math.max(0, behavior.delayMs ?? 10);
-          if (delay > 0) {
-            const step = Math.min(100, delay);
-            let elapsed = 0;
-            while (elapsed < delay) {
-              const chunk = Math.min(step, delay - elapsed);
-              const wasCancelled = await sleepUnlessCancelled(chunk, request.jobId);
-              elapsed += chunk;
-              if (wasCancelled) {
-                return recordCreateResult(createResult(outputPath, 0, 'cancelled'));
-              }
-              const fraction = elapsed / delay;
-              processedBytes = Math.floor(
-                startProcessed + (endProcessed - startProcessed) * fraction,
-              );
+          const wasCancelled = await advanceFakeProgress(
+            startProcessed,
+            endProcessed,
+            delay,
+            (ms) => sleepUnlessCancelled(ms, request.jobId),
+            (processed) => {
+              processedBytes = processed;
               emitProgress();
-            }
+            },
+          );
+          if (wasCancelled) {
+            return recordCreateResult(createResult(outputPath, 0, 'cancelled'));
           }
           if (behavior.failAfter !== undefined && completed === behavior.failAfter) {
             return recordCreateResult(

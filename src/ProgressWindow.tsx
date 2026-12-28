@@ -15,7 +15,7 @@ import {
 } from './contract';
 import { createJobId, errorMessage, isPasswordError } from './extraction';
 import { ProgressMeter } from './ProgressMeter';
-import { emptyProgressMetrics } from './progress';
+import { initialProgress } from './progress';
 import {
   archiveDisplayName,
   defaultExtractDestination,
@@ -345,7 +345,7 @@ function ExtractionProgressRunner({
     setConflictPrompt(null);
     setApplyToAll(false);
     setResolvingConflict(false);
-    setProgress({ jobId, completed: 0, total: 0, currentEntry: null, ...emptyProgressMetrics() });
+    setProgress(initialProgress(jobId));
     try {
       const outcome = await gateway.extractArchive(
         {
@@ -750,7 +750,7 @@ function CreateProgressRunner({ gateway, request, settings }: ProgressWindowRunn
     setCancelling(false);
     setConflictPrompt(null);
     setResolvingConflict(false);
-    setProgress({ jobId, completed: 0, total: 0, currentEntry: null, ...emptyProgressMetrics() });
+    setProgress(initialProgress(jobId));
     try {
       const outcome = await gateway.createZip(
         createRequest,

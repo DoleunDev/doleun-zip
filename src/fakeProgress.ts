@@ -1,15 +1,16 @@
 import type { ProgressMetrics, RemainingTimeState } from './contract';
-
-const REMAINING_CALCULATION_WINDOW_MS = 2500;
-const RATE_WINDOW_MS = 3000;
-const MAX_REMAINING_SECONDS = 24 * 60 * 60;
+import {
+  MAX_REMAINING_SECONDS,
+  REMAINING_CALCULATION_WINDOW_MS,
+  REMAINING_RATE_WINDOW_MS,
+} from './progress';
 
 /**
  * 가짜 백엔드가 실제 백엔드와 같은 진행 데이터 계약(용량·진행 시간·속도·남은 시간)을
  * 내보내도록 시간과 처리량을 추적한다.
  */
 export class FakeProgressTracker {
-  private readonly totalBytes: number;
+  private totalBytes: number;
   private readonly startedAt: number;
   private pausedAt: number | null = null;
   private pausedTotalMs = 0;
@@ -24,6 +25,10 @@ export class FakeProgressTracker {
   private activeElapsedMs(now: number): number {
     const effective = this.pausedAt ?? now;
     return Math.max(0, effective - this.startedAt - this.pausedTotalMs);
+  }
+
+  setTotalBytes(totalBytes: number) {
+    this.totalBytes = Math.max(0, Math.floor(totalBytes));
   }
 
   pause(now: number) {
@@ -48,7 +53,7 @@ export class FakeProgressTracker {
     } else {
       this.samples.push({ elapsedMs, processedBytes: processed });
     }
-    const windowStart = elapsedMs - RATE_WINDOW_MS;
+    const windowStart = elapsedMs - REMAINING_RATE_WINDOW_MS;
     while (this.samples.length >= 2 && this.samples[1].elapsedMs <= windowStart) {
       this.samples.shift();
     }
@@ -87,5 +92,40 @@ export class FakeProgressTracker {
       remainingSeconds,
       remainingState,
     };
+  }
+}
+
+/** 처리 구간을 일정한 조각으로 나눠 진행 알림을 내보낸다. 취소되면 true를 돌려준다. */
+export async function advanceFakeProgress(
+  startProcessed: number,
+  endProcessed: number,
+  delayMs: number,
+  waitChunk: (ms: number) => Promise<boolean>,
+  onProcessed: (processedBytes: number) => void,
+): Promise<boolean> {
+  if (delayMs <= 0) return false;
+  const step = Math.min(100, delayMs);
+  let elapsed = 0;
+  while (elapsed < delayMs) {
+    const chunk = Math.min(step, delayMs - elapsed);
+    const wasCancelled = await waitChunk(chunk);
+    elapsed += chunk;
+    if (wasCancelled) return true;
+    const fraction = elapsed / delayMs;
+    onProcessed(Math.floor(startProcessed + (endProcessed - startProcessed) * fraction));
+  }
+  return false;
+}
+
+/** 사용자 답을 기다리는 동안 진행 시계를 멈춘다. */
+export async function pauseWhileWaiting<T>(
+  tracker: FakeProgressTracker,
+  wait: () => Promise<T>,
+): Promise<T> {
+  tracker.pause(Date.now());
+  try {
+    return await wait();
+  } finally {
+    tracker.resume(Date.now());
   }
 }

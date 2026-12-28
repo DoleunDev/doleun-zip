@@ -4,7 +4,7 @@ const DOWNLOADS = 'C:\\Users\\tester\\Downloads';
 const ARCHIVE = `${DOWNLOADS}\\만화.zip`;
 const FOLDER = `${DOWNLOADS}\\만화`;
 const BIG_SIZE = 4 * 1024 * 1024;
-const LONG_DELAY_MS = 3600;
+const LONG_DELAY_MS = 6000;
 
 async function openProgressWindow(
   page: Page,
@@ -168,4 +168,31 @@ test('메인 화면 압축하기 진행 카드에 같은 형식의 진행 정보
   await expectProgressDetails(page, '압축하기 진행률', BIG_SIZE);
   await page.getByRole('button', { name: '취소' }).click();
   await expect(page.getByRole('heading', { name: '압축하기 중단됨' })).toBeVisible();
+});
+
+test('비밀번호 대기 중에는 진행 시간이 늘지 않는다', async ({ page }) => {
+  await openProgressWindow(
+    page,
+    {
+      archives: {
+        [ARCHIVE]: {
+          entries: [{ path: 'secret.bin', isDir: false, size: 1024 }],
+          password: 'secret',
+        },
+      },
+      extract: { [ARCHIVE]: { delayMs: 50 } },
+      settings: { completionAction: 'show_completion' },
+    },
+    'extract_here',
+    ARCHIVE,
+  );
+
+  const dialog = page.getByRole('dialog', { name: '비밀번호가 필요합니다' });
+  await expect(dialog).toBeVisible();
+  await expect(page.getByText('진행 시간 00:00')).toBeVisible();
+  await page.waitForTimeout(1200);
+  await expect(page.getByText('진행 시간 00:00')).toBeVisible();
+  await dialog.getByLabel('비밀번호').fill('secret');
+  await dialog.getByRole('button', { name: '확인' }).click();
+  await expect(page.getByRole('heading', { name: '풀기 완료' })).toBeVisible({ timeout: 10000 });
 });
