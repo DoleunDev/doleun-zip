@@ -112,6 +112,27 @@ fn print_summary(label: &str, warmup: Option<Duration>, timings: &mut [Duration]
     println!("{label} median: {:.4}s", median.as_secs_f64());
 }
 
+fn run_benchmark<P, W>(label: &str, runs: usize, mut prepare: P, mut work: W)
+where
+    P: FnMut(usize),
+    W: FnMut(usize),
+{
+    let mut timings = Vec::new();
+    let mut warmup = None;
+    for run in 0..=runs {
+        prepare(run);
+        let started = Instant::now();
+        work(run);
+        let elapsed = started.elapsed();
+        if run == 0 {
+            warmup = Some(elapsed);
+        } else {
+            timings.push(elapsed);
+        }
+    }
+    print_summary(label, warmup, &mut timings);
+}
+
 #[test]
 #[ignore = "manual performance benchmark"]
 fn benchmark_zip_creation_standard_set() {
@@ -121,32 +142,28 @@ fn benchmark_zip_creation_standard_set() {
     let output = root.join("created.zip");
     let runs = benchmark_runs();
     let cancel = AtomicBool::new(false);
-    let mut timings = Vec::new();
-    let mut warmup = None;
-    for run in 0..=runs {
-        let _ = fs::remove_file(&output);
-        let request = create_request("bench-create", &output, &[&small_dir, &large_dir]);
-        let started = Instant::now();
-        let result = create_zip_with_conflict(
-            &request,
-            &cancel,
-            |_| {},
-            |_| panic!("no conflict expected"),
-        )
-        .unwrap();
-        let elapsed = started.elapsed();
-        assert_eq!(result.status, CreateStatus::Completed);
-        assert_eq!(result.added_count, 303);
-        if run == 0 {
-            warmup = Some(elapsed);
-        } else {
-            timings.push(elapsed);
-        }
-    }
+    run_benchmark(
+        "standard create",
+        runs,
+        |_| {
+            let _ = fs::remove_file(&output);
+        },
+        |_| {
+            let request = create_request("bench-create", &output, &[&small_dir, &large_dir]);
+            let result = create_zip_with_conflict(
+                &request,
+                &cancel,
+                |_| {},
+                |_| panic!("no conflict expected"),
+            )
+            .unwrap();
+            assert_eq!(result.status, CreateStatus::Completed);
+            assert_eq!(result.added_count, 303);
+        },
+    );
     let bytes = fs::metadata(&output).unwrap().len();
     println!("standard zip output: {bytes} bytes");
     let _ = fs::remove_file(&output);
-    print_summary("standard create", warmup, &mut timings);
 }
 
 #[test]
@@ -164,25 +181,21 @@ fn benchmark_zip_extraction_standard_set() {
     let dest_root = root.join("dest");
     let cancel = AtomicBool::new(false);
     let runs = benchmark_runs();
-    let mut timings = Vec::new();
-    let mut warmup = None;
-    for run in 0..=runs {
-        let dest = dest_root.join(format!("run-{run}"));
-        let _ = fs::remove_dir_all(&dest);
-        let request = extract_request(&zip, &dest);
-        let started = Instant::now();
-        let result = extract_archive(&request, &cancel, |_| {}).unwrap();
-        let elapsed = started.elapsed();
-        assert_eq!(result.status, ExtractStatus::Completed);
-        assert_eq!(result.extracted_count, 303);
-        if run == 0 {
-            warmup = Some(elapsed);
-        } else {
-            timings.push(elapsed);
-        }
-        let _ = fs::remove_dir_all(&dest);
-    }
-    print_summary("standard extract", warmup, &mut timings);
+    run_benchmark(
+        "standard extract",
+        runs,
+        |_| {
+            let _ = fs::remove_dir_all(&dest_root);
+        },
+        |run| {
+            let dest = dest_root.join(format!("run-{run}"));
+            let request = extract_request(&zip, &dest);
+            let result = extract_archive(&request, &cancel, |_| {}).unwrap();
+            assert_eq!(result.status, ExtractStatus::Completed);
+            assert_eq!(result.extracted_count, 303);
+        },
+    );
+    let _ = fs::remove_dir_all(&dest_root);
 }
 
 #[test]
@@ -202,31 +215,26 @@ fn benchmark_create_folder() {
     }
     let runs = benchmark_runs();
     let cancel = AtomicBool::new(false);
-    let mut timings = Vec::new();
-    let mut warmup = None;
-    for run in 0..=runs {
-        let _ = fs::remove_file(&output);
-        let request = create_request("bench-create-folder", &output, &[&folder]);
-        let started = Instant::now();
-        let result = create_zip_with_conflict(
-            &request,
-            &cancel,
-            |_| {},
-            |_| panic!("no conflict expected"),
-        )
-        .unwrap();
-        let elapsed = started.elapsed();
-        assert_eq!(result.status, CreateStatus::Completed);
-        if run == 0 {
-            warmup = Some(elapsed);
-            println!("folder create warmup: {:.4}s", elapsed.as_secs_f64());
-        } else {
-            timings.push(elapsed);
-        }
-    }
+    run_benchmark(
+        "folder create",
+        runs,
+        |_| {
+            let _ = fs::remove_file(&output);
+        },
+        |_| {
+            let request = create_request("bench-create-folder", &output, &[&folder]);
+            let result = create_zip_with_conflict(
+                &request,
+                &cancel,
+                |_| {},
+                |_| panic!("no conflict expected"),
+            )
+            .unwrap();
+            assert_eq!(result.status, CreateStatus::Completed);
+        },
+    );
     let bytes = fs::metadata(&output).unwrap().len();
     println!("folder zip output: {} ({} bytes)", output.display(), bytes);
-    print_summary("folder create", warmup, &mut timings);
 }
 
 #[test]
@@ -244,29 +252,27 @@ fn benchmark_extract_folder() {
     fs::create_dir_all(&dest_root).unwrap();
     let runs = benchmark_runs();
     let cancel = AtomicBool::new(false);
-    let mut timings = Vec::new();
-    let mut warmup = None;
     let mut expected_count = None;
-    for run in 0..=runs {
-        let dest = dest_root.join(format!("run-{run}"));
-        let _ = fs::remove_dir_all(&dest);
-        let request = extract_request(&zip, &dest);
-        let started = Instant::now();
-        let result = extract_archive(&request, &cancel, |_| {}).unwrap();
-        let elapsed = started.elapsed();
-        assert_eq!(result.status, ExtractStatus::Completed);
-        match expected_count {
-            Some(count) => assert_eq!(result.extracted_count, count),
-            None => expected_count = Some(result.extracted_count),
-        }
-        if run == 0 {
-            warmup = Some(elapsed);
-            println!("folder extract warmup: {:.4}s", elapsed.as_secs_f64());
-        } else {
-            timings.push(elapsed);
-        }
-        let _ = fs::remove_dir_all(&dest);
-    }
-    println!("folder extract entries: {}", expected_count.unwrap_or(0));
-    print_summary("folder extract", warmup, &mut timings);
+    run_benchmark(
+        "folder extract",
+        runs,
+        |_| {
+            let _ = fs::remove_dir_all(&dest_root);
+        },
+        |run| {
+            let dest = dest_root.join(format!("run-{run}"));
+            let request = extract_request(&zip, &dest);
+            let result = extract_archive(&request, &cancel, |_| {}).unwrap();
+            assert_eq!(result.status, ExtractStatus::Completed);
+            match expected_count {
+                Some(count) => assert_eq!(result.extracted_count, count),
+                None => expected_count = Some(result.extracted_count),
+            }
+        },
+    );
+    let _ = fs::remove_dir_all(&dest_root);
+    println!(
+        "folder extract entries: {}",
+        expected_count.expect("at least one extraction run")
+    );
 }

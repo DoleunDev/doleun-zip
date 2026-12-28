@@ -15,6 +15,7 @@
 - ZIP **압축하기**·**풀기** 전: `8c772e7` (ZIP 병렬화 작업 전)
 - 첫 화면 전: `9874260` (첫 화면 작업 전)
 - 후: 속도 개선이 모두 합쳐진 `3681740`
+- 기준 시점에는 이번에 확장한 `src-tauri/tests/extract_benchmark.rs` 측정 코드가 없으므로, 같은 공개 함수(`create_zip_with_conflict`, `extract_archive`)를 호출하는 임시 측정 코드를 넣어 같은 릴리스 프로필로 측정한 뒤 되돌렸다. 첫 화면도 같은 방식으로 임시 계측 코드를 넣어 측정하고 되돌렸다.
 
 ## 표준 테스트 세트 (ZIP)
 
@@ -27,6 +28,7 @@
 
 - 압축하기 5회: 전 3.8174~3.9419초, 후 1.1669~1.1994초
 - 풀기 5회: 전 0.8519~0.9193초, 후 0.4203~0.4299초
+- 7z·tar.gz 같은 연속 스트림 형식은 병렬화 대상이 아니어서 이 표에는 ZIP만 기록한다. 형식별 내용·호환성은 `cargo test`의 `formats` 통합 테스트로 확인한다.
 
 ## 첫 화면 (릴리스 빌드)
 
@@ -56,9 +58,9 @@
 
 ### 압축하기가 반디집 기준(8초)에 못 미치는 이유
 
-후 버전에서 가장 큰 파일 1.62GB 하나만 압축하는 데 중앙값 13.5841초가 걸린다. 이는 전체 압축 시간 14.8289초의 91.6%다. 나머지 307개 파일(약 1.1GB)은 다른 코어에서 동시에 처리되며 전체 시간을 약 1.25초만 늘린다.
+후 버전에서 가장 큰 파일 1.62GB 하나만 대상으로 **압축하기**를 실행하면 중앙값 13.5841초가 걸린다. 이는 전체 **압축하기**에 걸린 시간 14.8289초의 91.6%다. 나머지 307개 파일(약 1.1GB)은 다른 코어에서 동시에 처리되며 전체 시간을 약 1.25초만 늘린다.
 
-표준 ZIP은 파일 하나가 하나의 Deflate 스트림이어서 이 구현은 파일 하나 안을 쪼개 병렬 압축하지 않는다(ADR 0005). 따라서 1.62GB 파일이 단일 코어로 처리되는 시간이 압축 시간의 하한이 된다. 8초에 맞추려면 큰 파일의 스트림 자체를 쪼개 병렬 압축하거나 압축 단계·알고리즘을 바꿔야 하는데, 둘 다 이번 범위 밖이다.
+표준 ZIP은 파일 하나가 하나의 Deflate 스트림이어서 이 구현은 파일 하나의 스트림을 쪼개 여러 코어로 나누지 않는다(ADR 0005). 따라서 1.62GB 파일이 단일 코어로 처리되는 시간이 **압축하기**에 걸리는 시간의 하한이 된다. 8초에 맞추려면 큰 파일의 스트림 자체를 여러 코어로 나누거나 압축률·알고리즘을 바꿔야 하는데, 둘 다 이번 범위 밖이다.
 
 ## 내부 뷰어 미리 읽기
 
@@ -82,4 +84,10 @@ $env:DOLEUN_BENCH_ZIP = 'D:\doleun-zip-bench-tmp\after.zip'
 $env:DOLEUN_BENCH_DEST = 'D:\doleun-zip-bench-tmp\extract'
 $env:DOLEUN_BENCH_RUNS = '3'
 cargo test --release --manifest-path src-tauri/Cargo.toml --test extract_benchmark benchmark_extract_folder -- --ignored --nocapture --test-threads=1
+
+# 가장 큰 파일 하나만 압축하기 (원인 수치 재현, DOLEUN_BENCH_FOLDER에는 파일도 넣을 수 있다)
+$env:DOLEUN_BENCH_FOLDER = 'D:\압축8초_풀기4초\PapakatsuPandemics_Data\sharedassets0.assets.resS'
+$env:DOLEUN_BENCH_OUTPUT = 'D:\doleun-zip-bench-tmp\big-only.zip'
+$env:DOLEUN_BENCH_RUNS = '2'
+cargo test --release --manifest-path src-tauri/Cargo.toml --test extract_benchmark benchmark_create_folder -- --ignored --nocapture --test-threads=1
 ```
