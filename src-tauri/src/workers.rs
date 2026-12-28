@@ -30,6 +30,25 @@ pub enum WorkerAction {
     Stop,
 }
 
+/// 작업자 결과를 받는 처리기. 결과가 없을 때도 주기적으로 `on_tick`을 불러 진행 상황을 알릴 수 있다.
+pub trait WorkerObserver<R> {
+    fn on_result(&mut self, index: usize, value: R) -> Result<WorkerAction, AppError>;
+    fn on_tick(&mut self) -> Result<(), AppError> {
+        Ok(())
+    }
+}
+
+struct ClosureObserver<C>(C);
+
+impl<R, C> WorkerObserver<R> for ClosureObserver<C>
+where
+    C: FnMut(usize, R) -> Result<WorkerAction, AppError>,
+{
+    fn on_result(&mut self, index: usize, value: R) -> Result<WorkerAction, AppError> {
+        (self.0)(index, value)
+    }
+}
+
 /// 동시에 진행하거나 결과를 기다리는 작업 수를 제한하는 슬롯.
 struct InFlightSlots {
     available: Mutex<usize>,
@@ -88,17 +107,17 @@ enum Message<R> {
     Failed(AppError),
 }
 
-fn handle_result<R, C>(
-    on_result: &mut C,
+fn handle_result<R, O>(
+    observer: &mut O,
     cancel: &AtomicBool,
     slots: &InFlightSlots,
     index: usize,
     value: R,
 ) -> Result<WorkerAction, AppError>
 where
-    C: FnMut(usize, R) -> Result<WorkerAction, AppError>,
+    O: WorkerObserver<R>,
 {
-    let action = on_result(index, value)?;
+    let action = observer.on_result(index, value)?;
     if action == WorkerAction::Continue {
         slots.release();
         if cancel.load(Ordering::SeqCst) {
@@ -108,21 +127,21 @@ where
     Ok(action)
 }
 
-fn run<T, R, S, I, W, C>(
+fn run<T, R, S, I, W, O>(
     jobs: &[T],
     cancel: &AtomicBool,
     max_in_flight: usize,
     ordered: bool,
     init: I,
     work: W,
-    mut on_result: C,
+    observer: &mut O,
 ) -> Result<RunStatus, AppError>
 where
     T: Sync,
     R: Send,
     I: Fn() -> S + Sync,
     W: Fn(&mut S, usize, &T, &AtomicBool) -> Result<Option<R>, AppError> + Sync,
-    C: FnMut(usize, R) -> Result<WorkerAction, AppError>,
+    O: WorkerObserver<R>,
 {
     if jobs.is_empty() {
         return Ok(RunStatus::Completed);
@@ -199,13 +218,7 @@ where
                     if ordered {
                         pending.insert(index, value);
                         while let Some(value) = pending.remove(&next_expected) {
-                            match handle_result(
-                                &mut on_result,
-                                cancel,
-                                &slots,
-                                next_expected,
-                                value,
-                            ) {
+                            match handle_result(observer, cancel, &slots, next_expected, value) {
                                 Ok(WorkerAction::Continue) => {
                                     next_expected += 1;
                                     delivered += 1;
@@ -221,7 +234,7 @@ where
                             }
                         }
                     } else {
-                        match handle_result(&mut on_result, cancel, &slots, index, value) {
+                        match handle_result(observer, cancel, &slots, index, value) {
                             Ok(WorkerAction::Continue) => {
                                 delivered += 1;
                             }
@@ -247,7 +260,12 @@ where
                     failure = Some(error);
                     break;
                 }
-                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Timeout) => {
+                    if let Err(error) = observer.on_tick() {
+                        failure = Some(error);
+                        break;
+                    }
+                }
                 Err(RecvTimeoutError::Disconnected) => {
                     if cancel.load(Ordering::SeqCst) {
                         cancelled = true;
@@ -288,7 +306,8 @@ where
     W: Fn(&mut S, usize, &T, &AtomicBool) -> Result<Option<R>, AppError> + Sync,
     C: FnMut(usize, R) -> Result<WorkerAction, AppError>,
 {
-    run(jobs, cancel, max_in_flight, true, init, work, on_result)
+    let mut observer = ClosureObserver(on_result);
+    run(jobs, cancel, max_in_flight, true, init, work, &mut observer)
 }
 
 /// 서로 독립적인 작업(예: ZIP 항목 풀기)을 여러 작업자로 동시에 실행하고 끝나는 순서대로 돌려준다.
@@ -307,5 +326,32 @@ where
     W: Fn(&mut S, usize, &T, &AtomicBool) -> Result<Option<R>, AppError> + Sync,
     C: FnMut(usize, R) -> Result<WorkerAction, AppError>,
 {
-    run(jobs, cancel, max_in_flight, false, init, work, on_result)
+    let mut observer = ClosureObserver(on_result);
+    run(
+        jobs,
+        cancel,
+        max_in_flight,
+        false,
+        init,
+        work,
+        &mut observer,
+    )
+}
+
+pub fn run_ordered_with_observer<T, R, S, I, W, O>(
+    jobs: &[T],
+    cancel: &AtomicBool,
+    max_in_flight: usize,
+    init: I,
+    work: W,
+    observer: &mut O,
+) -> Result<RunStatus, AppError>
+where
+    T: Sync,
+    R: Send,
+    I: Fn() -> S + Sync,
+    W: Fn(&mut S, usize, &T, &AtomicBool) -> Result<Option<R>, AppError> + Sync,
+    O: WorkerObserver<R>,
+{
+    run(jobs, cancel, max_in_flight, true, init, work, observer)
 }

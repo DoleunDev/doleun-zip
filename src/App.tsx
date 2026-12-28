@@ -42,7 +42,9 @@ import {
   validateZipDialogInput,
   zipDialogTargetForInfos,
 } from './zipTarget';
-import { errorMessage, createJobId, isPasswordError, progressScale } from './extraction';
+import { errorMessage, createJobId, isPasswordError } from './extraction';
+import { ProgressMeter } from './ProgressMeter';
+import { emptyProgressMetrics } from './progress';
 import { listChildren, type FolderChild } from './folderView';
 import { collectAllImages } from './imageOrder';
 import { isImageName } from './images';
@@ -766,7 +768,7 @@ export function App({ gateway, initialSettings, settingsPromise }: AppProps) {
     const password = passwordOverride === undefined ? archivePassword : passwordOverride;
     const jobId = createJobId();
     setJob({ jobId });
-    setProgress({ jobId, completed: 0, total: 0, currentEntry: null });
+    setProgress({ jobId, completed: 0, total: 0, currentEntry: null, ...emptyProgressMetrics() });
     try {
       const result = await gateway.extractArchive(
         { jobId, archivePath, destination, entries, password },
@@ -905,7 +907,13 @@ export function App({ gateway, initialSettings, settingsPromise }: AppProps) {
     setCreateCancelling(false);
     showCreateConflictPrompt(null);
     setCreateJob({ jobId: request.jobId });
-    setCreateProgress({ jobId: request.jobId, completed: 0, total: 0, currentEntry: null });
+    setCreateProgress({
+      jobId: request.jobId,
+      completed: 0,
+      total: 0,
+      currentEntry: null,
+      ...emptyProgressMetrics(),
+    });
     try {
       const result = await gateway.createZip(
         request,
@@ -1188,7 +1196,7 @@ export function App({ gateway, initialSettings, settingsPromise }: AppProps) {
         setEachView({
           items: results.map((entry) => ({ ...entry })),
           activeIndex: index,
-          progress: { jobId, completed: 0, total: 0, currentEntry: null },
+          progress: { jobId, completed: 0, total: 0, currentEntry: null, ...emptyProgressMetrics() },
           cancelling: false,
           done: false,
         });
@@ -1552,24 +1560,7 @@ export function App({ gateway, initialSettings, settingsPromise }: AppProps) {
     createJob !== null ? (
       <section className="status-card" aria-label="압축하기 진행">
         <h1>압축하기 진행 중</h1>
-        <p className="progress-count">
-          {createProgress ? `${createProgress.completed} / ${createProgress.total}` : '준비 중…'}
-        </p>
-        {createProgress && (
-          <div
-            className="progress-bar"
-            role="progressbar"
-            aria-label="압축하기 진행률"
-            aria-valuemin={0}
-            aria-valuemax={createProgress.total}
-            aria-valuenow={createProgress.completed}
-          >
-            <span style={{ transform: progressScale(createProgress.completed, createProgress.total) }} />
-          </div>
-        )}
-        {createProgress?.currentEntry && (
-          <p className="progress-entry">{createProgress.currentEntry}</p>
-        )}
+        <ProgressMeter progress={createProgress} barLabel="압축하기 진행률" />
         <button
           type="button"
           className="secondary-button"
@@ -1684,20 +1675,10 @@ export function App({ gateway, initialSettings, settingsPromise }: AppProps) {
               {archiveDisplayName(eachView.items[eachView.activeIndex].archivePath)}
             </p>
           )}
-          {eachView.progress && (
-            <div
-              className="progress-bar"
-              role="progressbar"
-              aria-label="파일명 폴더에 풀기 진행률"
-              aria-valuemin={0}
-              aria-valuemax={eachView.progress.total}
-              aria-valuenow={eachView.progress.completed}
-            >
-              <span
-                style={{ transform: progressScale(eachView.progress.completed, eachView.progress.total) }}
-              />
-            </div>
-          )}
+          <ProgressMeter
+            progress={eachView.progress}
+            barLabel="파일명 폴더에 풀기 진행률"
+          />
           <button
             type="button"
             className="secondary-button"
@@ -1751,22 +1732,7 @@ export function App({ gateway, initialSettings, settingsPromise }: AppProps) {
       <>
         <section className="status-card" aria-label="풀기 진행">
           <h1>푸는 중</h1>
-          <p className="progress-count">
-            {progress ? `${progress.completed} / ${progress.total}` : '준비 중…'}
-          </p>
-          {progress && (
-            <div
-              className="progress-bar"
-              role="progressbar"
-              aria-label="풀기 진행률"
-              aria-valuemin={0}
-              aria-valuemax={progress.total}
-              aria-valuenow={progress.completed}
-            >
-              <span style={{ transform: progressScale(progress.completed, progress.total) }} />
-            </div>
-          )}
-          {progress?.currentEntry && <p className="progress-entry">{progress.currentEntry}</p>}
+          <ProgressMeter progress={progress} barLabel="풀기 진행률" />
           <button type="button" className="secondary-button" onClick={handleCancel} disabled={cancelling}>
             {cancelling ? '취소 중…' : '취소'}
           </button>

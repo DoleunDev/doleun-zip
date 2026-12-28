@@ -3,8 +3,9 @@ use std::fs::{self, File};
 use std::io::{self, BufReader, BufWriter, Read, Write};
 use std::num::Wrapping;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::OnceLock;
+use std::time::Instant;
 
 use flate2::write::DeflateEncoder;
 use flate2::Compression;
@@ -12,7 +13,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::conflict::{apply_conflict_action, ConflictAction, ConflictPrompt, ConflictResolution};
 use crate::error::AppError;
-use crate::workers::{self, RunStatus, WorkerAction, CHUNK_SIZE};
+use crate::progress::{ProgressClock, ProgressSampler, RemainingState};
+use crate::workers::{self, RunStatus, WorkerAction, WorkerObserver, CHUNK_SIZE};
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -31,6 +33,12 @@ pub struct CreateProgress {
     pub completed: u32,
     pub total: u32,
     pub current_entry: Option<String>,
+    pub processed_bytes: u64,
+    pub total_bytes: u64,
+    pub elapsed_ms: u64,
+    pub speed_bytes_per_second: u64,
+    pub remaining_seconds: Option<u64>,
+    pub remaining_state: RemainingState,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -81,6 +89,7 @@ struct PlannedEntry {
     fs_path: Option<PathBuf>,
     archive_name: String,
     is_dir: bool,
+    size: u64,
 }
 
 fn collect_source(
@@ -114,6 +123,7 @@ fn collect_entry(
             fs_path: None,
             archive_name: dir_name,
             is_dir: true,
+            size: 0,
         });
         let mut children = Vec::new();
         for child in fs::read_dir(path).map_err(|_| AppError::io_error())? {
@@ -135,6 +145,7 @@ fn collect_entry(
             fs_path: Some(path.to_path_buf()),
             archive_name,
             is_dir: false,
+            size: metadata.len(),
         });
     }
     Ok(())
@@ -150,6 +161,8 @@ where
     F: FnMut(CreateProgress),
     C: FnMut(ConflictPrompt) -> Result<ConflictResolution, AppError>,
 {
+    let started = Instant::now();
+    let mut clock = ProgressClock::new();
     let original_output = PathBuf::from(&request.output_path);
     if original_output
         .file_name()
@@ -186,7 +199,10 @@ where
             job_id: request.job_id.clone(),
             conflicts: vec![final_output.to_string_lossy().into_owned()],
         };
-        let resolution = on_conflict(prompt)?;
+        clock.pause(started.elapsed());
+        let resolution_result = on_conflict(prompt);
+        clock.resume(started.elapsed());
+        let resolution = resolution_result?;
         if cancel.load(Ordering::SeqCst) || resolution.action == ConflictAction::Skip {
             return Ok(result_for(
                 &original_output,
@@ -215,19 +231,30 @@ where
     let temp_path = parent.join(format!(".{}.{}.partial", file_name, request.job_id));
 
     let total = entries.iter().filter(|entry| !entry.is_dir).count() as u32;
+    let total_bytes = entries
+        .iter()
+        .filter(|entry| !entry.is_dir)
+        .map(|entry| entry.size)
+        .fold(0u64, u64::saturating_add);
+    let processed = AtomicU64::new(0);
     let mut progress = ProgressReporter {
         job_id: request.job_id.clone(),
         total,
         completed: 0,
+        processed: &processed,
+        started,
+        current_entry: None,
+        sampler: ProgressSampler::with_clock(total_bytes, clock),
         on_progress,
     };
-    progress.emit(None);
+    progress.emit(None, true);
 
     let outcome = write_archive(
         &temp_path,
         &entries,
         password.as_deref(),
         cancel,
+        &processed,
         &mut progress,
     );
     drop(progress);
@@ -279,21 +306,53 @@ fn result_for(
     }
 }
 
-struct ProgressReporter<F> {
+struct ProgressReporter<'a, F> {
     job_id: String,
     total: u32,
     completed: u32,
+    processed: &'a AtomicU64,
+    started: Instant,
+    current_entry: Option<String>,
+    sampler: ProgressSampler,
     on_progress: F,
 }
 
-impl<F: FnMut(CreateProgress)> ProgressReporter<F> {
-    fn emit(&mut self, current_entry: Option<String>) {
+impl<F: FnMut(CreateProgress)> ProgressReporter<'_, F> {
+    fn emit(&mut self, current_entry: Option<String>, force: bool) {
+        let processed = self.processed.load(Ordering::SeqCst);
+        let Some(metrics) = self
+            .sampler
+            .emit_if_due(processed, self.started.elapsed(), force)
+        else {
+            return;
+        };
         (self.on_progress)(CreateProgress {
             job_id: self.job_id.clone(),
             completed: self.completed,
             total: self.total,
             current_entry,
+            processed_bytes: metrics.processed_bytes,
+            total_bytes: metrics.total_bytes,
+            elapsed_ms: metrics.elapsed_ms,
+            speed_bytes_per_second: metrics.speed_bytes_per_second,
+            remaining_seconds: metrics.remaining_seconds,
+            remaining_state: metrics.remaining_state,
         });
+    }
+
+    fn emit_current(&mut self, force: bool) {
+        let current = self.current_entry.clone();
+        self.emit(current, force);
+    }
+
+    fn tick(&mut self) {
+        self.emit_current(false);
+    }
+
+    fn complete_entry(&mut self, entry_name: String) {
+        self.completed += 1;
+        self.current_entry = Some(entry_name);
+        self.emit_current(true);
     }
 }
 
@@ -330,6 +389,7 @@ fn compress_entry(
     spool_path: PathBuf,
     cancel: &AtomicBool,
     stop: &AtomicBool,
+    processed: &AtomicU64,
 ) -> Result<Option<PreparedEntry>, AppError> {
     if entry.is_dir {
         return Ok(Some(PreparedEntry::Directory));
@@ -349,6 +409,7 @@ fn compress_entry(
             Ok(read) => read,
             Err(_) => return Err(AppError::io_error()),
         };
+        processed.fetch_add(read as u64, Ordering::SeqCst);
         let chunk = &scratch.buffer[..read];
         hasher.update(chunk);
         encoder
@@ -366,11 +427,44 @@ fn compress_entry(
     })))
 }
 
+struct CreateZipObserver<'r, 'p, 'c, F> {
+    progress: &'r mut ProgressReporter<'p, F>,
+    entries: &'r [PlannedEntry],
+    zip: &'r mut ZipBuilder<BufWriter<File>>,
+    cancel: &'c AtomicBool,
+}
+
+impl<F: FnMut(CreateProgress)> WorkerObserver<PreparedEntry> for CreateZipObserver<'_, '_, '_, F> {
+    fn on_result(
+        &mut self,
+        index: usize,
+        prepared: PreparedEntry,
+    ) -> Result<WorkerAction, AppError> {
+        if self.cancel.load(Ordering::SeqCst) {
+            return Ok(WorkerAction::Stop);
+        }
+        let entry = &self.entries[index];
+        self.zip
+            .add_prepared_entry(&entry.archive_name, prepared)
+            .map_err(|_| AppError::creation_failed())?;
+        if !entry.is_dir {
+            self.progress.complete_entry(entry.archive_name.clone());
+        }
+        Ok(WorkerAction::Continue)
+    }
+
+    fn on_tick(&mut self) -> Result<(), AppError> {
+        self.progress.tick();
+        Ok(())
+    }
+}
+
 fn write_archive<F: FnMut(CreateProgress)>(
     temp_path: &Path,
     entries: &[PlannedEntry],
     password: Option<&[u8]>,
     cancel: &AtomicBool,
+    processed: &AtomicU64,
     progress: &mut ProgressReporter<F>,
 ) -> WriteOutcome {
     let file = match File::create(temp_path) {
@@ -380,30 +474,33 @@ fn write_archive<F: FnMut(CreateProgress)>(
     let mut zip = ZipBuilder::new(BufWriter::new(file), password);
     let max_in_flight = workers::worker_count();
     let spool_base = temp_path.to_path_buf();
-    let outcome = workers::run_ordered(
-        entries,
-        cancel,
-        max_in_flight,
-        || WorkerScratch {
-            buffer: vec![0u8; CHUNK_SIZE],
-        },
-        |scratch, index, entry, stop| {
-            compress_entry(scratch, entry, spool_path(&spool_base, index), cancel, stop)
-        },
-        |index, prepared| {
-            if cancel.load(Ordering::SeqCst) {
-                return Ok(WorkerAction::Stop);
-            }
-            let entry = &entries[index];
-            zip.add_prepared_entry(&entry.archive_name, prepared)
-                .map_err(|_| AppError::creation_failed())?;
-            if !entry.is_dir {
-                progress.completed += 1;
-                progress.emit(Some(entry.archive_name.clone()));
-            }
-            Ok(WorkerAction::Continue)
-        },
-    );
+    let outcome = {
+        let mut observer = CreateZipObserver {
+            progress,
+            entries,
+            zip: &mut zip,
+            cancel,
+        };
+        workers::run_ordered_with_observer(
+            entries,
+            cancel,
+            max_in_flight,
+            || WorkerScratch {
+                buffer: vec![0u8; CHUNK_SIZE],
+            },
+            |scratch, index, entry, stop| {
+                compress_entry(
+                    scratch,
+                    entry,
+                    spool_path(&spool_base, index),
+                    cancel,
+                    stop,
+                    processed,
+                )
+            },
+            &mut observer,
+        )
+    };
     match outcome {
         Ok(RunStatus::Completed) => {
             if cancel.load(Ordering::SeqCst) {

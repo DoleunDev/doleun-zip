@@ -5,6 +5,7 @@ pub mod create;
 pub mod error;
 pub mod extract;
 pub mod launch;
+pub mod progress;
 pub mod reading;
 pub mod settings;
 pub mod split;

@@ -3,6 +3,7 @@ use std::fs::{self, File};
 use std::io::{self, BufReader, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::Instant;
 
 use rar_rs::{
     ArchiveReader as RarArchiveReader, EntryId as RarEntryId, ReadOptions as RarReadOptions,
@@ -17,8 +18,9 @@ use crate::archive::{
 };
 use crate::conflict::{apply_conflict_action, ConflictAction, ConflictPrompt, ConflictResolution};
 use crate::error::AppError;
+use crate::progress::{ProgressClock, ProgressSampler, RemainingState};
 use crate::split::{resolve_archive, ArchiveSource, MultiPartReader};
-use crate::workers::{self, RunStatus, WorkerAction, CHUNK_SIZE};
+use crate::workers::{self, RunStatus, WorkerAction, WorkerObserver, CHUNK_SIZE};
 
 static NEXT_TEMP_FILE: AtomicU64 = AtomicU64::new(0);
 
@@ -41,6 +43,12 @@ pub struct ExtractProgress {
     pub completed: u32,
     pub total: u32,
     pub current_entry: Option<String>,
+    pub processed_bytes: u64,
+    pub total_bytes: u64,
+    pub elapsed_ms: u64,
+    pub speed_bytes_per_second: u64,
+    pub remaining_seconds: Option<u64>,
+    pub remaining_state: RemainingState,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -64,12 +72,14 @@ struct Target {
     index: usize,
     entry_path: String,
     relative: PathBuf,
+    size: u64,
 }
 
 struct PlannedTarget {
     index: usize,
     entry_path: String,
     output_path: PathBuf,
+    size: u64,
 }
 
 enum RunOutcome {
@@ -87,8 +97,12 @@ enum EntryOutcome {
 struct RunContext<'a, F> {
     job_id: &'a str,
     cancel: &'a AtomicBool,
+    processed: &'a AtomicU64,
+    started: Instant,
     total: u32,
     completed: u32,
+    current_entry: Option<String>,
+    sampler: ProgressSampler,
     on_progress: F,
 }
 
@@ -96,18 +110,41 @@ impl<F> RunContext<'_, F>
 where
     F: FnMut(ExtractProgress),
 {
-    fn emit(&mut self, current_entry: Option<String>) {
+    fn emit(&mut self, current_entry: Option<String>, force: bool) {
+        let processed = self.processed.load(Ordering::SeqCst);
+        let Some(metrics) = self
+            .sampler
+            .emit_if_due(processed, self.started.elapsed(), force)
+        else {
+            return;
+        };
         (self.on_progress)(ExtractProgress {
             job_id: self.job_id.to_string(),
             completed: self.completed,
             total: self.total,
             current_entry,
+            processed_bytes: metrics.processed_bytes,
+            total_bytes: metrics.total_bytes,
+            elapsed_ms: metrics.elapsed_ms,
+            speed_bytes_per_second: metrics.speed_bytes_per_second,
+            remaining_seconds: metrics.remaining_seconds,
+            remaining_state: metrics.remaining_state,
         });
+    }
+
+    fn emit_current(&mut self, force: bool) {
+        let current = self.current_entry.clone();
+        self.emit(current, force);
+    }
+
+    fn tick(&mut self) {
+        self.emit_current(false);
     }
 
     fn complete_entry(&mut self, entry_path: String) {
         self.completed += 1;
-        self.emit(Some(entry_path));
+        self.current_entry = Some(entry_path);
+        self.emit_current(true);
     }
 }
 
@@ -134,6 +171,8 @@ where
     F: FnMut(ExtractProgress),
     C: FnMut(ConflictPrompt) -> Result<ConflictResolution, AppError>,
 {
+    let started = Instant::now();
+    let mut clock = ProgressClock::new();
     let archive_path = Path::new(&request.archive_path);
     let source = resolve_archive(archive_path)?;
     let password = normalize_password(request.password.as_deref());
@@ -179,6 +218,7 @@ where
                 index: target.index,
                 entry_path: target.entry_path.clone(),
                 output_path: default_path.clone(),
+                size: target.size,
             }));
             continue;
         }
@@ -193,7 +233,10 @@ where
                     .map(|&index| destinations[index].entry_path.clone())
                     .collect(),
             };
-            let resolution = on_conflict(prompt)?;
+            clock.pause(started.elapsed());
+            let resolution_result = on_conflict(prompt);
+            clock.resume(started.elapsed());
+            let resolution = resolution_result?;
             if cancel.load(Ordering::SeqCst) {
                 return Ok(result_for(request, 0, ExtractStatus::Cancelled, None));
             }
@@ -214,6 +257,7 @@ where
                     index: target.index,
                     entry_path: target.entry_path.clone(),
                     output_path,
+                    size: target.size,
                 }));
             }
             None => planned.push(None),
@@ -221,16 +265,26 @@ where
     }
 
     let total = planned.iter().filter(|target| target.is_some()).count() as u32;
+    let total_bytes = planned
+        .iter()
+        .flatten()
+        .map(|target| target.size)
+        .fold(0u64, u64::saturating_add);
     fs::create_dir_all(&destination_root).map_err(|_| AppError::io_error())?;
+    let processed = AtomicU64::new(0);
 
     let mut run = RunContext {
         job_id: &request.job_id,
         cancel,
+        processed: &processed,
+        started,
         total,
         completed: 0,
+        current_entry: None,
+        sampler: ProgressSampler::with_clock(total_bytes, clock),
         on_progress,
     };
-    run.emit(None);
+    run.emit(None, true);
 
     let outcome = match source.format {
         ArchiveFormat::Zip => extract_zip_targets(&source, planned, password, &mut run),
@@ -303,6 +357,31 @@ impl Drop for TempOutput {
     }
 }
 
+struct ExtractZipObserver<'r, 'c, F> {
+    run: &'r mut RunContext<'c, F>,
+    targets: &'r [PlannedTarget],
+}
+
+impl<F> WorkerObserver<TempOutput> for ExtractZipObserver<'_, '_, F>
+where
+    F: FnMut(ExtractProgress),
+{
+    fn on_result(&mut self, index: usize, temp: TempOutput) -> Result<WorkerAction, AppError> {
+        if self.run.cancel.load(Ordering::SeqCst) {
+            return Ok(WorkerAction::Stop);
+        }
+        let target = &self.targets[index];
+        temp.commit(&target.output_path)?;
+        self.run.complete_entry(target.entry_path.clone());
+        Ok(WorkerAction::Continue)
+    }
+
+    fn on_tick(&mut self) -> Result<(), AppError> {
+        self.run.tick();
+        Ok(())
+    }
+}
+
 fn extract_zip_targets<F>(
     source: &ArchiveSource,
     planned: Vec<Option<PlannedTarget>>,
@@ -318,7 +397,12 @@ where
     }
     let targets: Vec<PlannedTarget> = planned.into_iter().flatten().collect();
     let max_in_flight = workers::worker_count();
-    let outcome = workers::run_ordered(
+    let processed = run.processed;
+    let mut observer = ExtractZipObserver {
+        run,
+        targets: &targets,
+    };
+    let outcome = workers::run_ordered_with_observer(
         &targets,
         cancel,
         max_in_flight,
@@ -350,6 +434,9 @@ where
                 &mut worker.buffer,
                 cancel,
                 Some(stop),
+                &mut |bytes| {
+                    processed.fetch_add(bytes as u64, Ordering::SeqCst);
+                },
             );
             drop(output);
             match entry_outcome {
@@ -358,15 +445,7 @@ where
                 EntryOutcome::Failed(error) => Err(error),
             }
         },
-        |index, temp| {
-            if cancel.load(Ordering::SeqCst) {
-                return Ok(WorkerAction::Stop);
-            }
-            let target = &targets[index];
-            temp.commit(&target.output_path)?;
-            run.complete_entry(target.entry_path.clone());
-            Ok(WorkerAction::Continue)
-        },
+        &mut observer,
     );
     match outcome {
         Ok(RunStatus::Completed) => {
@@ -430,7 +509,15 @@ where
         if !queued.is_empty() {
             targets_by_name.insert(name, queued);
         }
-        match write_entry(data, &target.output_path, cancel) {
+        let processed = run.processed;
+        let outcome = {
+            let mut on_bytes = |bytes: usize| {
+                processed.fetch_add(bytes as u64, Ordering::SeqCst);
+                run.tick();
+            };
+            write_entry(data, &target.output_path, cancel, &mut on_bytes)
+        };
+        match outcome {
             EntryOutcome::Completed => {
                 run.complete_entry(target.entry_path);
                 Ok(true)
@@ -487,14 +574,23 @@ where
         let Some(&id) = ids.get(target.index) else {
             return RunOutcome::Failed(AppError::corrupt_archive());
         };
-        match write_rar_entry(
-            &mut archive,
-            id,
-            archive_path,
-            &target.output_path,
-            cancel,
-            password.is_some(),
-        ) {
+        let processed = run.processed;
+        let outcome = {
+            let mut on_bytes = |bytes: usize| {
+                processed.fetch_add(bytes as u64, Ordering::SeqCst);
+                run.tick();
+            };
+            write_rar_entry(
+                &mut archive,
+                id,
+                archive_path,
+                &target.output_path,
+                cancel,
+                password.is_some(),
+                &mut on_bytes,
+            )
+        };
+        match outcome {
             EntryOutcome::Completed => run.complete_entry(target.entry_path),
             EntryOutcome::Cancelled => return RunOutcome::Cancelled,
             EntryOutcome::Failed(error) => return RunOutcome::Failed(error),
@@ -541,7 +637,15 @@ where
         let Some(target) = planned_by_index.remove(&index) else {
             continue;
         };
-        match write_entry(&mut entry, &target.output_path, cancel) {
+        let processed = run.processed;
+        let outcome = {
+            let mut on_bytes = |bytes: usize| {
+                processed.fetch_add(bytes as u64, Ordering::SeqCst);
+                run.tick();
+            };
+            write_entry(&mut entry, &target.output_path, cancel, &mut on_bytes)
+        };
+        match outcome {
             EntryOutcome::Completed => run.complete_entry(target.entry_path),
             EntryOutcome::Cancelled => return RunOutcome::Cancelled,
             EntryOutcome::Failed(error) => return RunOutcome::Failed(error),
@@ -573,7 +677,15 @@ where
         Ok(decoder) => decoder,
         Err(error) => return RunOutcome::Failed(error),
     };
-    match write_entry(&mut decoder, &target.output_path, cancel) {
+    let processed = run.processed;
+    let outcome = {
+        let mut on_bytes = |bytes: usize| {
+            processed.fetch_add(bytes as u64, Ordering::SeqCst);
+            run.tick();
+        };
+        write_entry(&mut decoder, &target.output_path, cancel, &mut on_bytes)
+    };
+    match outcome {
         EntryOutcome::Completed => {
             run.complete_entry(target.entry_path);
             RunOutcome::Completed
@@ -589,6 +701,7 @@ fn copy_entry<R: Read + ?Sized, W: Write>(
     buffer: &mut [u8],
     cancel: &AtomicBool,
     stop: Option<&AtomicBool>,
+    on_bytes: &mut dyn FnMut(usize),
 ) -> EntryOutcome {
     loop {
         if cancel.load(Ordering::SeqCst) || stop.is_some_and(|flag| flag.load(Ordering::SeqCst)) {
@@ -600,6 +713,7 @@ fn copy_entry<R: Read + ?Sized, W: Write>(
                 if writer.write_all(&buffer[..read]).is_err() {
                     return EntryOutcome::Failed(AppError::io_error());
                 }
+                on_bytes(read);
             }
             Err(_) => return EntryOutcome::Failed(AppError::corrupt_archive()),
         }
@@ -610,6 +724,7 @@ fn write_entry<R: Read + ?Sized>(
     reader: &mut R,
     output_path: &Path,
     cancel: &AtomicBool,
+    on_bytes: &mut dyn FnMut(usize),
 ) -> EntryOutcome {
     if let Some(parent) = output_path.parent() {
         if fs::create_dir_all(parent).is_err() {
@@ -621,7 +736,7 @@ fn write_entry<R: Read + ?Sized>(
         Err(_) => return EntryOutcome::Failed(AppError::io_error()),
     };
     let mut buffer = [0u8; CHUNK_SIZE];
-    let outcome = copy_entry(reader, &mut output, &mut buffer, cancel, None);
+    let outcome = copy_entry(reader, &mut output, &mut buffer, cancel, None, on_bytes);
     drop(output);
 
     match outcome {
@@ -636,6 +751,7 @@ fn write_entry<R: Read + ?Sized>(
 struct CancellableFile<'a> {
     file: File,
     cancel: &'a AtomicBool,
+    on_bytes: &'a mut dyn FnMut(usize),
     io_failed: bool,
 }
 
@@ -645,7 +761,10 @@ impl Write for CancellableFile<'_> {
             return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"));
         }
         match self.file.write(buf) {
-            Ok(written) => Ok(written),
+            Ok(written) => {
+                (self.on_bytes)(written);
+                Ok(written)
+            }
             Err(error) => {
                 self.io_failed = true;
                 Err(error)
@@ -665,6 +784,7 @@ fn write_rar_entry(
     output_path: &Path,
     cancel: &AtomicBool,
     password_provided: bool,
+    on_bytes: &mut dyn FnMut(usize),
 ) -> EntryOutcome {
     if let Some(parent) = output_path.parent() {
         if fs::create_dir_all(parent).is_err() {
@@ -678,6 +798,7 @@ fn write_rar_entry(
     let mut writer = CancellableFile {
         file,
         cancel,
+        on_bytes,
         io_failed: false,
     };
     let result = archive.copy_entry_to_with(id, &mut writer, RarReadOptions::default());
@@ -720,6 +841,7 @@ fn plan_targets(
             index: entry.index,
             entry_path: decoded,
             relative,
+            size: entry.size,
         });
     }
     Ok(targets)

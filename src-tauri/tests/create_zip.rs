@@ -1,6 +1,8 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread;
+use std::time::Duration;
 
 use doleun_zip_lib::archive::{list_archive_entries, read_entry};
 use doleun_zip_lib::conflict::{ConflictAction, ConflictResolution};
@@ -9,6 +11,7 @@ use doleun_zip_lib::create::{
 };
 use doleun_zip_lib::error::ErrorCode;
 use doleun_zip_lib::extract::{extract_archive, ExtractRequest, ExtractStatus};
+use doleun_zip_lib::progress::RemainingState;
 
 fn temp_dir(name: &str) -> PathBuf {
     let dir =
@@ -113,6 +116,17 @@ fn creates_a_zip_from_a_folder_and_extracts_it_again() {
     assert_eq!(progress.first().unwrap().total, 2);
     assert_eq!(progress.last().unwrap().completed, 2);
     assert!(progress.iter().all(|update| update.job_id == "job-folder"));
+    assert!(progress.iter().all(|update| update.total_bytes == 6));
+    assert_eq!(progress.first().unwrap().processed_bytes, 0);
+    assert_eq!(progress.last().unwrap().processed_bytes, 6);
+    for update in &progress {
+        match update.remaining_state {
+            RemainingState::Ready => assert!(update.remaining_seconds.is_some()),
+            RemainingState::Calculating | RemainingState::Unavailable => {
+                assert!(update.remaining_seconds.is_none());
+            }
+        }
+    }
 
     let listing = list_archive_entries(&output, None).unwrap();
     let names: Vec<&str> = listing
@@ -394,6 +408,12 @@ fn serializes_create_contract_payloads_in_camel_case_json() {
     assert_eq!(progress["jobId"], "job-json");
     assert_eq!(progress["completed"], 0);
     assert_eq!(progress["total"], 1);
+    assert_eq!(progress["processedBytes"], 0);
+    assert_eq!(progress["totalBytes"], 1);
+    assert!(progress["elapsedMs"].is_number());
+    assert!(progress["speedBytesPerSecond"].is_number());
+    assert!(progress["remainingSeconds"].is_null());
+    assert_eq!(progress["remainingState"], "calculating");
 
     let _ = fs::remove_dir_all(&dir);
 }
@@ -669,6 +689,88 @@ fn cancelling_parallel_compression_leaves_no_partial_or_spool_files() {
         .collect();
     leftover.sort();
     assert_eq!(leftover, vec!["big".to_string(), "big.zip".to_string()]);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn reports_monotonic_byte_progress_for_parallel_compression() {
+    let dir = temp_dir("parallel-progress");
+    let folder = dir.join("bundle");
+    let mut expected_total = 0u64;
+    for index in 0..4u64 {
+        let data = pattern_bytes(256 * 1024 + index as usize * 101, 0x2000 + index);
+        expected_total += data.len() as u64;
+        write_file(&folder.join(format!("part-{index}.bin")), &data);
+    }
+    write_file(&folder.join("note.txt"), b"note");
+    expected_total += 4;
+    let output = dir.join("bundle.zip");
+    let cancel = AtomicBool::new(false);
+    let mut progress = Vec::new();
+
+    let result = create_zip_with_conflict(
+        &request("job-progress", &output, &[&folder], None),
+        &cancel,
+        |update| progress.push(update),
+        |_| panic!("no conflict expected"),
+    )
+    .unwrap();
+
+    assert_eq!(result.status, CreateStatus::Completed);
+    assert_eq!(result.added_count, 5);
+    let processed: Vec<u64> = progress
+        .iter()
+        .map(|update| update.processed_bytes)
+        .collect();
+    assert_eq!(progress.first().unwrap().processed_bytes, 0);
+    assert!(processed.windows(2).all(|pair| pair[1] >= pair[0]));
+    assert_eq!(*processed.last().unwrap(), expected_total);
+    assert!(progress
+        .iter()
+        .all(|update| update.total_bytes == expected_total));
+    let elapsed: Vec<u64> = progress.iter().map(|update| update.elapsed_ms).collect();
+    assert!(elapsed.windows(2).all(|pair| pair[1] >= pair[0]));
+    assert!(progress
+        .iter()
+        .all(|update| update.remaining_state != RemainingState::Ready
+            || update.remaining_seconds.is_some()));
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn create_output_conflict_wait_is_excluded_from_progress_time() {
+    let dir = temp_dir("conflict-wait");
+    let source = dir.join("note.txt");
+    write_file(&source, b"content");
+    let output = dir.join("bundle.zip");
+    write_file(&output, b"existing");
+    let cancel = AtomicBool::new(false);
+    let mut progress = Vec::new();
+
+    let result = create_zip_with_conflict(
+        &request("job-wait", &output, &[&source], None),
+        &cancel,
+        |update| progress.push(update),
+        |_| {
+            thread::sleep(Duration::from_millis(600));
+            Ok(ConflictResolution {
+                action: ConflictAction::Overwrite,
+                apply_all: false,
+            })
+        },
+    )
+    .unwrap();
+
+    assert_eq!(result.status, CreateStatus::Completed);
+    assert!(!progress.is_empty());
+    let last = progress.last().unwrap();
+    assert!(
+        last.elapsed_ms < 300,
+        "waiting for the conflict answer leaked into progress time: {} ms",
+        last.elapsed_ms
+    );
 
     let _ = fs::remove_dir_all(&dir);
 }

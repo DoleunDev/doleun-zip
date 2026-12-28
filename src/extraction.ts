@@ -7,10 +7,6 @@ export function createJobId(): string {
   return `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 }
 
-export function progressScale(completed: number, total: number): string {
-  return `scaleX(${total > 0 ? completed / total : 0})`;
-}
-
 export function errorMessage(caught: unknown, fallback: string): string {
   return caught instanceof Error ? caught.message : fallback;
 }

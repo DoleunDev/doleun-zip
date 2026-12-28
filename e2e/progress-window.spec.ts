@@ -59,7 +59,7 @@ test('진행 중 상태를 보여 주고 완료 화면은 닫기 전까지 유�
   await expect(page.getByRole('heading', { name: '풀기 진행 중' })).toBeVisible();
   const progressbar = page.getByRole('progressbar', { name: '풀기 진행률' });
   await expect(progressbar).toBeVisible();
-  await expect(progressbar).toHaveAttribute('aria-valuemax', '2');
+  await expect(progressbar).toHaveAttribute('aria-valuemax', '20');
   await expect(page.getByRole('button', { name: '취소' })).toBeVisible();
   await expect(page.getByText('001.png')).toBeVisible();
 
@@ -183,7 +183,11 @@ test('취소 버튼은 이미 풀린 파일을 남기고 중단 결과를 보여
   );
 
   const progressbar = page.getByRole('progressbar', { name: '풀기 진행률' });
-  await expect.poll(() => progressbar.getAttribute('aria-valuenow')).toBe('1');
+  await expect
+    .poll(async () => Number(await progressbar.getAttribute('aria-valuenow')), {
+      intervals: [20],
+    })
+    .toBeGreaterThanOrEqual(10);
   await page.getByRole('button', { name: '취소' }).click();
   await expect(page.getByRole('heading', { name: '풀기 중단됨' })).toBeVisible();
   await expect(page.getByText('중단됨: 이미 1개 풀림')).toBeVisible();
@@ -445,7 +449,7 @@ test('진행 창 안에서 ZIP 이름과 비밀번호를 확인한 뒤 압축하
     page,
     {
       folders: [FOLDER],
-      create: { fileCount: 3, delayMs: 800 },
+      create: { fileCount: 3, totalBytes: 3 * 1024 * 1024, delayMs: 800 },
       settings: { completionAction: 'show_completion' },
     },
     'create_zip',
@@ -477,7 +481,7 @@ test('진행 창 안에서 ZIP 이름과 비밀번호를 확인한 뒤 압축하
   await expect(page.getByRole('heading', { name: '압축하기 진행 중' })).toBeVisible();
   const progressbar = page.getByRole('progressbar', { name: '압축하기 진행률' });
   await expect(progressbar).toBeVisible();
-  await expect(progressbar).toHaveAttribute('aria-valuemax', '3');
+  await expect(progressbar).toHaveAttribute('aria-valuemax', String(3 * 1024 * 1024));
   await expect(page.getByRole('button', { name: '취소' })).toBeVisible();
 
   await expect(page.getByRole('heading', { name: '압축하기 완료' })).toBeVisible({ timeout: 10000 });

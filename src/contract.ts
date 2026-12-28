@@ -48,7 +48,18 @@ export interface ExtractRequest {
   password?: string | null;
 }
 
-export interface ExtractProgress {
+export type RemainingTimeState = 'calculating' | 'ready' | 'unavailable';
+
+export interface ProgressMetrics {
+  processedBytes: number;
+  totalBytes: number;
+  elapsedMs: number;
+  speedBytesPerSecond: number;
+  remainingSeconds: number | null;
+  remainingState: RemainingTimeState;
+}
+
+export interface ExtractProgress extends ProgressMetrics {
   jobId: string;
   completed: number;
   total: number;
@@ -133,7 +144,7 @@ export interface CreateZipRequest {
   password?: string | null;
 }
 
-export interface CreateProgress {
+export interface CreateProgress extends ProgressMetrics {
   jobId: string;
   completed: number;
   total: number;

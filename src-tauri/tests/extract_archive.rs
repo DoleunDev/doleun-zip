@@ -2,6 +2,8 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread;
+use std::time::Duration;
 
 use doleun_zip_lib::conflict::{
     ConflictAction, ConflictPolicy, ConflictPrompt, ConflictResolution,
@@ -10,6 +12,7 @@ use doleun_zip_lib::error::ErrorCode;
 use doleun_zip_lib::extract::{
     extract_archive as run_extract, extract_archive_with_conflict, ExtractRequest, ExtractStatus,
 };
+use doleun_zip_lib::progress::RemainingState;
 use zip::write::SimpleFileOptions;
 use zip::ZipWriter;
 
@@ -269,6 +272,106 @@ fn extracts_all_entries_into_destination_and_reports_progress() {
     assert_eq!(completed, vec![0, 1, 2, 3]);
     assert!(progress.iter().all(|p| p.total == 3));
     assert!(progress.iter().all(|p| p.job_id == "job-1"));
+    let expected_total = b"hello".len() as u64 + "안녕하세요".len() as u64 + 3;
+    assert!(progress.iter().all(|p| p.total_bytes == expected_total));
+    let processed: Vec<u64> = progress.iter().map(|p| p.processed_bytes).collect();
+    assert_eq!(processed[0], 0);
+    assert!(processed.windows(2).all(|pair| pair[1] >= pair[0]));
+    assert_eq!(progress.last().unwrap().processed_bytes, expected_total);
+    for update in &progress {
+        match update.remaining_state {
+            RemainingState::Ready => assert!(update.remaining_seconds.is_some()),
+            RemainingState::Calculating | RemainingState::Unavailable => {
+                assert!(update.remaining_seconds.is_none());
+            }
+        }
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn reports_byte_progress_metrics_for_zip_entries_in_order() {
+    let dir = temp_dir("byte-progress");
+    let zip = dir.join("sizes.zip");
+    let first = patterned(4_000, 11);
+    let second = patterned(6_000, 22);
+    write_deflated_zip(
+        &zip,
+        &[
+            ("first.bin", first.as_slice()),
+            ("second.bin", second.as_slice()),
+        ],
+    );
+    let dest = dir.join("dest");
+    let cancel = AtomicBool::new(false);
+    let mut progress = Vec::new();
+
+    let result = run_extract(
+        &request("job-bytes", &zip, &dest, None),
+        &cancel,
+        |update| progress.push(update),
+    )
+    .unwrap();
+
+    assert_eq!(result.status, ExtractStatus::Completed);
+    assert_eq!(progress.first().unwrap().processed_bytes, 0);
+    assert_eq!(progress.first().unwrap().total_bytes, 10_000);
+    let processed: Vec<u64> = progress
+        .iter()
+        .map(|update| update.processed_bytes)
+        .collect();
+    assert!(processed.windows(2).all(|pair| pair[1] >= pair[0]));
+    assert_eq!(*processed.last().unwrap(), 10_000);
+    let elapsed: Vec<u64> = progress.iter().map(|update| update.elapsed_ms).collect();
+    assert!(elapsed.windows(2).all(|pair| pair[1] >= pair[0]));
+    assert!(progress.iter().all(|update| update.total_bytes == 10_000));
+    assert!(progress.iter().all(|update| update.job_id == "job-bytes"));
+    assert!(progress
+        .iter()
+        .all(|update| update.speed_bytes_per_second <= 10_000 * 1_000));
+    let last = progress.last().unwrap();
+    assert!(matches!(
+        last.remaining_state,
+        RemainingState::Calculating | RemainingState::Ready | RemainingState::Unavailable
+    ));
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn conflict_prompt_wait_is_excluded_from_progress_time() {
+    let dir = temp_dir("conflict-wait");
+    let zip = dir.join("sample.zip");
+    write_zip(&zip, &[("a.txt", b"new"), ("b.txt", b"fresh")]);
+    let dest = dir.join("dest");
+    fs::create_dir_all(&dest).unwrap();
+    fs::write(dest.join("a.txt"), b"keep").unwrap();
+    let cancel = AtomicBool::new(false);
+    let mut progress = Vec::new();
+
+    let result = extract_archive_with_conflict(
+        &request("job-wait", &zip, &dest, None),
+        &cancel,
+        |update| progress.push(update),
+        |_| {
+            thread::sleep(Duration::from_millis(600));
+            Ok(ConflictResolution {
+                action: ConflictAction::Overwrite,
+                apply_all: false,
+            })
+        },
+    )
+    .unwrap();
+
+    assert_eq!(result.status, ExtractStatus::Completed);
+    assert!(!progress.is_empty());
+    let last = progress.last().unwrap();
+    assert!(
+        last.elapsed_ms < 300,
+        "waiting for the conflict answer leaked into progress time: {} ms",
+        last.elapsed_ms
+    );
 
     let _ = fs::remove_dir_all(&dir);
 }
@@ -310,14 +413,38 @@ fn extracts_many_deflated_zip_entries_in_parallel_with_matching_content() {
         );
     }
     let completed: Vec<u32> = progress.iter().map(|update| update.completed).collect();
-    assert_eq!(completed, (0..=expected.len() as u32).collect::<Vec<_>>());
-    let reported: Vec<String> = progress
-        .iter()
-        .skip(1)
-        .map(|update| update.current_entry.clone().unwrap())
-        .collect();
+    assert!(completed.windows(2).all(|pair| pair[1] >= pair[0]));
+    let mut completed_steps = vec![completed[0]];
+    for &value in &completed[1..] {
+        if *completed_steps.last().unwrap() != value {
+            completed_steps.push(value);
+        }
+    }
+    assert_eq!(
+        completed_steps,
+        (0..=expected.len() as u32).collect::<Vec<_>>()
+    );
     let expected_order: Vec<String> = expected.iter().map(|(name, _)| name.clone()).collect();
+    let mut reported: Vec<String> = Vec::new();
+    let mut last_completed = 0;
+    for update in progress
+        .iter()
+        .filter(|update| !update.current_entry.is_none())
+    {
+        if update.completed > last_completed {
+            last_completed = update.completed;
+            reported.push(update.current_entry.clone().unwrap());
+        }
+    }
     assert_eq!(reported, expected_order);
+    let processed: Vec<u64> = progress
+        .iter()
+        .map(|update| update.processed_bytes)
+        .collect();
+    assert!(processed.windows(2).all(|pair| pair[1] >= pair[0]));
+    let total_bytes: u64 = expected.iter().map(|(_, data)| data.len() as u64).sum();
+    assert_eq!(progress.first().unwrap().total_bytes, total_bytes);
+    assert_eq!(*processed.last().unwrap(), total_bytes);
     assert_no_partial_files(&dest);
 
     let _ = fs::remove_dir_all(&dir);
@@ -920,6 +1047,12 @@ fn serializes_extract_contract_payloads_in_camel_case_json() {
     assert_eq!(progress_value["completed"], 0);
     assert_eq!(progress_value["total"], 1);
     assert!(progress_value["currentEntry"].is_null());
+    assert_eq!(progress_value["processedBytes"], 0);
+    assert_eq!(progress_value["totalBytes"], 1);
+    assert!(progress_value["elapsedMs"].is_number());
+    assert!(progress_value["speedBytesPerSecond"].is_number());
+    assert!(progress_value["remainingSeconds"].is_null());
+    assert_eq!(progress_value["remainingState"], "calculating");
 
     let resolution_value = serde_json::to_value(ConflictResolution {
         action: ConflictAction::Rename,

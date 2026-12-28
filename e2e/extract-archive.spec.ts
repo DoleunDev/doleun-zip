@@ -119,7 +119,14 @@ test('shows progress and keeps already extracted files when cancelled', async ({
 
   const progressbar = page.getByRole('progressbar', { name: '풀기 진행률' });
   await expect(progressbar).toBeVisible();
-  await expect(page.getByText('1 / 4')).toBeVisible();
+  await expect(progressbar).toHaveAttribute('aria-valuemax', '362');
+  await expect(page.getByText(/진행 시간 \d{2}:\d{2}/)).toBeVisible();
+  await expect(page.getByText(/처리 속도 .+\/초/)).toBeVisible();
+  await expect
+    .poll(async () => Number(await progressbar.getAttribute('aria-valuenow')), {
+      intervals: [20],
+    })
+    .toBeGreaterThanOrEqual(12);
 
   await page.getByRole('button', { name: '취소' }).click();
 

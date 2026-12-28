@@ -17,6 +17,7 @@ import {
   type ReadingPosition,
   type UpdateInfo,
 } from './contract';
+import { FakeProgressTracker } from './fakeProgress';
 import { archiveDisplayName, directoryName, isArchiveName, joinPath } from './format';
 import { DEFAULT_SETTINGS, normalizeSettings } from './settings';
 
@@ -55,6 +56,7 @@ export interface FakeCreateConfig {
   failure?: ArchiveErrorPayload;
   delayMs?: number;
   fileCount?: number;
+  totalBytes?: number;
 }
 
 export interface FakeConflictDecision {
@@ -377,34 +379,30 @@ export function createFakeGateway(config: FakeConfig = {}): Gateway {
         (entry) => !entry.isDir && matchesSelection(request.entries, entry.path),
       );
       const total = targets.length;
+      const totalBytes = targets.reduce(
+        (sum, entry) => sum + (Number.isFinite(entry.size) ? Math.max(0, entry.size) : 0),
+        0,
+      );
       const conflictSet = new Set(behavior.conflicts ?? []);
       let stickyResolution: ConflictResolution | null = null;
-      const emit = (completed: number, currentEntry: string | null) => {
-        onProgress?.({ jobId: request.jobId, completed, total, currentEntry });
+      const tracker = new FakeProgressTracker(totalBytes, Date.now());
+      let completed = 0;
+      let lastEntry: string | null = null;
+      let processedBytes = 0;
+      const emitProgress = () => {
+        onProgress?.({
+          jobId: request.jobId,
+          completed,
+          total,
+          currentEntry: lastEntry,
+          ...tracker.snapshot(processedBytes, Date.now()),
+        });
       };
 
       try {
-        emit(0, null);
-        let completed = 0;
+        emitProgress();
         for (let index = 0; index < targets.length; index += 1) {
           const target = targets[index];
-          const delay = behavior.delayMs ?? 10;
-          const wasCancelled = await sleepUnlessCancelled(delay, request.jobId);
-          if (wasCancelled) {
-            return result(request.destination, completed, 'cancelled');
-          }
-          if (behavior.failAfter !== undefined && completed === behavior.failAfter) {
-            return result(
-              request.destination,
-              completed,
-              'failed',
-              behavior.failure ?? {
-                code: 'extraction_failed',
-                message: '압축을 푸는 중 오류가 발생했습니다.',
-              },
-            );
-          }
-
           if (conflictSet.has(target.path)) {
             let resolution: ConflictResolution | null = stickyResolution;
             if (resolution === null) {
@@ -414,10 +412,12 @@ export function createFakeGateway(config: FakeConfig = {}): Gateway {
                   .filter((entry) => conflictSet.has(entry.path))
                   .map((entry) => entry.path);
                 const prompt: ConflictPrompt = { jobId: request.jobId, conflicts: remaining };
+                tracker.pause(Date.now());
                 resolution = await new Promise<ConflictResolution>((resolve) => {
                   pendingConflicts.set(request.jobId, resolve);
                   onConflict(prompt);
                 });
+                tracker.resume(Date.now());
                 if (cancelled.has(request.jobId)) {
                   return result(request.destination, completed, 'cancelled');
                 }
@@ -440,9 +440,48 @@ export function createFakeGateway(config: FakeConfig = {}): Gateway {
             }
           }
 
+          const delay = Math.max(0, behavior.delayMs ?? 10);
+          const startProcessed = processedBytes;
+          const endProcessed = Math.min(
+            totalBytes,
+            startProcessed + (Number.isFinite(target.size) ? Math.max(0, target.size) : 0),
+          );
+          if (delay > 0) {
+            const step = Math.min(100, delay);
+            let elapsed = 0;
+            while (elapsed < delay) {
+              const chunk = Math.min(step, delay - elapsed);
+              const wasCancelled = await sleepUnlessCancelled(chunk, request.jobId);
+              elapsed += chunk;
+              if (wasCancelled) {
+                return result(request.destination, completed, 'cancelled');
+              }
+              const fraction = elapsed / delay;
+              processedBytes = Math.floor(
+                startProcessed + (endProcessed - startProcessed) * fraction,
+              );
+              emitProgress();
+            }
+          }
+          if (behavior.failAfter !== undefined && completed === behavior.failAfter) {
+            return result(
+              request.destination,
+              completed,
+              'failed',
+              behavior.failure ?? {
+                code: 'extraction_failed',
+                message: '압축을 푸는 중 오류가 발생했습니다.',
+              },
+            );
+          }
+
+          processedBytes = endProcessed;
           completed += 1;
-          emit(completed, target.path);
+          lastEntry = target.path;
+          emitProgress();
         }
+        processedBytes = totalBytes;
+        emitProgress();
         return result(request.destination, completed, 'completed');
       } finally {
         pendingConflicts.delete(request.jobId);
@@ -486,13 +525,27 @@ export function createFakeGateway(config: FakeConfig = {}): Gateway {
       }
 
       const total = behavior.fileCount ?? Math.max(1, request.sources.length);
-      const emit = (completed: number, currentEntry: string | null) => {
-        onProgress?.({ jobId: request.jobId, completed, total, currentEntry });
+      const totalBytes =
+        behavior.totalBytes !== undefined
+          ? Math.max(0, Math.floor(behavior.totalBytes))
+          : total * 1024 * 1024;
+      const tracker = new FakeProgressTracker(totalBytes, Date.now());
+      let completed = 0;
+      let processedBytes = 0;
+      let lastEntry: string | null = null;
+      const emitProgress = () => {
+        onProgress?.({
+          jobId: request.jobId,
+          completed,
+          total,
+          currentEntry: lastEntry,
+          ...tracker.snapshot(processedBytes, Date.now()),
+        });
       };
       const isTaken = (candidate: string) => existingOutputs.has(candidate.toLowerCase());
 
       try {
-        emit(0, null);
+        emitProgress();
         let outputPath = request.outputPath;
         if (isTaken(outputPath)) {
           let resolution: ConflictResolution;
@@ -501,10 +554,12 @@ export function createFakeGateway(config: FakeConfig = {}): Gateway {
               jobId: request.jobId,
               conflicts: [outputPath],
             };
+            tracker.pause(Date.now());
             resolution = await new Promise<ConflictResolution>((resolve) => {
               pendingConflicts.set(request.jobId, resolve);
               onConflict(prompt);
             });
+            tracker.resume(Date.now());
             if (cancelled.has(request.jobId)) {
               return recordCreateResult(createResult(outputPath, 0, 'cancelled'));
             }
@@ -526,12 +581,26 @@ export function createFakeGateway(config: FakeConfig = {}): Gateway {
           }
         }
 
-        let completed = 0;
         for (let index = 0; index < total; index += 1) {
-          const delay = behavior.delayMs ?? 10;
-          const wasCancelled = await sleepUnlessCancelled(delay, request.jobId);
-          if (wasCancelled) {
-            return recordCreateResult(createResult(outputPath, 0, 'cancelled'));
+          const startProcessed = processedBytes;
+          const endProcessed = Math.floor(((index + 1) * totalBytes) / total);
+          const delay = Math.max(0, behavior.delayMs ?? 10);
+          if (delay > 0) {
+            const step = Math.min(100, delay);
+            let elapsed = 0;
+            while (elapsed < delay) {
+              const chunk = Math.min(step, delay - elapsed);
+              const wasCancelled = await sleepUnlessCancelled(chunk, request.jobId);
+              elapsed += chunk;
+              if (wasCancelled) {
+                return recordCreateResult(createResult(outputPath, 0, 'cancelled'));
+              }
+              const fraction = elapsed / delay;
+              processedBytes = Math.floor(
+                startProcessed + (endProcessed - startProcessed) * fraction,
+              );
+              emitProgress();
+            }
           }
           if (behavior.failAfter !== undefined && completed === behavior.failAfter) {
             return recordCreateResult(
@@ -546,10 +615,14 @@ export function createFakeGateway(config: FakeConfig = {}): Gateway {
               ),
             );
           }
+          processedBytes = endProcessed;
           completed += 1;
           const sourceName = archiveDisplayName(request.sources[0] ?? '');
-          emit(completed, total > 0 ? `${sourceName}/${index + 1}` : sourceName);
+          lastEntry = total > 0 ? `${sourceName}/${index + 1}` : sourceName;
+          emitProgress();
         }
+        processedBytes = totalBytes;
+        emitProgress();
         existingOutputs.add(outputPath.toLowerCase());
         return recordCreateResult(createResult(outputPath, completed, 'completed'));
       } finally {

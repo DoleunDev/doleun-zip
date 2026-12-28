@@ -13,7 +13,9 @@ import {
   type Gateway,
   type LaunchRequest,
 } from './contract';
-import { createJobId, errorMessage, isPasswordError, progressScale } from './extraction';
+import { createJobId, errorMessage, isPasswordError } from './extraction';
+import { ProgressMeter } from './ProgressMeter';
+import { emptyProgressMetrics } from './progress';
 import {
   archiveDisplayName,
   defaultExtractDestination,
@@ -89,12 +91,6 @@ function ProgressRequestError({ gateway }: { gateway: Gateway }) {
       </main>
     </div>
   );
-}
-
-interface ProgressSnapshot {
-  completed: number;
-  total: number;
-  currentEntry: string | null;
 }
 
 interface ProgressCardLabels {
@@ -187,29 +183,14 @@ function ProgressRunningCard({
   onCancel,
 }: {
   labels: ProgressCardLabels;
-  progress: ProgressSnapshot | null;
+  progress: ExtractProgress | CreateProgress | null;
   cancelling: boolean;
   onCancel: () => void;
 }) {
   return (
     <section className="status-card" aria-label={labels.progressSectionLabel}>
       <h1>{labels.progressTitle}</h1>
-      <p className="progress-count">
-        {progress ? `${progress.completed} / ${progress.total}` : '준비 중…'}
-      </p>
-      {progress && (
-        <div
-          className="progress-bar"
-          role="progressbar"
-          aria-label={labels.progressBarLabel}
-          aria-valuemin={0}
-          aria-valuemax={progress.total}
-          aria-valuenow={progress.completed}
-        >
-          <span style={{ transform: progressScale(progress.completed, progress.total) }} />
-        </div>
-      )}
-      {progress?.currentEntry && <p className="progress-entry">{progress.currentEntry}</p>}
+      <ProgressMeter progress={progress} barLabel={labels.progressBarLabel} />
       <button
         type="button"
         className="secondary-button"
@@ -364,7 +345,7 @@ function ExtractionProgressRunner({
     setConflictPrompt(null);
     setApplyToAll(false);
     setResolvingConflict(false);
-    setProgress({ jobId, completed: 0, total: 0, currentEntry: null });
+    setProgress({ jobId, completed: 0, total: 0, currentEntry: null, ...emptyProgressMetrics() });
     try {
       const outcome = await gateway.extractArchive(
         {
@@ -769,7 +750,7 @@ function CreateProgressRunner({ gateway, request, settings }: ProgressWindowRunn
     setCancelling(false);
     setConflictPrompt(null);
     setResolvingConflict(false);
-    setProgress({ jobId, completed: 0, total: 0, currentEntry: null });
+    setProgress({ jobId, completed: 0, total: 0, currentEntry: null, ...emptyProgressMetrics() });
     try {
       const outcome = await gateway.createZip(
         createRequest,
