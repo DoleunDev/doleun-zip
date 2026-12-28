@@ -51,7 +51,7 @@
 
 `docs/performance.md`의 재현 방법으로 만든 `D:\doleun-zip-bench-tmp\ticket40-folder.zip`(큰 파일을 4MB 압축 블록으로 병렬 압축한 결과)을 쓴다.
 
-- [ ] Windows 탐색기에서 `ticket40-folder.zip`을 마우스 오른쪽 버튼 → `압축 풀기`로 풀었을 때 오류 창 없이 끝까지 풀리고, 풀린 폴더 안의 큰 파일이 원본 `D:\압축8초_풀기4초\PapakatsuPandemics_Data\sharedassets0.assets.resS`와 같은 크기로 열린다.
+- [x] Windows 탐색기에서 `ticket40-folder.zip`을 마우스 오른쪽 버튼 → `압축 풀기`로 풀었을 때 오류 창 없이 끝까지 풀리고, 풀린 폴더 안의 큰 파일이 원본 `D:\압축8초_풀기4초\PapakatsuPandemics_Data\sharedassets0.assets.resS`와 같은 크기로 열린다.
 
 ## 제거
 
