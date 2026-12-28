@@ -8,9 +8,8 @@ use tauri::{Emitter, LogicalPosition, Manager, WebviewUrl, WebviewWindow, Webvie
 
 use crate::settings::app_window_background_color;
 use crate::window_state::{
-    available_work_areas, initialize_main_window_state, load_window_profiles_from,
+    available_work_areas, initialize_main_window_state, load_window_profiles, primary_work_area,
     record_normal_window_state, save_active_window_profile, startup_window_profile,
-    window_profiles_file,
 };
 
 pub const MAIN_WINDOW_LABEL: &str = "main";
@@ -98,10 +97,6 @@ pub fn progress_window_positions(work_area: WorkArea, count: usize) -> Vec<(f64,
             }
         })
         .collect()
-}
-
-fn primary_work_area(app: &tauri::AppHandle) -> Option<WorkArea> {
-    crate::window_state::primary_work_area(app)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -364,12 +359,7 @@ pub fn open_main_window(app: &tauri::AppHandle) -> tauri::Result<WebviewWindow> 
     if let Some(queue) = app.try_state::<LaunchQueue>() {
         queue.reset_frontend_ready();
     }
-    let profiles = app
-        .path()
-        .app_data_dir()
-        .ok()
-        .map(|dir| load_window_profiles_from(&window_profiles_file(&dir)))
-        .unwrap_or_default();
+    let profiles = load_window_profiles(app);
     let work_areas = available_work_areas(app);
     let initial_profile = startup_window_profile(&profiles, &work_areas, primary_work_area(app));
     let builder =

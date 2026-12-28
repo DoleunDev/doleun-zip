@@ -224,7 +224,11 @@ export function App({ gateway, initialSettings, settingsPromise }: AppProps) {
 
   const menuOpenRef = useRef(menuOpen);
   menuOpenRef.current = menuOpen;
+  const viewerRef = useRef<ViewerState | null>(viewer);
+  viewerRef.current = viewer;
+  const viewerPendingRef = useRef<ViewerState | null>(null);
   const viewerOpenRef = useRef(false);
+  const profileTransitionRef = useRef(0);
   const windowProfileQueueRef = useRef<Promise<void>>(Promise.resolve());
 
   // main.tsx가 설정을 읽으며 초기 테마를 먼저 적용한 경우 첫 효과에서는 다시 적용하지 않는다.
@@ -533,17 +537,28 @@ export function App({ gateway, initialSettings, settingsPromise }: AppProps) {
 
   async function enterViewer(next: ViewerState) {
     if (viewerOpenRef.current) {
-      setViewer(next);
+      if (viewerRef.current !== null) {
+        setViewer(next);
+      } else {
+        viewerPendingRef.current = next;
+      }
       return;
     }
-    await switchWindowProfile('viewer');
     viewerOpenRef.current = true;
-    setViewer(next);
+    viewerPendingRef.current = next;
+    const token = ++profileTransitionRef.current;
+    await switchWindowProfile('viewer');
+    if (profileTransitionRef.current !== token || !viewerOpenRef.current) return;
+    const pending = viewerPendingRef.current;
+    viewerPendingRef.current = null;
+    if (pending !== null) setViewer(pending);
   }
 
   async function leaveViewer() {
     if (!viewerOpenRef.current) return;
     viewerOpenRef.current = false;
+    viewerPendingRef.current = null;
+    const token = ++profileTransitionRef.current;
     if (document.fullscreenElement && typeof document.exitFullscreen === 'function') {
       try {
         await document.exitFullscreen();
@@ -552,7 +567,7 @@ export function App({ gateway, initialSettings, settingsPromise }: AppProps) {
       }
     }
     await switchWindowProfile('app');
-    setViewer(null);
+    if (profileTransitionRef.current === token) setViewer(null);
   }
 
   async function handleOpenDefaultAppsSettings() {
@@ -962,12 +977,13 @@ export function App({ gateway, initialSettings, settingsPromise }: AppProps) {
     }
   }
 
-  function openZipDialog(
+  async function openZipDialog(
     sources: string[],
     parentDir: string,
     defaultName: string,
     preserveDraft = false,
   ) {
+    await leaveViewer();
     setZipDraft({ sources, parentDir, initialName: defaultName });
     if (!preserveDraft) {
       setZipName(defaultName);
@@ -975,16 +991,15 @@ export function App({ gateway, initialSettings, settingsPromise }: AppProps) {
       setZipPasswordConfirm('');
     }
     setZipError(null);
-    void leaveViewer();
     setScreen('main');
     setDroppedArchives(null);
     setEachView(null);
   }
 
-  function openZipDialogForInfos(infos: PathInfo[]) {
+  async function openZipDialogForInfos(infos: PathInfo[]) {
     if (infos.length === 0) return;
     const target = zipDialogTargetForInfos(infos);
-    openZipDialog(target.sources, target.parentDir, target.defaultName);
+    await openZipDialog(target.sources, target.parentDir, target.defaultName);
   }
 
   function dedupePaths(paths: string[]): string[] {
@@ -1022,10 +1037,10 @@ export function App({ gateway, initialSettings, settingsPromise }: AppProps) {
       const target = zipDialogTargetForInfos(infos);
       if (zipDraft !== null) {
         const previousDraft = zipDraft;
-        openZipDialog(target.sources, target.parentDir, target.defaultName, true);
+        await openZipDialog(target.sources, target.parentDir, target.defaultName, true);
         if (zipName === previousDraft.initialName) setZipName(target.defaultName);
       } else {
-        openZipDialog(target.sources, target.parentDir, target.defaultName);
+        await openZipDialog(target.sources, target.parentDir, target.defaultName);
       }
     } catch (caught) {
       setError(errorMessage(caught, '항목을 읽지 못했습니다.'));
@@ -1055,7 +1070,7 @@ export function App({ gateway, initialSettings, settingsPromise }: AppProps) {
         }
         return;
       }
-      openZipDialogForInfos(infos);
+      await openZipDialogForInfos(infos);
     } catch (caught) {
       setError(errorMessage(caught, '끌어다 놓은 항목을 읽지 못했습니다.'));
     }

@@ -57,6 +57,22 @@ pub struct WindowProfiles {
     pub viewer: Option<WindowProfile>,
 }
 
+impl WindowProfiles {
+    pub fn get(&self, kind: WindowProfileKind) -> Option<WindowProfile> {
+        match kind {
+            WindowProfileKind::App => self.app,
+            WindowProfileKind::Viewer => self.viewer,
+        }
+    }
+
+    pub fn set(&mut self, kind: WindowProfileKind, profile: Option<WindowProfile>) {
+        match kind {
+            WindowProfileKind::App => self.app = profile,
+            WindowProfileKind::Viewer => self.viewer = profile,
+        }
+    }
+}
+
 pub fn window_profiles_file(app_data_dir: &Path) -> PathBuf {
     app_data_dir.join("window-state.json")
 }
@@ -126,12 +142,16 @@ pub fn default_window_profile(work_area: Option<WorkArea>) -> WindowProfile {
         .min(area.height)
         .max(MIN_WINDOW_HEIGHT);
     WindowProfile {
-        x: area.x + ((area.width - width) / 2.0).max(0.0),
-        y: area.y + ((area.height - height) / 2.0).max(0.0),
+        x: centered_axis(area.x, area.width, width),
+        y: centered_axis(area.y, area.height, height),
         width,
         height,
         maximized: false,
     }
+}
+
+fn centered_axis(start: f64, extent: f64, size: f64) -> f64 {
+    start + ((extent - size) / 2.0).max(0.0)
 }
 
 fn overlap_width(profile: WindowProfile, area: WorkArea) -> f64 {
@@ -215,8 +235,8 @@ pub fn fit_window_profile(profile: WindowProfile, work_areas: &[WorkArea]) -> Wi
         )
     } else {
         (
-            area.x + ((area.width - width) / 2.0).max(0.0),
-            area.y + ((area.height - height) / 2.0).max(0.0),
+            centered_axis(area.x, area.width, width),
+            centered_axis(area.y, area.height, height),
         )
     };
     WindowProfile {
@@ -233,12 +253,8 @@ pub fn save_profile(
     kind: WindowProfileKind,
     snapshot: Option<WindowProfile>,
 ) {
-    let Some(snapshot) = snapshot else {
-        return;
-    };
-    match kind {
-        WindowProfileKind::App => profiles.app = Some(snapshot),
-        WindowProfileKind::Viewer => profiles.viewer = Some(snapshot),
+    if let Some(snapshot) = snapshot {
+        profiles.set(kind, Some(snapshot));
     }
 }
 
@@ -255,11 +271,7 @@ pub fn switch_profile(
     if to == WindowProfileKind::Viewer && profiles.viewer.is_none() {
         profiles.viewer = profiles.app;
     }
-    let target = match to {
-        WindowProfileKind::App => profiles.app,
-        WindowProfileKind::Viewer => profiles.viewer,
-    };
-    target.unwrap_or(default_profile)
+    profiles.get(to).unwrap_or(default_profile)
 }
 
 pub fn startup_window_profile(
@@ -310,6 +322,7 @@ pub struct WindowStateTracker {
 struct WindowStateTrackerInner {
     active: WindowProfileKind,
     last_normal: Option<WindowProfile>,
+    last_maximized: bool,
 }
 
 impl Default for WindowStateTrackerInner {
@@ -317,6 +330,7 @@ impl Default for WindowStateTrackerInner {
         Self {
             active: WindowProfileKind::App,
             last_normal: None,
+            last_maximized: false,
         }
     }
 }
@@ -337,25 +351,36 @@ fn capture_window_profile(window: &WebviewWindow) -> Option<WindowProfile> {
     })
 }
 
+fn last_known_snapshot(
+    state: &WindowStateTrackerInner,
+    profiles: &WindowProfiles,
+) -> Option<WindowProfile> {
+    let normal = state
+        .last_normal
+        .or_else(|| profiles.get(state.active))
+        .map(|profile| profile.normal())?;
+    Some(WindowProfile {
+        maximized: state.last_maximized,
+        ..normal
+    })
+}
+
 fn current_window_snapshot(
     window: &WebviewWindow,
     state: &WindowStateTrackerInner,
     profiles: &WindowProfiles,
 ) -> Option<WindowProfile> {
-    if window.is_minimized().unwrap_or(false) {
-        return None;
+    if window.is_minimized().unwrap_or(false) || window.is_fullscreen().unwrap_or(false) {
+        return last_known_snapshot(state, profiles);
     }
     if window.is_maximized().unwrap_or(false) {
         let normal = state
             .last_normal
-            .or(match state.active {
-                WindowProfileKind::App => profiles.app,
-                WindowProfileKind::Viewer => profiles.viewer,
-            })
-            .map(|profile| profile.normal());
-        return normal.map(|profile| WindowProfile {
+            .or_else(|| profiles.get(state.active))
+            .map(|profile| profile.normal())?;
+        return Some(WindowProfile {
             maximized: true,
-            ..profile
+            ..normal
         });
     }
     capture_window_profile(window).map(|profile| profile.normal())
@@ -372,6 +397,7 @@ pub fn initialize_main_window_state(
     if let Ok(mut inner) = tracker.inner.lock() {
         inner.active = WindowProfileKind::App;
         inner.last_normal = Some(profile.normal());
+        inner.last_maximized = profile.maximized;
     }
     if !profile.maximized && !window.is_maximized().unwrap_or(false) {
         record_normal_window_state(app, window);
@@ -382,14 +408,23 @@ pub fn record_normal_window_state(app: &AppHandle, window: &WebviewWindow) {
     let Some(tracker) = app.try_state::<WindowStateTracker>() else {
         return;
     };
-    if window.is_minimized().unwrap_or(false) || window.is_maximized().unwrap_or(false) {
+    if window.is_minimized().unwrap_or(false) || window.is_fullscreen().unwrap_or(false) {
         return;
     }
-    let Some(profile) = capture_window_profile(window) else {
-        return;
+    let maximized = window.is_maximized().unwrap_or(false);
+    let profile = if maximized {
+        None
+    } else {
+        match capture_window_profile(window) {
+            Some(profile) => Some(profile.normal()),
+            None => return,
+        }
     };
     if let Ok(mut inner) = tracker.inner.lock() {
-        inner.last_normal = Some(profile.normal());
+        inner.last_maximized = maximized;
+        if let Some(profile) = profile {
+            inner.last_normal = Some(profile);
+        }
     };
 }
 
@@ -409,6 +444,20 @@ fn profiles_path(app: &AppHandle) -> Option<PathBuf> {
         .app_data_dir()
         .ok()
         .map(|dir| window_profiles_file(&dir))
+}
+
+pub fn load_window_profiles(app: &AppHandle) -> WindowProfiles {
+    profiles_path(app)
+        .map(|path| load_window_profiles_from(&path))
+        .unwrap_or_default()
+}
+
+fn same_profile_bounds(first: WindowProfile, second: WindowProfile) -> bool {
+    first.maximized == second.maximized
+        && (first.x - second.x).abs() < 0.01
+        && (first.y - second.y).abs() < 0.01
+        && (first.width - second.width).abs() < 0.01
+        && (first.height - second.height).abs() < 0.01
 }
 
 pub fn switch_main_window_profile(
@@ -431,11 +480,18 @@ pub fn switch_main_window_profile(
     let target_profile = switch_profile(&mut profiles, active, target, snapshot, default_profile);
     let fitted = fit_window_profile(target_profile, &work_areas);
     let save_result = save_window_profiles_to(&path, &profiles);
-    apply_window_profile(window, fitted);
+    // 이미 같은 위치·크기·최대화 상태면 다시 적용하지 않아 최대화 창이 깜빡이지 않게 한다.
+    if !snapshot
+        .map(|profile| same_profile_bounds(profile, fitted))
+        .unwrap_or(false)
+    {
+        apply_window_profile(window, fitted);
+    }
     {
         let mut inner = tracker.inner.lock().map_err(|_| AppError::io_error())?;
         inner.active = target;
         inner.last_normal = Some(fitted.normal());
+        inner.last_maximized = fitted.maximized;
     }
     save_result
 }

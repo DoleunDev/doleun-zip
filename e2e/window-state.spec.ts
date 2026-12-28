@@ -88,7 +88,7 @@ async function maximizeCount(page: Page): Promise<number> {
   );
 }
 
-test('뷰어에 처음 들어가면 앱 프로필을 복사하고 나오면 앱 프로필로 돌아온다', async ({ page }) => {
+test('내부 뷰어에 처음 들어가면 앱 프로필을 복사하고 나오면 앱 프로필로 돌아온다', async ({ page }) => {
   const viewer = await openViewer(page, {
     windowProfiles: { app: APP_PROFILE },
   });
@@ -109,7 +109,7 @@ test('뷰어에 처음 들어가면 앱 프로필을 복사하고 나오면 앱 
   expect(state?.window).toEqual(APP_PROFILE);
 });
 
-test('뷰어에서 바꾼 최대화 상태는 뷰어 프로필에만 저장되고 다시 뷰어에 들어가면 유지된다', async ({
+test('내부 뷰어에서 바꾼 최대화 상태는 뷰어 프로필에만 저장되고 다시 들어가면 유지된다', async ({
   page,
 }) => {
   const viewer = await openViewer(page, {
@@ -141,7 +141,7 @@ test('뷰어에서 바꾼 최대화 상태는 뷰어 프로필에만 저장되�
   expect(await maximizeCount(page)).toBe(1);
 });
 
-test('Alt+Enter는 뷰어에서만 최대화 버튼과 같은 동작을 하고 전체화면에서는 무시한다', async ({
+test('Alt+Enter는 내부 뷰어에서만 최대화 버튼과 같은 동작을 하고 전체화면에서는 무시한다', async ({
   page,
 }) => {
   await setupFake(page, {
@@ -230,7 +230,7 @@ test('전체화면으로 열기 설정은 뷰어 프로필을 먼저 적용하�
   expect(state?.window).toEqual(APP_PROFILE);
 });
 
-test('뷰어를 연 채 앱을 다시 시작해도 목록 앱 프로필로 열린다', async ({ page }) => {
+test('내부 뷰어를 연 채 앱을 다시 시작해도 목록 앱 프로필로 열린다', async ({ page }) => {
   await openViewer(page, {
     windowProfiles: { app: APP_PROFILE, viewer: VIEWER_PROFILE },
   });

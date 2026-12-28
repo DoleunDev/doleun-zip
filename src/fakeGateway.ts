@@ -345,6 +345,13 @@ export function createFakeGateway(config: FakeConfig = {}): Gateway {
       window: cloneWindowProfile(currentWindowProfile),
     };
   };
+  const saveActiveWindowProfile = () => {
+    if (activeWindowProfile === 'app') {
+      savedWindowProfiles.app = cloneWindowProfile(currentWindowProfile);
+    } else {
+      savedWindowProfiles.viewer = cloneWindowProfile(currentWindowProfile);
+    }
+  };
   persistWindowProfiles();
   window.__DOLEUN_FAKE_LAUNCH__ = (request: LaunchRequest) => {
     const snapshot: LaunchRequest = { ...request, paths: [...request.paths] };
@@ -879,22 +886,14 @@ export function createFakeGateway(config: FakeConfig = {}): Gateway {
         ...currentWindowProfile,
         maximized: !currentWindowProfile.maximized,
       };
-      if (activeWindowProfile === 'app') {
-        savedWindowProfiles.app = cloneWindowProfile(currentWindowProfile);
-      } else {
-        savedWindowProfiles.viewer = cloneWindowProfile(currentWindowProfile);
-      }
+      saveActiveWindowProfile();
       persistWindowProfiles();
     },
     async startDraggingWindow() {
       window.__DOLEUN_FAKE_DRAG_COUNT__ = (window.__DOLEUN_FAKE_DRAG_COUNT__ ?? 0) + 1;
     },
     async switchWindowProfile(profile: WindowProfileKind) {
-      if (activeWindowProfile === 'app') {
-        savedWindowProfiles.app = cloneWindowProfile(currentWindowProfile);
-      } else {
-        savedWindowProfiles.viewer = cloneWindowProfile(currentWindowProfile);
-      }
+      saveActiveWindowProfile();
       if (profile === 'viewer' && savedWindowProfiles.viewer === null) {
         savedWindowProfiles.viewer = savedWindowProfiles.app
           ? cloneWindowProfile(savedWindowProfiles.app)
