@@ -35,6 +35,58 @@ fn write_zip(path: &PathBuf, files: &[(&str, &[u8])]) {
     zip.finish().unwrap();
 }
 
+fn write_deflated_zip(path: &PathBuf, files: &[(&str, &[u8])]) {
+    let file = fs::File::create(path).unwrap();
+    let mut zip = ZipWriter::new(file);
+    let deflated =
+        SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+    for (name, data) in files {
+        zip.start_file(*name, deflated).unwrap();
+        zip.write_all(data).unwrap();
+    }
+    zip.finish().unwrap();
+}
+
+fn patterned(size: usize, seed: u64) -> Vec<u8> {
+    let mut state = seed | 1;
+    let mut bytes = Vec::with_capacity(size);
+    for index in 0..size {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        if index % 3 == 0 {
+            bytes.push(b'a' + ((state >> 8) as u8 % 26));
+        } else {
+            bytes.push((state >> 16) as u8);
+        }
+    }
+    bytes
+}
+
+fn collect_partial_files(dir: &Path, found: &mut Vec<PathBuf>) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            collect_partial_files(&path, found);
+        } else if path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.contains("partial"))
+        {
+            found.push(path);
+        }
+    }
+}
+
+fn assert_no_partial_files(dir: &Path) {
+    let mut found = Vec::new();
+    collect_partial_files(dir, &mut found);
+    assert!(found.is_empty(), "leftover partial files: {found:?}");
+}
+
 fn crc32(bytes: &[u8]) -> u32 {
     let mut crc = 0xffff_ffffu32;
     for &b in bytes {
@@ -106,6 +158,63 @@ fn write_raw_zip(path: &PathBuf, name: &[u8], data: &[u8]) {
     write_raw_zip_with_method(path, name, data, 0);
 }
 
+fn write_raw_zip_entries(path: &PathBuf, entries: &[(&[u8], &[u8], u16)]) {
+    let mut out: Vec<u8> = Vec::new();
+    let put16 = |out: &mut Vec<u8>, v: u16| out.extend_from_slice(&v.to_le_bytes());
+    let put32 = |out: &mut Vec<u8>, v: u32| out.extend_from_slice(&v.to_le_bytes());
+    let mut central_records = Vec::new();
+
+    for (name, data, method) in entries {
+        let offset = out.len() as u32;
+        let crc = if *method == 0 { crc32(data) } else { 0 };
+        put32(&mut out, 0x0403_4b50);
+        put16(&mut out, 20);
+        put16(&mut out, 0);
+        put16(&mut out, *method);
+        put16(&mut out, 0);
+        put16(&mut out, 0);
+        put32(&mut out, crc);
+        put32(&mut out, data.len() as u32);
+        put32(&mut out, data.len() as u32);
+        put16(&mut out, name.len() as u16);
+        put16(&mut out, 0);
+        out.extend_from_slice(name);
+        out.extend_from_slice(data);
+
+        put32(&mut central_records, 0x0201_4b50);
+        put16(&mut central_records, 20);
+        put16(&mut central_records, 20);
+        put16(&mut central_records, 0);
+        put16(&mut central_records, *method);
+        put16(&mut central_records, 0);
+        put16(&mut central_records, 0);
+        put32(&mut central_records, crc);
+        put32(&mut central_records, data.len() as u32);
+        put32(&mut central_records, data.len() as u32);
+        put16(&mut central_records, name.len() as u16);
+        put16(&mut central_records, 0);
+        put16(&mut central_records, 0);
+        put16(&mut central_records, 0);
+        put16(&mut central_records, 0);
+        put32(&mut central_records, 0);
+        put32(&mut central_records, offset);
+        central_records.extend_from_slice(name);
+    }
+
+    let cd_offset = out.len() as u32;
+    out.extend_from_slice(&central_records);
+    let cd_size = out.len() as u32 - cd_offset;
+    put32(&mut out, 0x0605_4b50);
+    put16(&mut out, 0);
+    put16(&mut out, 0);
+    put16(&mut out, entries.len() as u16);
+    put16(&mut out, entries.len() as u16);
+    put32(&mut out, cd_size);
+    put32(&mut out, cd_offset);
+    put16(&mut out, 0);
+    fs::write(path, out).unwrap();
+}
+
 fn request(
     job_id: &str,
     archive: &Path,
@@ -160,6 +269,56 @@ fn extracts_all_entries_into_destination_and_reports_progress() {
     assert_eq!(completed, vec![0, 1, 2, 3]);
     assert!(progress.iter().all(|p| p.total == 3));
     assert!(progress.iter().all(|p| p.job_id == "job-1"));
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn extracts_many_deflated_zip_entries_in_parallel_with_matching_content() {
+    let dir = temp_dir("many-deflated");
+    let zip = dir.join("many.zip");
+    let expected: Vec<(String, Vec<u8>)> = (0..48u64)
+        .map(|index| {
+            let size = 64 * 1024 + (index as usize * 1379 % (96 * 1024));
+            (
+                format!("folder-{}/file-{index:02}.bin", index % 5),
+                patterned(size, index + 1),
+            )
+        })
+        .collect();
+    let files: Vec<(&str, &[u8])> = expected
+        .iter()
+        .map(|(name, data)| (name.as_str(), data.as_slice()))
+        .collect();
+    write_deflated_zip(&zip, &files);
+    let dest = dir.join("dest");
+    let cancel = AtomicBool::new(false);
+    let mut progress = Vec::new();
+
+    let result = run_extract(&request("job-many", &zip, &dest, None), &cancel, |update| {
+        progress.push(update)
+    })
+    .unwrap();
+
+    assert_eq!(result.status, ExtractStatus::Completed);
+    assert_eq!(result.extracted_count, expected.len() as u32);
+    for (name, data) in &expected {
+        assert_eq!(
+            fs::read(dest.join(name)).unwrap(),
+            *data,
+            "content mismatch: {name}"
+        );
+    }
+    let completed: Vec<u32> = progress.iter().map(|update| update.completed).collect();
+    assert_eq!(completed, (0..=expected.len() as u32).collect::<Vec<_>>());
+    let reported: Vec<String> = progress
+        .iter()
+        .skip(1)
+        .map(|update| update.current_entry.clone().unwrap())
+        .collect();
+    let expected_order: Vec<String> = expected.iter().map(|(name, _)| name.clone()).collect();
+    assert_eq!(reported, expected_order);
+    assert_no_partial_files(&dest);
 
     let _ = fs::remove_dir_all(&dir);
 }
@@ -544,6 +703,44 @@ fn keeps_extracted_files_when_cancelled_midway() {
 }
 
 #[test]
+fn cancels_parallel_zip_extraction_without_leaving_partial_or_extra_files() {
+    let dir = temp_dir("cancel-parallel");
+    let zip = dir.join("large.zip");
+    let data = patterned(2 * 1024 * 1024, 7);
+    let files: Vec<(String, Vec<u8>)> = (0..4)
+        .map(|index| (format!("large-{index}.bin"), data.clone()))
+        .collect();
+    let file_refs: Vec<(&str, &[u8])> = files
+        .iter()
+        .map(|(name, bytes)| (name.as_str(), bytes.as_slice()))
+        .collect();
+    write_deflated_zip(&zip, &file_refs);
+    let dest = dir.join("dest");
+    let cancel = AtomicBool::new(false);
+
+    let result = run_extract(
+        &request("job-cancel-parallel", &zip, &dest, None),
+        &cancel,
+        |update| {
+            if update.completed == 1 {
+                cancel.store(true, Ordering::SeqCst);
+            }
+        },
+    )
+    .unwrap();
+
+    assert_eq!(result.status, ExtractStatus::Cancelled);
+    assert_eq!(result.extracted_count, 1);
+    assert!(dest.join("large-0.bin").exists());
+    assert!(!dest.join("large-1.bin").exists());
+    assert!(!dest.join("large-2.bin").exists());
+    assert!(!dest.join("large-3.bin").exists());
+    assert_no_partial_files(&dest);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn rejects_entries_that_escape_the_destination_folder() {
     let dir = temp_dir("escape");
     let zip = dir.join("evil.zip");
@@ -633,6 +830,35 @@ fn removes_partially_written_file_and_keeps_completed_count_on_failure() {
     assert_eq!(result.extracted_count, 0);
     assert_eq!(result.error.unwrap().code, ErrorCode::CorruptArchive);
     assert!(!dest.join("broken.bin").exists());
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn removes_partial_files_and_reports_failure_when_one_parallel_entry_is_corrupt() {
+    let dir = temp_dir("parallel-corrupt");
+    let zip = dir.join("mixed.zip");
+    let bad = [0xffu8, 0xff, 0xff, 0xff];
+    write_raw_zip_entries(
+        &zip,
+        &[
+            (b"ok.txt", b"ok", 0),
+            (b"bad.bin", &bad, 8),
+            (b"later.txt", b"later", 0),
+        ],
+    );
+    let dest = dir.join("dest");
+    let cancel = AtomicBool::new(false);
+
+    let result = run_extract(&request("job-mixed", &zip, &dest, None), &cancel, |_| {}).unwrap();
+
+    assert_eq!(result.status, ExtractStatus::Failed);
+    assert_eq!(result.extracted_count, 1);
+    assert_eq!(result.error.unwrap().code, ErrorCode::CorruptArchive);
+    assert_eq!(fs::read(dest.join("ok.txt")).unwrap(), b"ok");
+    assert!(!dest.join("bad.bin").exists());
+    assert!(!dest.join("later.txt").exists());
+    assert_no_partial_files(&dest);
 
     let _ = fs::remove_dir_all(&dir);
 }

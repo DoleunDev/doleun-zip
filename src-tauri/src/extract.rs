@@ -2,9 +2,9 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::{self, File};
 use std::io::{self, BufReader, Read, Write};
 use std::path::{Component, Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-use flate2::read::GzDecoder;
+use flate2::bufread::GzDecoder;
 use rar_rs::{
     ArchiveReader as RarArchiveReader, EntryId as RarEntryId, ReadOptions as RarReadOptions,
 };
@@ -18,7 +18,12 @@ use crate::archive::{
 };
 use crate::conflict::{apply_conflict_action, ConflictAction, ConflictPrompt, ConflictResolution};
 use crate::error::AppError;
-use crate::split::{resolve_archive, ArchiveSource};
+use crate::split::{resolve_archive, ArchiveSource, MultiPartReader};
+use crate::workers::{self, RunStatus, WorkerAction, CHUNK_SIZE};
+
+const STREAM_BUFFER_SIZE: usize = 64 * 1024;
+
+static NEXT_TEMP_FILE: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -246,6 +251,61 @@ where
     })
 }
 
+struct ZipWorker {
+    archive: Result<ZipArchive<BufReader<MultiPartReader>>, AppError>,
+    buffer: Vec<u8>,
+}
+
+fn open_zip_archive(
+    source: &ArchiveSource,
+) -> Result<ZipArchive<BufReader<MultiPartReader>>, AppError> {
+    let reader = source.open_reader()?;
+    ZipArchive::new(BufReader::new(reader)).map_err(|_| AppError::corrupt_archive())
+}
+
+struct TempOutput {
+    path: PathBuf,
+    active: bool,
+}
+
+impl TempOutput {
+    fn create(final_path: &Path) -> Result<(Self, File), AppError> {
+        let parent = final_path
+            .parent()
+            .filter(|path| !path.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        fs::create_dir_all(parent).map_err(|_| AppError::io_error())?;
+        let name = format!(
+            ".doleun-{}-{}.partial",
+            std::process::id(),
+            NEXT_TEMP_FILE.fetch_add(1, Ordering::Relaxed)
+        );
+        let path = parent.join(name);
+        let file = File::create(&path).map_err(|_| AppError::io_error())?;
+        Ok((Self { path, active: true }, file))
+    }
+
+    fn commit(mut self, final_path: &Path) -> Result<(), AppError> {
+        if final_path.exists() {
+            if final_path.is_dir() {
+                return Err(AppError::name_conflict());
+            }
+            fs::remove_file(final_path).map_err(|_| AppError::io_error())?;
+        }
+        fs::rename(&self.path, final_path).map_err(|_| AppError::io_error())?;
+        self.active = false;
+        Ok(())
+    }
+}
+
+impl Drop for TempOutput {
+    fn drop(&mut self) {
+        if self.active {
+            let _ = fs::remove_file(&self.path);
+        }
+    }
+}
+
 fn extract_zip_targets<F>(
     source: &ArchiveSource,
     planned: Vec<Option<PlannedTarget>>,
@@ -259,34 +319,69 @@ where
     if cancel.load(Ordering::SeqCst) {
         return RunOutcome::Cancelled;
     }
-    let reader = match source.open_reader() {
-        Ok(reader) => reader,
-        Err(error) => return RunOutcome::Failed(error),
-    };
-    let mut archive = match ZipArchive::new(BufReader::new(reader)) {
-        Ok(archive) => archive,
-        Err(_) => return RunOutcome::Failed(AppError::corrupt_archive()),
-    };
-    for target in planned.into_iter().flatten() {
-        if cancel.load(Ordering::SeqCst) {
-            return RunOutcome::Cancelled;
+    let targets: Vec<PlannedTarget> = planned.into_iter().flatten().collect();
+    let max_in_flight = workers::worker_count();
+    let outcome = workers::run_ordered(
+        &targets,
+        cancel,
+        max_in_flight,
+        || ZipWorker {
+            archive: open_zip_archive(source),
+            buffer: vec![0u8; CHUNK_SIZE],
+        },
+        |worker, _index, target, stop| {
+            if cancel.load(Ordering::SeqCst) || stop.load(Ordering::SeqCst) {
+                return Ok(None);
+            }
+            let archive = match worker.archive.as_mut() {
+                Ok(archive) => archive,
+                Err(error) => return Err(error.clone()),
+            };
+            let zip_result = match password {
+                Some(password) => archive.by_index_decrypt(target.index, password.as_bytes()),
+                None => archive.by_index(target.index),
+            }
+            .map_err(map_zip_error);
+            let mut zip_file = match zip_result {
+                Ok(file) => file,
+                Err(error) => return Err(error),
+            };
+            let (temp, mut output) = TempOutput::create(&target.output_path)?;
+            let entry_outcome = copy_entry(
+                &mut zip_file,
+                &mut output,
+                &mut worker.buffer,
+                cancel,
+                Some(stop),
+            );
+            drop(output);
+            match entry_outcome {
+                EntryOutcome::Completed => Ok(Some(temp)),
+                EntryOutcome::Cancelled => Ok(None),
+                EntryOutcome::Failed(error) => Err(error),
+            }
+        },
+        |index, temp| {
+            if cancel.load(Ordering::SeqCst) {
+                return Ok(WorkerAction::Stop);
+            }
+            let target = &targets[index];
+            temp.commit(&target.output_path)?;
+            run.complete_entry(target.entry_path.clone());
+            Ok(WorkerAction::Continue)
+        },
+    );
+    match outcome {
+        Ok(RunStatus::Completed) => {
+            if cancel.load(Ordering::SeqCst) {
+                RunOutcome::Cancelled
+            } else {
+                RunOutcome::Completed
+            }
         }
-        let zip_result = match password {
-            Some(password) => archive.by_index_decrypt(target.index, password.as_bytes()),
-            None => archive.by_index(target.index),
-        }
-        .map_err(map_zip_error);
-        let mut zip_file = match zip_result {
-            Ok(file) => file,
-            Err(error) => return RunOutcome::Failed(error),
-        };
-        match write_entry(&mut zip_file, &target.output_path, cancel) {
-            EntryOutcome::Completed => run.complete_entry(target.entry_path),
-            EntryOutcome::Cancelled => return RunOutcome::Cancelled,
-            EntryOutcome::Failed(error) => return RunOutcome::Failed(error),
-        }
+        Ok(RunStatus::Cancelled) => RunOutcome::Cancelled,
+        Err(error) => RunOutcome::Failed(error),
     }
-    RunOutcome::Completed
 }
 
 fn extract_sevenz_targets<F>(
@@ -429,9 +524,12 @@ where
         Err(_) => return RunOutcome::Failed(AppError::io_error()),
     };
     let reader: Box<dyn Read> = if gzip {
-        Box::new(GzDecoder::new(BufReader::new(file)))
+        Box::new(GzDecoder::new(BufReader::with_capacity(
+            STREAM_BUFFER_SIZE,
+            file,
+        )))
     } else {
-        Box::new(BufReader::new(file))
+        Box::new(BufReader::with_capacity(STREAM_BUFFER_SIZE, file))
     };
     let mut archive = TarArchive::new(reader);
     let entries = match archive.entries() {
@@ -486,7 +584,7 @@ where
         Ok(file) => file,
         Err(_) => return RunOutcome::Failed(AppError::io_error()),
     };
-    let mut decoder = GzDecoder::new(BufReader::new(file));
+    let mut decoder = GzDecoder::new(BufReader::with_capacity(STREAM_BUFFER_SIZE, file));
     match write_entry(&mut decoder, &target.output_path, cancel) {
         EntryOutcome::Completed => {
             run.complete_entry(target.entry_path);
@@ -494,6 +592,29 @@ where
         }
         EntryOutcome::Cancelled => RunOutcome::Cancelled,
         EntryOutcome::Failed(error) => RunOutcome::Failed(error),
+    }
+}
+
+fn copy_entry<R: Read + ?Sized, W: Write>(
+    reader: &mut R,
+    writer: &mut W,
+    buffer: &mut [u8],
+    cancel: &AtomicBool,
+    stop: Option<&AtomicBool>,
+) -> EntryOutcome {
+    loop {
+        if cancel.load(Ordering::SeqCst) || stop.is_some_and(|flag| flag.load(Ordering::SeqCst)) {
+            return EntryOutcome::Cancelled;
+        }
+        match reader.read(buffer) {
+            Ok(0) => return EntryOutcome::Completed,
+            Ok(read) => {
+                if writer.write_all(&buffer[..read]).is_err() {
+                    return EntryOutcome::Failed(AppError::io_error());
+                }
+            }
+            Err(_) => return EntryOutcome::Failed(AppError::corrupt_archive()),
+        }
     }
 }
 
@@ -511,22 +632,8 @@ fn write_entry<R: Read + ?Sized>(
         Ok(file) => file,
         Err(_) => return EntryOutcome::Failed(AppError::io_error()),
     };
-
-    let mut buffer = [0u8; 64 * 1024];
-    let outcome = loop {
-        if cancel.load(Ordering::SeqCst) {
-            break EntryOutcome::Cancelled;
-        }
-        match reader.read(&mut buffer) {
-            Ok(0) => break EntryOutcome::Completed,
-            Ok(read) => {
-                if output.write_all(&buffer[..read]).is_err() {
-                    break EntryOutcome::Failed(AppError::io_error());
-                }
-            }
-            Err(_) => break EntryOutcome::Failed(AppError::corrupt_archive()),
-        }
-    };
+    let mut buffer = [0u8; CHUNK_SIZE];
+    let outcome = copy_entry(reader, &mut output, &mut buffer, cancel, None);
     drop(output);
 
     match outcome {

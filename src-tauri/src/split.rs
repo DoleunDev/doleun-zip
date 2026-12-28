@@ -480,6 +480,7 @@ pub(crate) struct MultiPartReader {
     lengths: Vec<u64>,
     total: u64,
     position: u64,
+    file_position: Option<(usize, u64)>,
 }
 
 impl MultiPartReader {
@@ -502,6 +503,7 @@ impl MultiPartReader {
             lengths,
             total,
             position: 0,
+            file_position: None,
         })
     }
 
@@ -531,10 +533,21 @@ impl Read for MultiPartReader {
         let local = self.position - self.offsets[index];
         let available = self.lengths[index] - local;
         let want = buf.len().min(available as usize);
-        self.files[index].seek(SeekFrom::Start(local))?;
-        let read = self.files[index].read(&mut buf[..want])?;
-        self.position += read as u64;
-        Ok(read)
+        if self.file_position != Some((index, local)) {
+            self.files[index].seek(SeekFrom::Start(local))?;
+            self.file_position = Some((index, local));
+        }
+        match self.files[index].read(&mut buf[..want]) {
+            Ok(read) => {
+                self.file_position = Some((index, local + read as u64));
+                self.position += read as u64;
+                Ok(read)
+            }
+            Err(error) => {
+                self.file_position = None;
+                Err(error)
+            }
+        }
     }
 }
 

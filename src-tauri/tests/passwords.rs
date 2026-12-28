@@ -172,6 +172,38 @@ fn extracts_password_protected_archives_with_the_correct_password() {
 }
 
 #[test]
+fn extracts_multiple_encrypted_zip_entries_in_parallel() {
+    let dir = temp_dir("extract-many-zip");
+    let zip = dir.join("many-encrypted.zip");
+    let expected: Vec<(String, Vec<u8>)> = (0..12u64)
+        .map(|index| {
+            let size = 16 * 1024 + (index as usize * 1777 % (48 * 1024));
+            let data = (0..size)
+                .map(|position| ((position as u64 * 31 + index) % 251) as u8)
+                .collect();
+            (format!("secret/file-{index:02}.bin"), data)
+        })
+        .collect();
+    let files: Vec<(&str, &[u8])> = expected
+        .iter()
+        .map(|(name, data)| (name.as_str(), data.as_slice()))
+        .collect();
+    write_encrypted_zip(&zip, PASSWORD, &files);
+    let dest = dir.join("dest");
+    let cancel = AtomicBool::new(false);
+
+    let result = extract_archive(&request(&zip, &dest, Some(PASSWORD)), &cancel, |_| {}).unwrap();
+
+    assert_eq!(result.status, ExtractStatus::Completed);
+    assert_eq!(result.extracted_count, expected.len() as u32);
+    for (name, data) in &expected {
+        assert_eq!(fs::read(dest.join(name)).unwrap(), *data, "entry: {name}");
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn distinguishes_wrong_password_from_corrupt_archive_errors() {
     let dir = temp_dir("errors");
     let encrypted = dir.join("encrypted.zip");

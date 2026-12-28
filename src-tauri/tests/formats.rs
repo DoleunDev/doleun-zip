@@ -73,6 +73,18 @@ fn write_gz(path: &Path, data: &[u8]) {
     encoder.finish().unwrap();
 }
 
+fn patterned(size: usize) -> Vec<u8> {
+    let mut state = 0x9e37_79b9_7f4a_7c15u64;
+    (0..size)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 24) as u8
+        })
+        .collect()
+}
+
 fn request(job_id: &str, archive: &Path, destination: &Path) -> ExtractRequest {
     ExtractRequest {
         job_id: job_id.to_string(),
@@ -181,6 +193,56 @@ fn extracts_all_entries_in_7z_rar_tar_tar_gz_and_gz_archives() {
     assert_eq!(result.status, ExtractStatus::Completed);
     assert_eq!(result.extracted_count, 1);
     assert_eq!(fs::read(gz_dest.join("note.txt")).unwrap(), b"hello");
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn lists_and_extracts_large_entries_in_7z_rar_tar_tar_gz_and_gz_archives() {
+    let dir = temp_dir("large");
+    let data = patterned(300_000);
+    let files: &[(&str, &[u8])] = &[("large.bin", &data)];
+    let archives = ["large.7z", "large.rar", "large.tar", "large.tar.gz"];
+    for name in archives {
+        let archive = dir.join(name);
+        if name.ends_with(".7z") {
+            write_7z(&archive, files);
+        } else if name.ends_with(".rar") {
+            write_rar(&archive, files);
+        } else if name.ends_with(".tar.gz") {
+            write_tar_gz(&archive, files);
+        } else {
+            write_tar(&archive, files);
+        }
+    }
+    let gz_archive = dir.join("large.bin.gz");
+    write_gz(&gz_archive, &data);
+
+    for (name, recorded_size) in [
+        ("large.7z", data.len() as u64),
+        ("large.rar", data.len() as u64),
+        ("large.tar", data.len() as u64),
+        ("large.tar.gz", data.len() as u64),
+        ("large.bin.gz", data.len() as u64),
+    ] {
+        let archive = dir.join(name);
+        let listing =
+            doleun_zip_lib::commands::list_archive(archive.to_string_lossy().to_string(), None)
+                .unwrap();
+        assert_eq!(listing.entries.len(), 1, "archive: {name}");
+        assert_eq!(listing.entries[0].size, recorded_size, "archive: {name}");
+
+        let dest = dir.join(format!("dest-{name}"));
+        let cancel = AtomicBool::new(false);
+        let result =
+            extract_archive(&request("job-large", &archive, &dest), &cancel, |_| {}).unwrap();
+        assert_eq!(result.status, ExtractStatus::Completed, "archive: {name}");
+        assert_eq!(
+            fs::read(dest.join("large.bin")).unwrap(),
+            data,
+            "archive: {name}"
+        );
+    }
 
     let _ = fs::remove_dir_all(&dir);
 }

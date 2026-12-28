@@ -237,8 +237,11 @@ where
                     }
                 }
                 Ok(Message::Cancelled) => {
-                    cancelled = true;
-                    break;
+                    if !abort.load(Ordering::SeqCst) || cancel.load(Ordering::SeqCst) {
+                        cancelled = true;
+                        break;
+                    }
+                    // 다른 작업자의 오류로 중단된 작업자는 곧 Failed를 보내므로 그 결과를 기다린다.
                 }
                 Ok(Message::Failed(error)) => {
                     failure = Some(error);
