@@ -199,6 +199,17 @@ pub fn close_progress_window(window: tauri::WebviewWindow) -> Result<(), AppErro
 }
 
 #[tauri::command]
+pub fn switch_window_profile(
+    app: tauri::AppHandle,
+    profile: crate::window_state::WindowProfileKind,
+) -> Result<(), AppError> {
+    let window = app
+        .get_webview_window(crate::launch::MAIN_WINDOW_LABEL)
+        .ok_or_else(AppError::io_error)?;
+    crate::window_state::switch_main_window_profile(&app, &window, profile)
+}
+
+#[tauri::command]
 pub fn open_default_apps_settings() -> Result<(), AppError> {
     crate::windows_integration::open_default_apps_settings()
 }

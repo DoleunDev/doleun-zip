@@ -402,6 +402,19 @@ export function Viewer({
         void toggleFullscreen();
         return;
       }
+      if (
+        event.key === 'Enter' &&
+        event.altKey &&
+        !event.ctrlKey &&
+        !event.metaKey &&
+        !event.shiftKey
+      ) {
+        event.preventDefault();
+        if (event.repeat) return;
+        if (fullscreen || document.fullscreenElement) return;
+        void gatewayRef.current.toggleMaximizeWindow().catch(() => undefined);
+        return;
+      }
       if (mode === 'vertical') {
         clearVerticalTarget();
         return;

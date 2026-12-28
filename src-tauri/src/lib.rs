@@ -10,6 +10,7 @@ pub mod reading;
 pub mod settings;
 pub mod split;
 pub mod update;
+pub mod window_state;
 pub mod windows_integration;
 pub mod workers;
 
@@ -34,6 +35,7 @@ pub fn run() {
         .manage(CreateZipBatch::default())
         .manage(commands::JobRegistry::default())
         .manage(ProgressRegistry::default())
+        .manage(window_state::WindowStateTracker::default())
         .setup(|app| {
             let args: Vec<String> = std::env::args_os()
                 .map(|arg| arg.to_string_lossy().into_owned())
@@ -63,7 +65,8 @@ pub fn run() {
             commands::install_update,
             commands::is_progress_window,
             commands::get_progress_request,
-            commands::close_progress_window
+            commands::close_progress_window,
+            commands::switch_window_profile
         ])
         .run(tauri::generate_context!())
         .expect("error while running Doleun_Zip");

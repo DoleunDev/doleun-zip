@@ -23,6 +23,7 @@ import {
   type PathInfo,
   type ReadingPosition,
   type UpdateInfo,
+  type WindowProfileKind,
 } from './contract';
 
 function isErrorCode(value: unknown): value is ErrorCode {
@@ -236,6 +237,9 @@ export function createTauriGateway(): Gateway {
     },
     async startDraggingWindow() {
       await getCurrentWindow().startDragging();
+    },
+    async switchWindowProfile(profile: WindowProfileKind) {
+      await invokeOrThrow<void>('switch_window_profile', { profile });
     },
     async checkForUpdate() {
       return invokeOrThrow<UpdateInfo | null>('check_for_update', {});

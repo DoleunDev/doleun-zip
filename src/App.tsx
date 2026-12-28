@@ -28,6 +28,7 @@ import {
   type PathInfo,
   type ReadingPosition,
   type UpdateInfo,
+  type WindowProfileKind,
 } from './contract';
 import {
   archiveDisplayName,
@@ -223,6 +224,8 @@ export function App({ gateway, initialSettings, settingsPromise }: AppProps) {
 
   const menuOpenRef = useRef(menuOpen);
   menuOpenRef.current = menuOpen;
+  const viewerOpenRef = useRef(false);
+  const windowProfileQueueRef = useRef<Promise<void>>(Promise.resolve());
 
   // main.tsx가 설정을 읽으며 초기 테마를 먼저 적용한 경우 첫 효과에서는 다시 적용하지 않는다.
   const skipInitialThemeApplyRef = useRef(settingsPromise !== undefined);
@@ -519,6 +522,39 @@ export function App({ gateway, initialSettings, settingsPromise }: AppProps) {
     }
   }
 
+  function switchWindowProfile(profile: WindowProfileKind): Promise<void> {
+    const next = windowProfileQueueRef.current
+      .catch(() => undefined)
+      .then(() => gateway.switchWindowProfile(profile))
+      .catch(() => undefined);
+    windowProfileQueueRef.current = next;
+    return next;
+  }
+
+  async function enterViewer(next: ViewerState) {
+    if (viewerOpenRef.current) {
+      setViewer(next);
+      return;
+    }
+    await switchWindowProfile('viewer');
+    viewerOpenRef.current = true;
+    setViewer(next);
+  }
+
+  async function leaveViewer() {
+    if (!viewerOpenRef.current) return;
+    viewerOpenRef.current = false;
+    if (document.fullscreenElement && typeof document.exitFullscreen === 'function') {
+      try {
+        await document.exitFullscreen();
+      } catch {
+        // 전체화면을 풀지 못해도 프로필을 복원한다.
+      }
+    }
+    await switchWindowProfile('app');
+    setViewer(null);
+  }
+
   async function handleOpenDefaultAppsSettings() {
     try {
       await gateway.openDefaultAppsSettings();
@@ -609,7 +645,7 @@ export function App({ gateway, initialSettings, settingsPromise }: AppProps) {
     const token = beginArchiveLoad();
     setError(null);
     setNotice(null);
-    setViewer(null);
+    await leaveViewer();
     setScreen('main');
     setDroppedArchives(null);
     setEachView(null);
@@ -642,7 +678,7 @@ export function App({ gateway, initialSettings, settingsPromise }: AppProps) {
   async function handleOpen() {
     setError(null);
     setNotice(null);
-    setViewer(null);
+    await leaveViewer();
     setScreen('main');
     setDroppedArchives(null);
     setBusy(true);
@@ -939,7 +975,7 @@ export function App({ gateway, initialSettings, settingsPromise }: AppProps) {
       setZipPasswordConfirm('');
     }
     setZipError(null);
-    setViewer(null);
+    void leaveViewer();
     setScreen('main');
     setDroppedArchives(null);
     setEachView(null);
@@ -1012,7 +1048,7 @@ export function App({ gateway, initialSettings, settingsPromise }: AppProps) {
         if (infos.length === 1) {
           await openArchivePath(infos[0].path);
         } else {
-          setViewer(null);
+          await leaveViewer();
           setScreen('main');
           setDroppedArchives(infos.map((info) => info.path));
           setEachView(null);
@@ -1050,7 +1086,7 @@ export function App({ gateway, initialSettings, settingsPromise }: AppProps) {
     }
     setError(null);
     setNotice(null);
-    setViewer(null);
+    await leaveViewer();
     setScreen('main');
     setEachView(null);
     setDroppedArchives(paths);
@@ -1063,7 +1099,7 @@ export function App({ gateway, initialSettings, settingsPromise }: AppProps) {
     }
     setError(null);
     setNotice(null);
-    setViewer(null);
+    await leaveViewer();
     setScreen('main');
     setDroppedArchives(null);
     setEachView(null);
@@ -1115,7 +1151,7 @@ export function App({ gateway, initialSettings, settingsPromise }: AppProps) {
     eachBatchConflictRef.current = null;
     setError(null);
     setNotice(null);
-    setViewer(null);
+    await leaveViewer();
     setScreen('main');
     setDroppedArchives(null);
     setCompletion(null);
@@ -1450,7 +1486,7 @@ export function App({ gateway, initialSettings, settingsPromise }: AppProps) {
     if (!archive || !continueTarget) return;
     setNotice(null);
     setError(null);
-    setViewer({ images: continueTarget.images, startIndex: continueTarget.startIndex });
+    void enterViewer({ images: continueTarget.images, startIndex: continueTarget.startIndex });
   }
 
   function handleViewerPositionChange(position: ReadingPosition) {
@@ -1485,7 +1521,7 @@ export function App({ gateway, initialSettings, settingsPromise }: AppProps) {
     if (foundIndex < 0) return;
     setNotice(null);
     setError(null);
-    setViewer({ images, startIndex: foundIndex });
+    void enterViewer({ images, startIndex: foundIndex });
   }
 
   function handleEntryKeyDown(event: React.KeyboardEvent<HTMLButtonElement>, child: FolderChild) {
@@ -1514,9 +1550,9 @@ export function App({ gateway, initialSettings, settingsPromise }: AppProps) {
     });
   }
 
-  function handleOpenSettingsFromMenu() {
+  async function handleOpenSettingsFromMenu() {
     setMenuOpen(false);
-    setViewer(null);
+    await leaveViewer();
     setSettingsTab('general');
     setScreen('settings');
     setNotice(null);
@@ -2332,7 +2368,7 @@ export function App({ gateway, initialSettings, settingsPromise }: AppProps) {
           initialMode={settings.defaultViewMode}
           initialFitMode={settings.defaultFitMode}
           initialFullscreen={settings.openViewerFullscreen}
-          onClose={() => setViewer(null)}
+          onClose={() => void leaveViewer()}
           onPositionChange={handleViewerPositionChange}
           topContent={
             errorAlert || updateBanner ? (

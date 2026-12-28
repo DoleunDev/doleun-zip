@@ -16,6 +16,8 @@ import {
   type PathInfo,
   type ReadingPosition,
   type UpdateInfo,
+  type WindowProfile,
+  type WindowProfileKind,
 } from './contract';
 import { advanceFakeProgress, FakeProgressTracker, pauseWhileWaiting } from './fakeProgress';
 import { archiveDisplayName, directoryName, isArchiveName, joinPath } from './format';
@@ -38,6 +40,14 @@ export type FakeArchive = FakeArchiveSuccess | FakeArchiveFailure;
 
 const SETTINGS_KEY = 'doleun-zip.settings';
 const POSITIONS_KEY = 'doleun-zip.reading-positions';
+const WINDOW_PROFILES_KEY = 'doleun-zip.window-profiles';
+const DEFAULT_WINDOW_PROFILE: WindowProfile = {
+  x: 100,
+  y: 80,
+  width: 1000,
+  height: 720,
+  maximized: false,
+};
 
 const PASSWORD_REQUIRED_MESSAGE = '비밀번호가 필요한 압축 파일입니다. 비밀번호를 입력해 주세요.';
 const WRONG_PASSWORD_MESSAGE = '비밀번호가 올바르지 않습니다. 다시 입력해 주세요.';
@@ -85,6 +95,7 @@ export interface FakeConfig {
   extract?: Record<string, FakeExtractConfig>;
   create?: FakeCreateConfig;
   settings?: Partial<AppSettings>;
+  windowProfiles?: { app?: WindowProfile; viewer?: WindowProfile };
   folders?: string[];
   files?: string[];
   existingPaths?: string[];
@@ -117,6 +128,13 @@ declare global {
     __DOLEUN_FAKE_UPDATE_INSTALLS__?: number;
     __DOLEUN_FAKE_RESTARTED__?: boolean;
     __DOLEUN_FAKE_SETTINGS_RESOLVED__?: boolean;
+    __DOLEUN_FAKE_WINDOW_PROFILE_SWITCHES__?: WindowProfileKind[];
+    __DOLEUN_FAKE_WINDOW_PROFILES__?: {
+      active: WindowProfileKind;
+      app: WindowProfile | null;
+      viewer: WindowProfile | null;
+      window: WindowProfile;
+    };
   }
 }
 
@@ -129,6 +147,62 @@ function decodeDataUrl(value: string): Uint8Array {
     bytes[index] = binary.charCodeAt(index);
   }
   return bytes;
+}
+
+function normalizeWindowProfile(value: unknown): WindowProfile | null {
+  if (typeof value !== 'object' || value === null) return null;
+  const candidate = value as Partial<WindowProfile>;
+  if (
+    typeof candidate.x !== 'number' ||
+    typeof candidate.y !== 'number' ||
+    typeof candidate.width !== 'number' ||
+    typeof candidate.height !== 'number' ||
+    !Number.isFinite(candidate.x) ||
+    !Number.isFinite(candidate.y) ||
+    !Number.isFinite(candidate.width) ||
+    !Number.isFinite(candidate.height) ||
+    candidate.width <= 0 ||
+    candidate.height <= 0
+  ) {
+    return null;
+  }
+  return {
+    x: candidate.x,
+    y: candidate.y,
+    width: candidate.width,
+    height: candidate.height,
+    maximized: candidate.maximized === true,
+  };
+}
+
+function cloneWindowProfile(profile: WindowProfile): WindowProfile {
+  return { ...profile };
+}
+
+interface FakeWindowProfiles {
+  app: WindowProfile | null;
+  viewer: WindowProfile | null;
+}
+
+function loadFakeWindowProfiles(config: FakeConfig): FakeWindowProfiles {
+  try {
+    const saved = window.localStorage.getItem(WINDOW_PROFILES_KEY);
+    if (saved !== null) {
+      const parsed: unknown = JSON.parse(saved);
+      if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) {
+        const holder = parsed as { app?: unknown; viewer?: unknown };
+        const app = normalizeWindowProfile(holder.app);
+        const viewer = normalizeWindowProfile(holder.viewer);
+        if (app !== null || viewer !== null) return { app, viewer };
+      }
+    }
+  } catch {
+    // 저장소를 읽지 못하면 설정값이나 기본 프로필로 시작한다.
+  }
+  const app =
+    normalizeWindowProfile(config.windowProfiles?.app) ?? cloneWindowProfile(DEFAULT_WINDOW_PROFILE);
+  const viewer = normalizeWindowProfile(config.windowProfiles?.viewer);
+  return { app, viewer };
 }
 
 function loadStoredSettings(config: FakeConfig): AppSettings {
@@ -252,6 +326,26 @@ export function createFakeGateway(config: FakeConfig = {}): Gateway {
     ...request,
     paths: [...request.paths],
   }));
+  const savedWindowProfiles = loadFakeWindowProfiles(config);
+  let activeWindowProfile: WindowProfileKind = 'app';
+  let currentWindowProfile = cloneWindowProfile(
+    savedWindowProfiles.app ?? DEFAULT_WINDOW_PROFILE,
+  );
+  window.__DOLEUN_FAKE_WINDOW_PROFILE_SWITCHES__ = [];
+  const persistWindowProfiles = () => {
+    try {
+      window.localStorage.setItem(WINDOW_PROFILES_KEY, JSON.stringify(savedWindowProfiles));
+    } catch {
+      // 저장소를 쓸 수 없어도 이번 실행에는 계속 쓴다.
+    }
+    window.__DOLEUN_FAKE_WINDOW_PROFILES__ = {
+      active: activeWindowProfile,
+      app: savedWindowProfiles.app ? cloneWindowProfile(savedWindowProfiles.app) : null,
+      viewer: savedWindowProfiles.viewer ? cloneWindowProfile(savedWindowProfiles.viewer) : null,
+      window: cloneWindowProfile(currentWindowProfile),
+    };
+  };
+  persistWindowProfiles();
   window.__DOLEUN_FAKE_LAUNCH__ = (request: LaunchRequest) => {
     const snapshot: LaunchRequest = { ...request, paths: [...request.paths] };
     for (const listener of Array.from(launchListeners)) {
@@ -781,9 +875,38 @@ export function createFakeGateway(config: FakeConfig = {}): Gateway {
     },
     async toggleMaximizeWindow() {
       window.__DOLEUN_FAKE_MAXIMIZE_COUNT__ = (window.__DOLEUN_FAKE_MAXIMIZE_COUNT__ ?? 0) + 1;
+      currentWindowProfile = {
+        ...currentWindowProfile,
+        maximized: !currentWindowProfile.maximized,
+      };
+      if (activeWindowProfile === 'app') {
+        savedWindowProfiles.app = cloneWindowProfile(currentWindowProfile);
+      } else {
+        savedWindowProfiles.viewer = cloneWindowProfile(currentWindowProfile);
+      }
+      persistWindowProfiles();
     },
     async startDraggingWindow() {
       window.__DOLEUN_FAKE_DRAG_COUNT__ = (window.__DOLEUN_FAKE_DRAG_COUNT__ ?? 0) + 1;
+    },
+    async switchWindowProfile(profile: WindowProfileKind) {
+      if (activeWindowProfile === 'app') {
+        savedWindowProfiles.app = cloneWindowProfile(currentWindowProfile);
+      } else {
+        savedWindowProfiles.viewer = cloneWindowProfile(currentWindowProfile);
+      }
+      if (profile === 'viewer' && savedWindowProfiles.viewer === null) {
+        savedWindowProfiles.viewer = savedWindowProfiles.app
+          ? cloneWindowProfile(savedWindowProfiles.app)
+          : cloneWindowProfile(currentWindowProfile);
+      }
+      activeWindowProfile = profile;
+      const target = profile === 'app' ? savedWindowProfiles.app : savedWindowProfiles.viewer;
+      currentWindowProfile = cloneWindowProfile(target ?? DEFAULT_WINDOW_PROFILE);
+      window.__DOLEUN_FAKE_WINDOW_PROFILE_SWITCHES__ =
+        window.__DOLEUN_FAKE_WINDOW_PROFILE_SWITCHES__ ?? [];
+      window.__DOLEUN_FAKE_WINDOW_PROFILE_SWITCHES__.push(profile);
+      persistWindowProfiles();
     },
     async checkForUpdate() {
       window.__DOLEUN_FAKE_UPDATE_CHECKS__ = (window.__DOLEUN_FAKE_UPDATE_CHECKS__ ?? 0) + 1;

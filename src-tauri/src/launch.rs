@@ -7,6 +7,11 @@ use serde::Serialize;
 use tauri::{Emitter, LogicalPosition, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
 use crate::settings::app_window_background_color;
+use crate::window_state::{
+    available_work_areas, initialize_main_window_state, load_window_profiles_from,
+    record_normal_window_state, save_active_window_profile, startup_window_profile,
+    window_profiles_file,
+};
 
 pub const MAIN_WINDOW_LABEL: &str = "main";
 pub const MAIN_WINDOW_TITLE: &str = "Doleun_Zip";
@@ -96,18 +101,7 @@ pub fn progress_window_positions(work_area: WorkArea, count: usize) -> Vec<(f64,
 }
 
 fn primary_work_area(app: &tauri::AppHandle) -> Option<WorkArea> {
-    let monitor = app.primary_monitor().ok().flatten()?;
-    let scale = monitor.scale_factor();
-    if scale <= 0.0 {
-        return None;
-    }
-    let work = monitor.work_area();
-    Some(WorkArea {
-        x: work.position.x as f64 / scale,
-        y: work.position.y as f64 / scale,
-        width: work.size.width as f64 / scale,
-        height: work.size.height as f64 / scale,
-    })
+    crate::window_state::primary_work_area(app)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -370,14 +364,41 @@ pub fn open_main_window(app: &tauri::AppHandle) -> tauri::Result<WebviewWindow> 
     if let Some(queue) = app.try_state::<LaunchQueue>() {
         queue.reset_frontend_ready();
     }
-    WebviewWindowBuilder::new(app, MAIN_WINDOW_LABEL, WebviewUrl::App("index.html".into()))
-        .title(MAIN_WINDOW_TITLE)
-        .inner_size(1000.0, 720.0)
-        .min_inner_size(390.0, 480.0)
-        .decorations(false)
-        .background_color(app_window_background_color(app))
-        .visible(true)
-        .build()
+    let profiles = app
+        .path()
+        .app_data_dir()
+        .ok()
+        .map(|dir| load_window_profiles_from(&window_profiles_file(&dir)))
+        .unwrap_or_default();
+    let work_areas = available_work_areas(app);
+    let initial_profile = startup_window_profile(&profiles, &work_areas, primary_work_area(app));
+    let builder =
+        WebviewWindowBuilder::new(app, MAIN_WINDOW_LABEL, WebviewUrl::App("index.html".into()))
+            .title(MAIN_WINDOW_TITLE)
+            .inner_size(initial_profile.width, initial_profile.height)
+            .position(initial_profile.x, initial_profile.y)
+            .maximized(initial_profile.maximized)
+            .min_inner_size(390.0, 480.0)
+            .decorations(false)
+            .background_color(app_window_background_color(app))
+            .visible(true);
+    let window = builder.build()?;
+    initialize_main_window_state(app, &window, initial_profile);
+    let handle = app.clone();
+    window.on_window_event(move |event| match event {
+        tauri::WindowEvent::Moved(_)
+        | tauri::WindowEvent::Resized(_)
+        | tauri::WindowEvent::ScaleFactorChanged { .. } => {
+            if let Some(current) = handle.get_webview_window(MAIN_WINDOW_LABEL) {
+                record_normal_window_state(&handle, &current);
+            }
+        }
+        tauri::WindowEvent::CloseRequested { .. } | tauri::WindowEvent::Destroyed => {
+            save_active_window_profile(&handle);
+        }
+        _ => {}
+    });
+    Ok(window)
 }
 
 pub fn open_progress_window(

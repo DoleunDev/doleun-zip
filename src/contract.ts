@@ -115,6 +115,16 @@ export interface UpdateInfo {
   notes: string | null;
 }
 
+export type WindowProfileKind = 'app' | 'viewer';
+
+export interface WindowProfile {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  maximized: boolean;
+}
+
 export type LaunchAction =
   | 'open'
   | 'extract_here'
@@ -193,6 +203,7 @@ export interface Gateway {
   minimizeWindow(): Promise<void>;
   toggleMaximizeWindow(): Promise<void>;
   startDraggingWindow(): Promise<void>;
+  switchWindowProfile(profile: WindowProfileKind): Promise<void>;
   checkForUpdate(): Promise<UpdateInfo | null>;
   installUpdate(): Promise<void>;
 }
