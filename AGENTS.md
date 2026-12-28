@@ -14,7 +14,7 @@
 - `./src/` — React/TypeScript 화면, Tauri 계약(게이트웨이)과 가짜 백엔드
 - `./src-tauri/` — Rust 백엔드(압축 처리, Tauri 명령), 통합 테스트
 - `./e2e/` — Playwright UI 테스트 (가짜 백엔드 사용)
-- `./docs/` — ADR, 에이전트용 이슈 트래커·도메인 문서, 릴리스 절차(`docs/releases.md`), Windows 통합 수동 점검표(`docs/manual-checks/windows-integration.md`)
+- `./docs/` — ADR, 에이전트용 이슈 트래커·도메인 문서, 릴리스 절차(`docs/releases.md`), 성능 측정 결과(`docs/performance.md`), Windows 통합 수동 점검표(`docs/manual-checks/windows-integration.md`)
 - 파일 검색 시 `src-tauri/target/`와 `node_modules/`는 제외하고 `src`, `e2e`, `src-tauri/src`, `src-tauri/tests`처럼 범위를 좁혀 찾는다.
 
 ## 함께 확인할 파일

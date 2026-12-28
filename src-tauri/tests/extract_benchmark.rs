@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use doleun_zip_lib::create::{create_zip_with_conflict, CreateStatus, CreateZipRequest};
 use doleun_zip_lib::extract::{extract_archive, ExtractRequest, ExtractStatus};
@@ -22,18 +22,17 @@ fn pattern_bytes(size: usize, seed: u64) -> Vec<u8> {
     bytes
 }
 
-fn fixture_dir() -> PathBuf {
-    std::env::temp_dir().join("doleun_zip_extract_benchmark_fixture")
+fn standard_fixture_dir() -> PathBuf {
+    std::env::temp_dir().join("doleun_zip_performance_fixture")
 }
 
-fn ensure_fixture(zip: &Path) {
-    if zip.exists() {
-        return;
+fn ensure_standard_sources(root: &Path) -> (PathBuf, PathBuf) {
+    let small_dir = root.join("source").join("small");
+    let large_dir = root.join("source").join("large");
+    if small_dir.is_dir() && large_dir.is_dir() {
+        return (small_dir, large_dir);
     }
-    let source_root = fixture_dir().join("source");
-    let _ = fs::remove_dir_all(&source_root);
-    let small_dir = source_root.join("small");
-    let large_dir = source_root.join("large");
+    let _ = fs::remove_dir_all(root.join("source"));
     fs::create_dir_all(&small_dir).unwrap();
     fs::create_dir_all(&large_dir).unwrap();
     for index in 0..300u64 {
@@ -50,60 +49,224 @@ fn ensure_fixture(zip: &Path) {
         )
         .unwrap();
     }
-    let request = CreateZipRequest {
-        job_id: "bench-create".to_string(),
-        output_path: zip.to_string_lossy().to_string(),
-        sources: vec![
-            small_dir.to_string_lossy().to_string(),
-            large_dir.to_string_lossy().to_string(),
-        ],
+    (small_dir, large_dir)
+}
+
+fn create_request(job_id: &str, output: &Path, sources: &[&Path]) -> CreateZipRequest {
+    CreateZipRequest {
+        job_id: job_id.to_string(),
+        output_path: output.to_string_lossy().to_string(),
+        sources: sources
+            .iter()
+            .map(|path| path.to_string_lossy().to_string())
+            .collect(),
         password: None,
-    };
+    }
+}
+
+fn extract_request(archive: &Path, destination: &Path) -> ExtractRequest {
+    ExtractRequest {
+        job_id: "bench-extract".to_string(),
+        archive_path: archive.to_string_lossy().to_string(),
+        destination: destination.to_string_lossy().to_string(),
+        entries: None,
+        password: None,
+    }
+}
+
+fn ensure_standard_zip(zip: &Path) {
+    if zip.exists() {
+        return;
+    }
+    let root = standard_fixture_dir();
+    let (small_dir, large_dir) = ensure_standard_sources(&root);
+    let request = create_request("bench-fixture", zip, &[&small_dir, &large_dir]);
     let cancel = AtomicBool::new(false);
-    let result =
-        create_zip_with_conflict(&request, &cancel, |_| {}, |_| panic!("no conflict")).unwrap();
+    let result = create_zip_with_conflict(
+        &request,
+        &cancel,
+        |_| {},
+        |_| panic!("no conflict expected"),
+    )
+    .unwrap();
     assert_eq!(result.status, CreateStatus::Completed);
-    let _ = fs::remove_dir_all(&source_root);
+}
+
+fn benchmark_runs() -> usize {
+    std::env::var("DOLEUN_BENCH_RUNS")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .filter(|value: &usize| *value > 0)
+        .unwrap_or(5)
+}
+
+fn print_summary(label: &str, warmup: Option<Duration>, timings: &mut [Duration]) {
+    if let Some(warmup) = warmup {
+        println!("{label} warmup: {:.4}s", warmup.as_secs_f64());
+    }
+    timings.sort();
+    for (index, timing) in timings.iter().enumerate() {
+        println!("{label} run {}: {:.4}s", index + 1, timing.as_secs_f64());
+    }
+    let median = timings[timings.len() / 2];
+    println!("{label} median: {:.4}s", median.as_secs_f64());
+}
+
+#[test]
+#[ignore = "manual performance benchmark"]
+fn benchmark_zip_creation_standard_set() {
+    let root = standard_fixture_dir();
+    fs::create_dir_all(&root).unwrap();
+    let (small_dir, large_dir) = ensure_standard_sources(&root);
+    let output = root.join("created.zip");
+    let runs = benchmark_runs();
+    let cancel = AtomicBool::new(false);
+    let mut timings = Vec::new();
+    let mut warmup = None;
+    for run in 0..=runs {
+        let _ = fs::remove_file(&output);
+        let request = create_request("bench-create", &output, &[&small_dir, &large_dir]);
+        let started = Instant::now();
+        let result = create_zip_with_conflict(
+            &request,
+            &cancel,
+            |_| {},
+            |_| panic!("no conflict expected"),
+        )
+        .unwrap();
+        let elapsed = started.elapsed();
+        assert_eq!(result.status, CreateStatus::Completed);
+        assert_eq!(result.added_count, 303);
+        if run == 0 {
+            warmup = Some(elapsed);
+        } else {
+            timings.push(elapsed);
+        }
+    }
+    let bytes = fs::metadata(&output).unwrap().len();
+    println!("standard zip output: {bytes} bytes");
+    let _ = fs::remove_file(&output);
+    print_summary("standard create", warmup, &mut timings);
 }
 
 #[test]
 #[ignore = "manual performance benchmark"]
 fn benchmark_zip_extraction_standard_set() {
-    let fixture = fixture_dir();
-    fs::create_dir_all(&fixture).unwrap();
-    let zip = fixture.join("standard.zip");
-    ensure_fixture(&zip);
-    let bytes = fs::metadata(&zip).unwrap().len();
-    println!("fixture: {} ({} bytes)", zip.display(), bytes);
-
-    let dest_root = fixture.join("dest");
+    let root = standard_fixture_dir();
+    fs::create_dir_all(&root).unwrap();
+    let zip = root.join("standard.zip");
+    ensure_standard_zip(&zip);
+    println!(
+        "standard fixture: {} ({} bytes)",
+        zip.display(),
+        fs::metadata(&zip).unwrap().len()
+    );
+    let dest_root = root.join("dest");
     let cancel = AtomicBool::new(false);
-    let runs = 5usize;
+    let runs = benchmark_runs();
     let mut timings = Vec::new();
+    let mut warmup = None;
     for run in 0..=runs {
         let dest = dest_root.join(format!("run-{run}"));
         let _ = fs::remove_dir_all(&dest);
-        let request = ExtractRequest {
-            job_id: "bench-extract".to_string(),
-            archive_path: zip.to_string_lossy().to_string(),
-            destination: dest.to_string_lossy().to_string(),
-            entries: None,
-            password: None,
-        };
+        let request = extract_request(&zip, &dest);
         let started = Instant::now();
         let result = extract_archive(&request, &cancel, |_| {}).unwrap();
         let elapsed = started.elapsed();
         assert_eq!(result.status, ExtractStatus::Completed);
         assert_eq!(result.extracted_count, 303);
         if run == 0 {
-            println!("warmup: {:.3}s", elapsed.as_secs_f64());
+            warmup = Some(elapsed);
         } else {
             timings.push(elapsed);
-            println!("run {run}: {:.4}s", elapsed.as_secs_f64());
         }
         let _ = fs::remove_dir_all(&dest);
     }
-    timings.sort();
-    let median = timings[timings.len() / 2];
-    println!("median: {:.4}s", median.as_secs_f64());
+    print_summary("standard extract", warmup, &mut timings);
+}
+
+#[test]
+#[ignore = "manual performance benchmark"]
+fn benchmark_create_folder() {
+    let Ok(folder) = std::env::var("DOLEUN_BENCH_FOLDER") else {
+        println!("DOLEUN_BENCH_FOLDER is not set; skipping folder creation benchmark");
+        return;
+    };
+    let folder = PathBuf::from(folder);
+    assert!(folder.exists(), "benchmark folder not found: {folder:?}");
+    let output = std::env::var("DOLEUN_BENCH_OUTPUT")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| std::env::temp_dir().join("doleun_zip_performance_real.zip"));
+    if let Some(parent) = output.parent() {
+        fs::create_dir_all(parent).unwrap();
+    }
+    let runs = benchmark_runs();
+    let cancel = AtomicBool::new(false);
+    let mut timings = Vec::new();
+    let mut warmup = None;
+    for run in 0..=runs {
+        let _ = fs::remove_file(&output);
+        let request = create_request("bench-create-folder", &output, &[&folder]);
+        let started = Instant::now();
+        let result = create_zip_with_conflict(
+            &request,
+            &cancel,
+            |_| {},
+            |_| panic!("no conflict expected"),
+        )
+        .unwrap();
+        let elapsed = started.elapsed();
+        assert_eq!(result.status, CreateStatus::Completed);
+        if run == 0 {
+            warmup = Some(elapsed);
+            println!("folder create warmup: {:.4}s", elapsed.as_secs_f64());
+        } else {
+            timings.push(elapsed);
+        }
+    }
+    let bytes = fs::metadata(&output).unwrap().len();
+    println!("folder zip output: {} ({} bytes)", output.display(), bytes);
+    print_summary("folder create", warmup, &mut timings);
+}
+
+#[test]
+#[ignore = "manual performance benchmark"]
+fn benchmark_extract_folder() {
+    let Ok(zip) = std::env::var("DOLEUN_BENCH_ZIP") else {
+        println!("DOLEUN_BENCH_ZIP is not set; skipping folder extraction benchmark");
+        return;
+    };
+    let zip = PathBuf::from(zip);
+    assert!(zip.is_file(), "benchmark zip not found: {zip:?}");
+    let dest_root = std::env::var("DOLEUN_BENCH_DEST")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| std::env::temp_dir().join("doleun_zip_performance_extract"));
+    fs::create_dir_all(&dest_root).unwrap();
+    let runs = benchmark_runs();
+    let cancel = AtomicBool::new(false);
+    let mut timings = Vec::new();
+    let mut warmup = None;
+    let mut expected_count = None;
+    for run in 0..=runs {
+        let dest = dest_root.join(format!("run-{run}"));
+        let _ = fs::remove_dir_all(&dest);
+        let request = extract_request(&zip, &dest);
+        let started = Instant::now();
+        let result = extract_archive(&request, &cancel, |_| {}).unwrap();
+        let elapsed = started.elapsed();
+        assert_eq!(result.status, ExtractStatus::Completed);
+        match expected_count {
+            Some(count) => assert_eq!(result.extracted_count, count),
+            None => expected_count = Some(result.extracted_count),
+        }
+        if run == 0 {
+            warmup = Some(elapsed);
+            println!("folder extract warmup: {:.4}s", elapsed.as_secs_f64());
+        } else {
+            timings.push(elapsed);
+        }
+        let _ = fs::remove_dir_all(&dest);
+    }
+    println!("folder extract entries: {}", expected_count.unwrap_or(0));
+    print_summary("folder extract", warmup, &mut timings);
 }
