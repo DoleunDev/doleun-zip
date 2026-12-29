@@ -94,8 +94,9 @@ test('hamburger menu contains secondary actions and closes on outside click or E
 
   await openTitlebarMenu(page);
   await expect(menu).toBeVisible();
-  await expect(menu.getByRole('menuitem')).toHaveCount(2);
+  await expect(menu.getByRole('menuitem')).toHaveCount(3);
   await expect(menu.getByRole('menuitem', { name: '다른 파일 열기' })).toBeVisible();
+  await expect(menu.getByRole('menuitem', { name: '단축키' })).toBeVisible();
   await expect(menu.getByRole('menuitem', { name: '설정' })).toBeVisible();
 
   await page.keyboard.press('Escape');

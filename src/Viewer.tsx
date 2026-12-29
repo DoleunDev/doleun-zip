@@ -69,6 +69,7 @@ interface ViewerProps {
   initialFullscreen: boolean;
   keepZoomRotationOnPageTurn: boolean;
   menuOpen?: boolean;
+  shortcutsOpen?: boolean;
   onClose: () => void;
   onPositionChange?: (position: { entryPath: string; page: number }) => void;
   topContent?: ReactNode;
@@ -359,6 +360,7 @@ export function Viewer({
   initialFullscreen,
   keepZoomRotationOnPageTurn,
   menuOpen = false,
+  shortcutsOpen = false,
   onClose,
   onPositionChange,
   topContent,
@@ -985,6 +987,7 @@ export function Viewer({
 
   useEffect(() => {
     function handleKeyDown(event: KeyboardEvent) {
+      if (shortcutsOpen) return;
       if (event.key === 'Escape') {
         if (event.defaultPrevented) return;
         if (goOpen) {

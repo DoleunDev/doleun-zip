@@ -5,6 +5,7 @@ import {
   Folder,
   FolderOpen,
   Home,
+  Keyboard,
   Menu,
   Minus,
   Settings,
@@ -62,6 +63,7 @@ import {
 import { applyThemePreference } from './theme';
 import { LoadingCard } from './LoadingScreen';
 import { Icon } from './Icon';
+import { ShortcutsDialog } from './ShortcutsDialog';
 import { Viewer, type ViewerImage } from './Viewer';
 
 interface AppProps {
@@ -221,9 +223,11 @@ export function App({ gateway, initialSettings, settingsPromise }: AppProps) {
   const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
   const [installingUpdate, setInstallingUpdate] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
 
   const menuOpenRef = useRef(menuOpen);
   menuOpenRef.current = menuOpen;
+  const shortcutsWasOpenRef = useRef(false);
   const viewerRef = useRef<ViewerState | null>(viewer);
   viewerRef.current = viewer;
   const viewerPendingRef = useRef<ViewerState | null>(null);
@@ -304,6 +308,15 @@ export function App({ gateway, initialSettings, settingsPromise }: AppProps) {
 
   useEffect(() => {
     function handleKeyDown(event: KeyboardEvent) {
+      if (shortcutsOpen) {
+        if (event.key === 'Escape') {
+          event.preventDefault();
+          closeShortcuts();
+        } else if (event.key === 'F11') {
+          event.preventDefault();
+        }
+        return;
+      }
       if (event.key === 'F11') {
         if (viewer === null) event.preventDefault();
         return;
@@ -502,6 +515,7 @@ export function App({ gateway, initialSettings, settingsPromise }: AppProps) {
   const entryListFocusReady =
     archiveListVisible &&
     !menuOpen &&
+    !shortcutsOpen &&
     passwordPrompt === null &&
     conflictPrompt === null &&
     createConflictPrompt === null &&
@@ -537,6 +551,16 @@ export function App({ gateway, initialSettings, settingsPromise }: AppProps) {
       (wanted !== null && rows.find((row) => row.dataset.entryPath === wanted)) || rows[0];
     focusEntryElement(target);
   }, [entryListFocusReady, archiveFolderKey]);
+
+  useEffect(() => {
+    if (shortcutsOpen) {
+      shortcutsWasOpenRef.current = true;
+      return;
+    }
+    if (!shortcutsWasOpenRef.current) return;
+    shortcutsWasOpenRef.current = false;
+    titlebarMenuButtonRef.current?.focus();
+  }, [shortcutsOpen]);
 
   useEffect(() => {
     function isEditable(node: EventTarget | null): boolean {
@@ -1692,6 +1716,15 @@ export function App({ gateway, initialSettings, settingsPromise }: AppProps) {
     setNotice(null);
   }
 
+  function handleOpenShortcutsFromMenu() {
+    setMenuOpen(false);
+    setShortcutsOpen(true);
+  }
+
+  function closeShortcuts() {
+    setShortcutsOpen(false);
+  }
+
   function handleOpenFileFromMenu() {
     setMenuOpen(false);
     void handleOpen();
@@ -2433,6 +2466,15 @@ export function App({ gateway, initialSettings, settingsPromise }: AppProps) {
               다른 파일 열기
             </button>
           )}
+          <button
+            type="button"
+            role="menuitem"
+            className="titlebar-menu-item"
+            onClick={handleOpenShortcutsFromMenu}
+          >
+            <Icon icon={Keyboard} />
+            단축키
+          </button>
           {screen !== 'settings' && (
             <button
               type="button"
@@ -2506,6 +2548,8 @@ export function App({ gateway, initialSettings, settingsPromise }: AppProps) {
       </div>
     ) : null;
 
+  const shortcutsDialog = shortcutsOpen ? <ShortcutsDialog onClose={closeShortcuts} /> : null;
+
   if (viewer !== null && archive !== null) {
     return (
       <div className="app">
@@ -2522,6 +2566,7 @@ export function App({ gateway, initialSettings, settingsPromise }: AppProps) {
           initialFullscreen={settings.openViewerFullscreen}
           keepZoomRotationOnPageTurn={settings.keepZoomRotationOnPageTurn}
           menuOpen={menuOpen}
+          shortcutsOpen={shortcutsOpen}
           onClose={() => void leaveViewer()}
           onPositionChange={handleViewerPositionChange}
           topContent={
@@ -2533,6 +2578,7 @@ export function App({ gateway, initialSettings, settingsPromise }: AppProps) {
             ) : undefined
           }
         />
+        {shortcutsDialog}
       </div>
     );
   }
@@ -2773,6 +2819,7 @@ export function App({ gateway, initialSettings, settingsPromise }: AppProps) {
           </section>
         </div>
       )}
+      {shortcutsDialog}
     </div>
   );
 }
