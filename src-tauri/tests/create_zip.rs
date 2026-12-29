@@ -1638,6 +1638,84 @@ fn creates_password_protected_split_zip_readable_from_both_parts() {
 }
 
 #[test]
+fn creates_single_zip_when_result_size_equals_split_size_and_allows_non_zip_names() {
+    let dir = temp_dir("split-exact");
+    let source = dir.join("data.bin");
+    let data = pattern_bytes(3 * 1024 * 1024 + 555, 0x7777);
+    write_file(&source, &data);
+    let cancel = AtomicBool::new(false);
+
+    let single = dir.join("single.zip");
+    let result = create_zip_with_conflict(
+        &split_request("job-exact-single", &single, &[&source], None, None),
+        &cancel,
+        |_| {},
+        |_| panic!("no conflict expected"),
+    )
+    .unwrap();
+    assert_eq!(result.status, CreateStatus::Completed);
+    let exact_size = fs::metadata(&single).unwrap().len();
+    assert!(exact_size >= ONE_MIB);
+
+    let boundary = dir.join("boundary.zip");
+    let result = create_zip_with_conflict(
+        &split_request(
+            "job-exact-boundary",
+            &boundary,
+            &[&source],
+            None,
+            Some(exact_size),
+        ),
+        &cancel,
+        |_| {},
+        |_| panic!("no conflict expected"),
+    )
+    .unwrap();
+    assert_eq!(result.status, CreateStatus::Completed);
+    assert_eq!(
+        split_volume_names(&dir, "boundary"),
+        vec!["boundary.zip".to_string()]
+    );
+    assert_eq!(fs::metadata(&boundary).unwrap().len(), exact_size);
+
+    let over = dir.join("over.zip");
+    let result = create_zip_with_conflict(
+        &split_request(
+            "job-exact-over",
+            &over,
+            &[&source],
+            None,
+            Some(exact_size - 1),
+        ),
+        &cancel,
+        |_| {},
+        |_| panic!("no conflict expected"),
+    )
+    .unwrap();
+    assert_eq!(result.status, CreateStatus::Completed);
+    let names = split_volume_names(&dir, "over");
+    assert_eq!(names.len(), 2);
+    assert_eq!(
+        fs::metadata(dir.join("over.z01")).unwrap().len(),
+        exact_size - 1
+    );
+    assert_eq!(fs::metadata(&over).unwrap().len(), 1);
+
+    let korean = dir.join("가나");
+    let result = create_zip_with_conflict(
+        &split_request("job-korean-name", &korean, &[&source], None, None),
+        &cancel,
+        |_| {},
+        |_| panic!("no conflict expected"),
+    )
+    .unwrap();
+    assert_eq!(result.status, CreateStatus::Completed);
+    assert!(korean.exists());
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn split_creation_keeps_parallel_large_file_progress_and_cancel_contracts() {
     let _guard = lock_large_file_tests();
     let dir = temp_dir("split-large");
@@ -1657,6 +1735,11 @@ fn split_creation_keeps_parallel_large_file_progress_and_cancel_contracts() {
         &cancel,
         |update| {
             observe_temp_files(&dir, &mut saw_partial, &mut saw_spool, &mut visible);
+            assert!(
+                !dir.join("big.z01").exists(),
+                "final split piece appeared early"
+            );
+            assert!(!output.exists(), "final zip appeared early");
             progress.push(update);
         },
         |_| panic!("no conflict expected"),
@@ -1725,7 +1808,7 @@ fn split_conflicts_prompt_once_clean_leftovers_and_rename_without_collisions() {
     let output = dir.join("bundle.zip");
     let cancel = AtomicBool::new(false);
 
-    // Only an old .z02 piece exists: still one conflict prompt, and overwrite removes it.
+    // 기존 .z02 조각만 있어도 충돌은 한 번만 묻고, 덮어쓰면 새 조각으로 바뀐다.
     write_file(&dir.join("bundle.z02"), b"old-z02");
     let mut prompts = 0;
     let result = create_zip_with_conflict(
@@ -1753,7 +1836,7 @@ fn split_conflicts_prompt_once_clean_leftovers_and_rename_without_collisions() {
     assert!(names.len() >= 3);
     assert_ne!(fs::read(dir.join("bundle.z02")).unwrap(), b"old-z02");
 
-    // Higher-numbered leftover pieces from an older, longer split are removed after overwrite.
+    // 예전에 더 높은 번호까지 있던 분할 조각은 덮어쓰기 성공 뒤 정리된다.
     let result = create_zip_with_conflict(
         &split_request(
             "job-conflict-clean",
@@ -1773,7 +1856,7 @@ fn split_conflicts_prompt_once_clean_leftovers_and_rename_without_collisions() {
     )
     .unwrap();
     assert_eq!(result.status, CreateStatus::Completed);
-    // Create an old high piece and overwrite with a single ZIP (no split selected).
+    // 높은 번호의 옛 조각이 남은 상태에서 분할 없이 덮어쓰면 단일 ZIP만 남는다.
     write_file(&dir.join("bundle.z09"), b"stale");
     let result = create_zip_with_conflict(
         &split_request("job-conflict-single", &output, &[&source], None, None),
@@ -1793,7 +1876,7 @@ fn split_conflicts_prompt_once_clean_leftovers_and_rename_without_collisions() {
         vec!["bundle.zip".to_string()]
     );
 
-    // Rename avoids both .zip and .z* names.
+    // 이름 바꿔 저장은 .zip과 .z* 조각 어느 것과도 겹치지 않는 이름을 고른다.
     write_file(&dir.join("bundle (1).z03"), b"occupied");
     let mut prompts = 0;
     let result = create_zip_with_conflict(
@@ -1824,7 +1907,7 @@ fn split_conflicts_prompt_once_clean_leftovers_and_rename_without_collisions() {
     assert_eq!(fs::read(dir.join("bundle (1).z03")).unwrap(), b"occupied");
     assert!(dir.join("bundle (2).z01").exists());
 
-    // Cancel leaves every existing file untouched.
+    // 취소를 고르면 기존 파일을 하나도 바꾸지 않는다.
     let before = fs::read(&output).unwrap();
     let mut prompts = 0;
     let result = create_zip_with_conflict(
@@ -1851,7 +1934,7 @@ fn split_conflicts_prompt_once_clean_leftovers_and_rename_without_collisions() {
     assert_eq!(fs::read(&output).unwrap(), before);
     assert_no_partial_files(&dir);
 
-    // Folder target is a conflict error without a prompt.
+    // 폴더가 대상이면 충돌 창 없이 충돌 오류로 중단한다.
     let folder_output = dir.join("folder.zip");
     fs::create_dir_all(&folder_output).unwrap();
     let error = create_zip_with_conflict(

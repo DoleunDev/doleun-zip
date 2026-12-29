@@ -171,7 +171,8 @@ fn split_base_name(path: &Path) -> String {
         .file_name()
         .map(|value| value.to_string_lossy().into_owned())
         .unwrap_or_default();
-    if name.len() >= 4 && name[name.len() - 4..].eq_ignore_ascii_case(".zip") {
+    let bytes = name.as_bytes();
+    if bytes.len() >= 4 && bytes[bytes.len() - 4..].eq_ignore_ascii_case(b".zip") {
         name[..name.len() - 4].to_string()
     } else {
         path.file_stem()
@@ -373,6 +374,27 @@ where
     }
 }
 
+fn backup_path(target: &Path, index: usize) -> PathBuf {
+    let parent = target.parent().unwrap_or_else(|| Path::new("."));
+    let name = target
+        .file_name()
+        .and_then(|value| value.to_str())
+        .unwrap_or("archive");
+    for attempt in 0usize.. {
+        let candidate = parent.join(format!(".{name}.{index}.{attempt}.backup.partial"));
+        if !candidate.exists() {
+            return candidate;
+        }
+    }
+    unreachable!()
+}
+
+fn remove_temp_files(targets: &[(PathBuf, PathBuf)]) {
+    for (temp, _) in targets {
+        let _ = fs::remove_file(temp);
+    }
+}
+
 fn finalize_volumes(
     volumes: Vec<PathBuf>,
     final_output: &Path,
@@ -391,29 +413,53 @@ fn finalize_volumes(
         targets.push((temp, final_path));
     }
 
-    for (_, final_path) in &targets {
-        if final_path.exists() && final_path.is_dir() {
-            for (temp, _) in &targets {
-                let _ = fs::remove_file(temp);
-            }
-            return Err(AppError::output_conflict());
-        }
+    if targets
+        .iter()
+        .any(|(_, final_path)| final_path.exists() && final_path.is_dir())
+    {
+        remove_temp_files(&targets);
+        return Err(AppError::output_conflict());
     }
     for (temp, _) in &targets {
         if mark_visible(temp).is_err() {
-            for (temp, _) in &targets {
-                let _ = fs::remove_file(temp);
+            remove_temp_files(&targets);
+            return Err(AppError::save_failed());
+        }
+    }
+
+    let mut backups: Vec<(PathBuf, PathBuf)> = Vec::new();
+    for (index, (_, final_path)) in targets.iter().enumerate() {
+        if !final_path.exists() {
+            continue;
+        }
+        let backup = backup_path(final_path, index);
+        if fs::rename(final_path, &backup).is_err() {
+            for (old_backup, old_final) in backups.iter().rev() {
+                let _ = fs::rename(old_backup, old_final);
+            }
+            remove_temp_files(&targets);
+            return Err(AppError::save_failed());
+        }
+        backups.push((backup, final_path.clone()));
+    }
+
+    for (index, (temp, final_path)) in targets.iter().enumerate() {
+        if fs::rename(temp, final_path).is_err() {
+            for (_, placed_final) in targets.iter().take(index) {
+                let _ = fs::remove_file(placed_final);
+            }
+            for (remaining, _) in targets.iter().skip(index) {
+                let _ = fs::remove_file(remaining);
+            }
+            for (backup, final_path) in backups.iter().rev() {
+                let _ = fs::remove_file(final_path);
+                let _ = fs::rename(backup, final_path);
             }
             return Err(AppError::save_failed());
         }
     }
-    for (index, (temp, final_path)) in targets.iter().enumerate() {
-        if fs::rename(temp, final_path).is_err() {
-            for (remaining, _) in targets.iter().skip(index) {
-                let _ = fs::remove_file(remaining);
-            }
-            return Err(AppError::save_failed());
-        }
+    for (backup, _) in &backups {
+        let _ = fs::remove_file(backup);
     }
 
     if overwriting {

@@ -22,6 +22,7 @@ import {
 import { advanceFakeProgress, FakeProgressTracker, pauseWhileWaiting } from './fakeProgress';
 import { archiveDisplayName, directoryName, isArchiveName, joinPath } from './format';
 import { DEFAULT_SETTINGS, normalizeSettings } from './settings';
+import { ZIP_SPLIT_INVALID_MESSAGE } from './zipTarget';
 
 export interface FakeArchiveFailure {
   error: ArchiveErrorPayload;
@@ -632,7 +633,7 @@ export function createFakeGateway(config: FakeConfig = {}): Gateway {
         if (!Number.isInteger(split) || split < 1024 * 1024 || split > 4096 * 1024 * 1024) {
           throw new ArchiveError({
             code: 'extraction_failed',
-            message: '분할 크기는 1~4096 사이의 정수(MB)로 입력해 주세요.',
+            message: ZIP_SPLIT_INVALID_MESSAGE,
           });
         }
       }
