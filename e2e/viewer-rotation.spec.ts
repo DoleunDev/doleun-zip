@@ -244,6 +244,92 @@ test('유지 설정이 켜져 있으면 페이지를 넘겨도 확대·회전을
     .toEqual({ leftAligned: true, topAligned: true });
 });
 
+test('두 장 보기에서도 유지 설정을 켜고 넘기면 두 쪽이 모두 준비된 뒤 새 묶음을 왼쪽 위에서 시작한다', async ({
+  page,
+}) => {
+  const mixedImages = {
+    ...wideImages,
+    'pages/4.png': TALL_PNG,
+  };
+  await setupFake(
+    page,
+    {
+      settings: {
+        defaultViewMode: 'double',
+        defaultFitMode: 'width',
+        doublePageDirection: 'left_to_right',
+      },
+    },
+    mixedImages,
+  );
+  const viewer = await openViewer(page);
+  const frame = viewer.locator('.viewer-frame');
+  await page.waitForTimeout(200);
+  const frameBox = await rectOf(frame);
+  await page.mouse.dblclick(
+    frameBox.x + frameBox.width / 2,
+    frameBox.y + frameBox.height / 2,
+  );
+  await expect(frame).toHaveAttribute('data-zoom', '200');
+
+  await page.keyboard.press('ArrowRight');
+  await expect(viewer.getByLabel('페이지 위치')).toHaveText('3-4 / 4');
+  await expect(frame).toHaveAttribute('data-zoom', '200');
+  await expect(viewer.getByRole('img', { name: '3.png' })).toBeVisible();
+  await expect(viewer.getByRole('img', { name: '4.png' })).toBeVisible();
+
+  const frameRect = await rectOf(frame);
+  await expect
+    .poll(async () => {
+      const first = await rectOf(viewer.getByRole('img', { name: '3.png' }));
+      const fourth = await rectOf(viewer.getByRole('img', { name: '4.png' }));
+      return {
+        leftAligned: Math.abs(Math.min(first.x, fourth.x) - frameRect.x) <= 3,
+        topAligned: Math.abs(Math.min(first.y, fourth.y) - frameRect.y) <= 3,
+      };
+    })
+    .toEqual({ leftAligned: true, topAligned: true });
+});
+
+test('페이지를 넘긴 직후 새 이미지를 불러오는 동안에도 확대·회전 상태를 유지한다', async ({
+  page,
+}) => {
+  await setupFake(page, {
+    settings: { defaultFitMode: 'width' },
+    readDelays: { 'pages/2.png': 4000 },
+  });
+  const viewer = await openViewer(page);
+  const frame = viewer.locator('.viewer-frame');
+  await page.waitForTimeout(200);
+  const frameBox = await rectOf(frame);
+  await page.mouse.dblclick(
+    frameBox.x + frameBox.width / 2,
+    frameBox.y + frameBox.height / 2,
+  );
+  await expect(frame).toHaveAttribute('data-zoom', '200');
+  await page.keyboard.press('r');
+  await expect(frame).toHaveAttribute('data-rotation', '90');
+
+  await page.keyboard.press('ArrowRight');
+  await expect(viewer.getByLabel('페이지 위치')).toHaveText('2 / 4');
+  await expect(frame).toHaveAttribute('data-zoom', '200');
+  await expect(frame).toHaveAttribute('data-rotation', '90');
+  await expect(viewer.getByText('불러오는 중…')).toBeVisible();
+
+  const image = viewer.getByRole('img', { name: '2.png' });
+  await expect(image).toBeVisible({ timeout: 10000 });
+  const frameRect = await rectOf(frame);
+  await expect
+    .poll(async () => {
+      const rect = await rectOf(image);
+      return {
+        leftAligned: Math.abs(rect.x - frameRect.x) <= 2,
+        topAligned: Math.abs(rect.y - frameRect.y) <= 2,
+      };
+    })
+    .toEqual({ leftAligned: true, topAligned: true });
+});
+
 test('유지 설정이 꺼져 있으면 페이지를 넘길 때 확대는 맞춤으로 회전은 0°로 돌아간다', async ({
   page,
 }) => {

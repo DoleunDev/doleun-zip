@@ -75,14 +75,21 @@ function clampToBounds(
   };
 }
 
-/** 새 페이지를 확대한 채로 넘겼을 때 가장 먼저 보여 줄 왼쪽 위(위쪽 시작) 이동값. */
+/**
+ * 새 페이지를 확대한 채로 넘겼을 때 가장 먼저 보여 줄 왼쪽 위(위쪽 시작) 이동값.
+ * 확대한 내용이 화면보다 큰 축은 양의 값으로 왼쪽·위를 보여 주고, 작은 축은 음의 값으로 위·왼쪽에 붙인다.
+ */
 export function startPan(
   content: Size,
   viewport: Size,
   zoom: number,
 ): { panX: number; panY: number } {
-  const { maxX, maxY } = panLimits(content, viewport, zoom);
-  return { panX: maxX, panY: maxY };
+  if (zoom <= DEFAULT_ZOOM) return { panX: 0, panY: 0 };
+  const scale = zoom / 100;
+  return {
+    panX: (content.width * scale - viewport.width) / 2,
+    panY: (content.height * scale - viewport.height) / 2,
+  };
 }
 
 export function clampPan(

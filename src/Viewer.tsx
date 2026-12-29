@@ -277,6 +277,7 @@ function ViewerPage({
     : 1;
   const boxStyle = {
     '--box-aspect': boxAspect,
+    '--rotation': `${rotation}deg`,
     ...imageStyle,
   } as CSSProperties;
 
@@ -286,6 +287,7 @@ function ViewerPage({
         className="viewer-image-box"
         data-fit={fitMode}
         data-rotation={rotation}
+        data-aspect-ready={naturalSize ? 'true' : 'false'}
         style={boxStyle}
       >
         <img
@@ -326,6 +328,15 @@ function isEditableTarget(target: EventTarget | null): boolean {
   if (target.isContentEditable) return true;
   const tag = target.tagName;
   return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+}
+
+function isPlainShortcut(event: KeyboardEvent, letter: string): boolean {
+  return (
+    (event.key.toLowerCase() === letter || event.code === `Key${letter.toUpperCase()}`) &&
+    !event.ctrlKey &&
+    !event.altKey &&
+    !event.metaKey
+  );
 }
 
 function hasOpenDialog(): boolean {
@@ -490,9 +501,25 @@ export function Viewer({
     };
   }
 
-  function offsetForZoom(offset: number, fromZoom: number, toZoom: number): number {
+  /** 내용 상자가 화면 가운데에서 밀린 값을 확대 비율이 바뀐 뒤에도 맞게 환산한다. */
+  function zeroPanOffsetForZoom(offset: number, fromZoom: number, toZoom: number): number {
+    // 두 장 보기는 묶음 중심을 기준으로 확대하므로 밀림 보정값도 확대 비율을 따른다.
     if (mode !== 'double' || fromZoom <= 0) return offset;
     return offset * (toZoom / fromZoom);
+  }
+
+  /** 가운데 기준 이동값을 실제 이미지 상자에 적용할 이동값으로 바꾼다. */
+  function layoutPan(
+    centered: { panX: number; panY: number },
+    offsetX: number,
+    offsetY: number,
+    fromZoom: number,
+    toZoom: number,
+  ): { panX: number; panY: number } {
+    return {
+      panX: centered.panX - zeroPanOffsetForZoom(offsetX, fromZoom, toZoom),
+      panY: centered.panY - zeroPanOffsetForZoom(offsetY, fromZoom, toZoom),
+    };
   }
 
   function applyZoomState(next: ZoomState) {
@@ -530,28 +557,38 @@ export function Viewer({
       panY: currentState.panY + geometry.offsetY,
     };
     const next = zoomAt(centeredStart, nextZoom, point, geometry.content, geometry.viewport);
-    applyZoomState({
-      zoom: next.zoom,
-      panX: next.panX - offsetForZoom(geometry.offsetX, currentState.zoom, next.zoom),
-      panY: next.panY - offsetForZoom(geometry.offsetY, currentState.zoom, next.zoom),
-    });
+    const pan = layoutPan(
+      next,
+      geometry.offsetX,
+      geometry.offsetY,
+      currentState.zoom,
+      next.zoom,
+    );
+    applyZoomState({ zoom: next.zoom, panX: pan.panX, panY: pan.panY });
   }
 
   function handlePageMediaReady() {
     if (pendingStartPanRef.current) {
       const expected = mode === 'double' ? spreadImages.length : 1;
-      const rendered = frameRef.current?.querySelectorAll('.viewer-image').length ?? 0;
-      if (rendered >= expected) {
+      const ready =
+        frameRef.current === null
+          ? 0
+          : Array.from(
+              frameRef.current.querySelectorAll<HTMLElement>('.viewer-image-box'),
+            ).filter((box) => box.dataset.aspectReady === 'true').length;
+      if (ready >= expected) {
         const geometry = measureZoomGeometry();
         if (geometry) {
           pendingStartPanRef.current = false;
           const zoom = zoomStateRef.current.zoom;
-          const pan = startPan(geometry.content, geometry.viewport, zoom);
-          applyZoomState({
+          const pan = layoutPan(
+            startPan(geometry.content, geometry.viewport, zoom),
+            geometry.offsetX,
+            geometry.offsetY,
             zoom,
-            panX: pan.panX - geometry.offsetX,
-            panY: pan.panY - geometry.offsetY,
-          });
+            zoom,
+          );
+          applyZoomState({ zoom, panX: pan.panX, panY: pan.panY });
         }
       }
     }
@@ -576,13 +613,18 @@ export function Viewer({
       geometry.viewport,
       currentState.zoom,
     );
-    const nextPanX = pan.panX - geometry.offsetX;
-    const nextPanY = pan.panY - geometry.offsetY;
-    if (nextPanX === currentState.panX && nextPanY === currentState.panY) return;
+    const layout = layoutPan(
+      pan,
+      geometry.offsetX,
+      geometry.offsetY,
+      currentState.zoom,
+      currentState.zoom,
+    );
+    if (layout.panX === currentState.panX && layout.panY === currentState.panY) return;
     applyZoomState({
       zoom: currentState.zoom,
-      panX: nextPanX,
-      panY: nextPanY,
+      panX: layout.panX,
+      panY: layout.panY,
     });
   }
 
@@ -621,11 +663,8 @@ export function Viewer({
       drag.viewport,
       drag.zoom,
     );
-    applyZoomState({
-      zoom: drag.zoom,
-      panX: pan.panX - drag.offsetX,
-      panY: pan.panY - drag.offsetY,
-    });
+    const layout = layoutPan(pan, drag.offsetX, drag.offsetY, drag.zoom, drag.zoom);
+    applyZoomState({ zoom: drag.zoom, panX: layout.panX, panY: layout.panY });
   }
 
   function endFrameDrag(event: ReactPointerEvent<HTMLDivElement>) {
@@ -839,6 +878,23 @@ export function Viewer({
     loadedPagesRef.current = new Set();
   }
 
+  function restoreVerticalPage(
+    restore: { index: number; top: number } | null,
+    reanchor: boolean,
+  ) {
+    if (restore === null) return;
+    const container = scrollRef.current;
+    if (!container) return;
+    const offset = pageOffset(container, restore.index);
+    if (offset === null) return;
+    adjustVerticalScroll(offset - restore.top);
+    if (!reanchor) return;
+    const nextOffset = pageOffset(container, restore.index);
+    if (nextOffset !== null) {
+      verticalAnchorRef.current = { index: restore.index, top: nextOffset };
+    }
+  }
+
   function goPrevious() {
     setIndex((value) => {
       if (mode === 'double') {
@@ -961,25 +1017,13 @@ export function Viewer({
       }
       const plainKey = !event.ctrlKey && !event.altKey && !event.metaKey && !event.shiftKey;
       const overlayOpen = menuOpen || hasOpenDialog();
-      if (
-        (event.key.toLowerCase() === 'g' || event.code === 'KeyG') &&
-        !event.ctrlKey &&
-        !event.altKey &&
-        !event.metaKey &&
-        !overlayOpen
-      ) {
+      if (isPlainShortcut(event, 'g') && !overlayOpen) {
         event.preventDefault();
         if (event.repeat) return;
         openGo();
         return;
       }
-      if (
-        (event.key.toLowerCase() === 'r' || event.code === 'KeyR') &&
-        !event.ctrlKey &&
-        !event.altKey &&
-        !event.metaKey &&
-        !overlayOpen
-      ) {
+      if (isPlainShortcut(event, 'r') && !overlayOpen) {
         event.preventDefault();
         if (event.repeat) return;
         rotatePage(event.shiftKey ? -1 : 1);
@@ -1097,29 +1141,15 @@ export function Viewer({
   useLayoutEffect(() => {
     if (mode !== 'vertical') return;
     const restore = verticalRestoreRef.current;
-    if (restore === null) return;
     verticalRestoreRef.current = null;
-    const container = scrollRef.current;
-    if (!container) return;
-    const offset = pageOffset(container, restore.index);
-    if (offset === null) return;
-    adjustVerticalScroll(offset - restore.top);
+    restoreVerticalPage(restore, false);
   }, [mode, index]);
 
   useLayoutEffect(() => {
     if (mode !== 'vertical') return;
     const restore = verticalRotationRestoreRef.current;
-    if (restore === null) return;
     verticalRotationRestoreRef.current = null;
-    const container = scrollRef.current;
-    if (!container) return;
-    const offset = pageOffset(container, restore.index);
-    if (offset === null) return;
-    adjustVerticalScroll(offset - restore.top);
-    const nextOffset = pageOffset(container, restore.index);
-    if (nextOffset !== null) {
-      verticalAnchorRef.current = { index: restore.index, top: nextOffset };
-    }
+    restoreVerticalPage(restore, true);
   }, [mode, verticalRotations]);
 
   useEffect(() => {

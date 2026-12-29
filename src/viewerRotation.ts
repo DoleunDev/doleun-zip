@@ -1,6 +1,6 @@
 export type Rotation = 0 | 90 | 180 | 270;
 
-export const ROTATION_STEP = 90;
+const ROTATION_STEP = 90;
 
 export function rotateClockwise(rotation: Rotation): Rotation {
   return ((rotation + ROTATION_STEP) % 360) as Rotation;
@@ -14,7 +14,7 @@ export function rotationAfterPageTurn(rotation: Rotation, keep: boolean): Rotati
   return keep ? rotation : 0;
 }
 
-export function swapsAxes(rotation: Rotation): boolean {
+function swapsAxes(rotation: Rotation): boolean {
   return rotation === 90 || rotation === 270;
 }
 

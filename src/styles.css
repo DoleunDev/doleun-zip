@@ -1551,20 +1551,8 @@ input:focus-visible {
   height: 100cqw;
 }
 
-.viewer-image-box[data-rotation='0'] .viewer-image {
-  transform: translate(-50%, -50%) rotate(0deg);
-}
-
-.viewer-image-box[data-rotation='90'] .viewer-image {
-  transform: translate(-50%, -50%) rotate(90deg);
-}
-
-.viewer-image-box[data-rotation='180'] .viewer-image {
-  transform: translate(-50%, -50%) rotate(180deg);
-}
-
-.viewer-image-box[data-rotation='270'] .viewer-image {
-  transform: translate(-50%, -50%) rotate(270deg);
+.viewer-image-box .viewer-image {
+  transform: translate(-50%, -50%) rotate(var(--rotation, 0deg));
 }
 
 @media (max-width: 768px) {
