@@ -42,7 +42,7 @@ export function ShortcutsDialog({ onClose }: ShortcutsDialogProps) {
 
   return (
     <div
-      className="dialog-backdrop"
+      className="dialog-backdrop shortcuts-backdrop"
       onClick={(event) => {
         if (event.target === event.currentTarget) onClose();
       }}

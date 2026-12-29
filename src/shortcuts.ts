@@ -67,7 +67,7 @@ export const SHORTCUT_GROUPS: readonly ShortcutGroup[] = [
       { keys: ['G'], description: '쪽 번호 입력칸을 열어 원하는 페이지로 이동합니다.' },
       {
         keys: ['Esc'],
-        description: '쪽 번호 입력칸을 닫고, 입력칸이 없으면 내부 뷰어를 닫습니다.',
+        description: '메뉴나 쪽 번호 입력칸을 닫고, 둘 다 없으면 내부 뷰어를 닫습니다.',
       },
       { keys: ['F11'], description: '내부 뷰어를 전체화면으로 켜고 끕니다.' },
       {
@@ -83,7 +83,7 @@ export const SHORTCUT_GROUPS: readonly ShortcutGroup[] = [
       {
         keys: ['Esc'],
         description:
-          '열린 메뉴·대화상자·안내 패널을 닫고, 설정에서는 이전 화면으로 돌아가며 홈·목록에서는 앱을 닫습니다. 내부 뷰어에서는 뷰어를 닫습니다.',
+          '열린 메뉴·대화상자·안내 패널을 닫고, 설정에서는 이전 화면으로 돌아가며 홈·목록에서는 작업 중이 아닐 때 앱을 닫습니다. 내부 뷰어에서는 뷰어를 닫습니다.',
       },
       {
         keys: ['Alt+Enter'],

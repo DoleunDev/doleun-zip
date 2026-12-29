@@ -248,7 +248,7 @@ UI 마감 티켓(T16)에서 확정한 값이다. 공통 규칙과 다른 부분�
 - `lucide-react` 사용, `strokeWidth={1.5}`, 크기 **14px**
 - 기존 텍스트 기호 교체: 파일 `File`, 폴더 `Folder`, 뷰어 이전/다음 `ChevronLeft`/`ChevronRight`, 경로 구분 `ChevronRight`
 - 추가 아이콘: 테마 `Sun`/`Moon`, 설정 `Settings`, 폴더 열기 `FolderOpen`, 경로 루트 `Home`
-- 창 크롬 아이콘: `Menu`, `Minus`, `Square`, `X`
+- 창 크롬·메뉴 아이콘: `Menu`, `Keyboard`, `Minus`, `Square`, `X`
 - 아이콘은 `aria-hidden`, 기존 버튼 접근성 이름 유지; 나머지 버튼은 텍스트만 유지
 
 ### 2.7 모션
