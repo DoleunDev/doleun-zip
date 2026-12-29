@@ -186,6 +186,8 @@ test('취소 버튼은 이미 풀린 파일을 남기고 중단 결과를 보여
   await expect
     .poll(async () => Number(await progressbar.getAttribute('aria-valuenow')), {
       intervals: [20],
+      // 가짜 진행은 10ms 타이머를 여러 번 거쳐 병렬 실행 부하에서 5초를 넘길 수 있다.
+      timeout: 15000,
     })
     .toBeGreaterThanOrEqual(10);
   await page.getByRole('button', { name: '취소' }).click();
