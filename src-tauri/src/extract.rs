@@ -349,7 +349,7 @@ struct ZipWorker {
 fn open_zip_archive(
     source: &ArchiveSource,
 ) -> Result<ZipArchive<BufReader<MultiPartReader>>, AppError> {
-    let reader = source.open_reader()?;
+    let reader = source.open_zip_reader()?;
     ZipArchive::new(BufReader::new(reader)).map_err(map_zip_error)
 }
 

@@ -9,6 +9,7 @@ pub mod progress;
 pub mod reading;
 pub mod settings;
 pub mod split;
+mod split_zip;
 pub mod update;
 pub mod window_state;
 pub mod windows_integration;

@@ -139,7 +139,7 @@ fn list_zip_entries(
     source: &ArchiveSource,
     password: Option<&str>,
 ) -> Result<RawListing, AppError> {
-    let reader = source.open_reader()?;
+    let reader = source.open_zip_reader()?;
     let mut archive =
         ZipArchive::new(BufReader::new(reader)).map_err(|_| AppError::corrupt_archive())?;
 
@@ -506,7 +506,7 @@ fn read_zip_entry(
     wanted: &str,
     password: Option<&str>,
 ) -> Result<Vec<u8>, AppError> {
-    let reader = source.open_reader()?;
+    let reader = source.open_zip_reader()?;
     let mut archive =
         ZipArchive::new(BufReader::new(reader)).map_err(|_| AppError::corrupt_archive())?;
     let mut found = None;

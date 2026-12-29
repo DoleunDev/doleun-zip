@@ -2,23 +2,50 @@ use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use crate::archive::ArchiveFormat;
 use crate::error::AppError;
+use crate::split_zip;
 
 /// 압축 파일을 이루는 실제 경로 목록. 단일 파일은 조각이 하나다.
 pub(crate) struct ArchiveSource {
     pub format: ArchiveFormat,
     parts: Vec<PathBuf>,
+    zip_overlay: Option<Arc<Vec<u8>>>,
 }
 
 impl ArchiveSource {
+    fn plain(format: ArchiveFormat, parts: Vec<PathBuf>) -> Self {
+        Self {
+            format,
+            parts,
+            zip_overlay: None,
+        }
+    }
+
+    fn zip(parts: Vec<PathBuf>) -> Result<Self, AppError> {
+        let zip_overlay = split_zip::normalize_split_zip(&parts)?;
+        Ok(Self {
+            format: ArchiveFormat::Zip,
+            parts,
+            zip_overlay,
+        })
+    }
+
     pub(crate) fn primary_path(&self) -> &Path {
         &self.parts[0]
     }
 
     pub(crate) fn open_reader(&self) -> Result<MultiPartReader, AppError> {
         MultiPartReader::open(&self.parts)
+    }
+
+    pub(crate) fn open_zip_reader(&self) -> Result<MultiPartReader, AppError> {
+        match &self.zip_overlay {
+            Some(overlay) => MultiPartReader::open_with_overlay(&self.parts, overlay.clone()),
+            None => MultiPartReader::open(&self.parts),
+        }
     }
 }
 
@@ -62,43 +89,54 @@ pub(crate) fn resolve_archive(path: &Path) -> Result<ArchiveSource, AppError> {
         let index = DirectoryIndex::read(parent);
         let parts = rar_parts(&index, &base, number, width)?;
         // RAR은 첫 조각 경로만 넘기면 라이브러리가 나머지 조각을 직접 찾는다.
-        return Ok(ArchiveSource {
-            format: ArchiveFormat::Rar,
-            parts: vec![parts[0].clone()],
-        });
+        return Ok(ArchiveSource::plain(
+            ArchiveFormat::Rar,
+            vec![parts[0].clone()],
+        ));
     }
 
     if ascii_ends_with(name, ".rar") && parse_rar_part(name).is_none() {
         let index = DirectoryIndex::read(parent);
         let base = &name[..name.len() - 4];
         if let Some(first) = legacy_rar_first_if_present(&index, base)? {
-            return Ok(ArchiveSource {
-                format: ArchiveFormat::Rar,
-                parts: vec![first],
-            });
+            return Ok(ArchiveSource::plain(ArchiveFormat::Rar, vec![first]));
         }
     }
 
     if let Some((base, number, width)) = parse_zip_volume(name) {
         let index = DirectoryIndex::read(parent);
         let parts = zip_volume_parts(&index, &base, number, width)?;
-        return Ok(ArchiveSource {
-            format: ArchiveFormat::Zip,
-            parts,
-        });
+        return ArchiveSource::zip(parts);
+    }
+
+    if ascii_ends_with(name, ".zip") {
+        let base = &name[..name.len() - 4];
+        let index = DirectoryIndex::read(parent);
+        let first_volume = index
+            .names
+            .iter()
+            .filter_map(|candidate| parse_zip_volume(candidate))
+            .find(|(candidate, number, _)| *number == 1 && candidate.eq_ignore_ascii_case(base));
+        if let Some((_, _, width)) = first_volume {
+            if !base.is_empty() {
+                let parts = zip_volume_parts(&index, base, 1, width)?;
+                return ArchiveSource::zip(parts);
+            }
+        }
     }
 
     if let Some((base, format, number, width)) = parse_numbered_split(name) {
         let index = DirectoryIndex::read(parent);
         let parts = numbered_parts(&index, &base, format, number, width)?;
-        return Ok(ArchiveSource { format, parts });
+        return if format == ArchiveFormat::Zip {
+            ArchiveSource::zip(parts)
+        } else {
+            Ok(ArchiveSource::plain(format, parts))
+        };
     }
 
     let format = crate::archive::detect_format(path).ok_or_else(AppError::unsupported_format)?;
-    Ok(ArchiveSource {
-        format,
-        parts: vec![path.to_path_buf()],
-    })
+    Ok(ArchiveSource::plain(format, vec![path.to_path_buf()]))
 }
 
 fn ascii_ends_with(name: &str, suffix: &str) -> bool {
@@ -209,37 +247,62 @@ fn rar_part_name(base: &str, number: usize, width: usize) -> String {
     format!("{base}.part{number:0width$}.rar", width = width)
 }
 
+fn zip_volume_name(base: &str, number: usize, width: usize) -> String {
+    format!("{base}.z{number:0width$}")
+}
+
 fn zip_volume_parts(
     index: &DirectoryIndex,
     base: &str,
     selected_number: usize,
     width: usize,
 ) -> Result<Vec<PathBuf>, AppError> {
-    let max = index
-        .names
-        .iter()
-        .filter_map(|name| parse_zip_volume(name))
-        .filter(|(candidate, _, _)| candidate.eq_ignore_ascii_case(base))
-        .map(|(_, number, _)| number)
-        .max()
-        .unwrap_or(0)
-        .max(selected_number);
-    let mut parts = Vec::with_capacity(max + 1);
-    for number in 1..=max {
-        let expected = format!("{base}.z{number:0width$}", width = width);
-        let Some(path) = index.get(&expected) else {
-            return Err(AppError::missing_part(&expected));
-        };
-        parts.push(path.clone());
+    let mut available: HashMap<usize, (PathBuf, usize)> = HashMap::new();
+    for name in &index.names {
+        if let Some((candidate, number, candidate_width)) = parse_zip_volume(name) {
+            if candidate.eq_ignore_ascii_case(base) {
+                if let Some(path) = index.get(name) {
+                    available.insert(number, (path.clone(), candidate_width));
+                }
+            }
+        }
     }
     let final_name = format!("{base}.zip");
     let Some(final_path) = index.get(&final_name) else {
         return Err(AppError::missing_part(&final_name));
     };
+    let max = available
+        .keys()
+        .copied()
+        .max()
+        .unwrap_or(0)
+        .max(selected_number);
+    let width = available
+        .iter()
+        .min_by_key(|(number, _)| **number)
+        .map(|(_, (_, candidate_width))| *candidate_width)
+        .unwrap_or(width);
+    let mut parts = Vec::with_capacity(max + 1);
+    for number in 1..=max {
+        let Some((path, _)) = available.get(&number) else {
+            let expected = zip_volume_name(base, number, width);
+            return Err(AppError::missing_part(&expected));
+        };
+        parts.push(path.clone());
+    }
     parts.push(final_path.clone());
-    if let Some(expected_total) = zip_expected_total(final_path) {
+    if let Some(expected_disks) = split_zip::standard_disk_count(&parts) {
+        if expected_disks > parts.len() {
+            let expected = zip_volume_name(base, parts.len(), width);
+            return Err(AppError::missing_part(&expected));
+        }
+        if expected_disks < parts.len() {
+            parts.truncate(expected_disks - 1);
+            parts.push(final_path.clone());
+        }
+    } else if let Some(expected_total) = zip_expected_total(final_path) {
         if total_size(&parts)? < expected_total {
-            let missing = format!("{base}.z{number:0width$}", number = max + 1, width = width);
+            let missing = zip_volume_name(base, max + 1, width);
             return Err(AppError::missing_part(&missing));
         }
     }
@@ -253,37 +316,51 @@ fn numbered_parts(
     selected_number: usize,
     width: usize,
 ) -> Result<Vec<PathBuf>, AppError> {
-    let max = index
-        .names
-        .iter()
-        .filter_map(|name| parse_numbered_split(name))
-        .filter(|(candidate, _, _, _)| candidate.eq_ignore_ascii_case(base))
-        .map(|(_, _, number, _)| number)
+    let mut available: HashMap<usize, (PathBuf, usize)> = HashMap::new();
+    for name in &index.names {
+        if let Some((candidate, candidate_format, number, candidate_width)) =
+            parse_numbered_split(name)
+        {
+            if candidate_format == format && candidate.eq_ignore_ascii_case(base) {
+                if let Some(path) = index.get(name) {
+                    available.insert(number, (path.clone(), candidate_width));
+                }
+            }
+        }
+    }
+    let max = available
+        .keys()
+        .copied()
         .max()
         .unwrap_or(0)
         .max(selected_number);
+    let width = available
+        .iter()
+        .min_by_key(|(number, _)| **number)
+        .map(|(_, (_, candidate_width))| *candidate_width)
+        .unwrap_or(width);
     let mut parts = Vec::with_capacity(max.max(1));
     for number in 1..=max {
-        let expected = format!("{base}.{number:0width$}", width = width);
-        let Some(path) = index.get(&expected) else {
+        let Some((path, _)) = available.get(&number) else {
+            let expected = format!("{base}.{number:0width$}");
             return Err(AppError::missing_part(&expected));
         };
         parts.push(path.clone());
     }
     if parts.is_empty() {
-        let expected = format!("{base}.{number:0width$}", number = 1, width = width);
+        let expected = format!("{base}.{number:0width$}", number = 1);
         return Err(AppError::missing_part(&expected));
     }
     if format == ArchiveFormat::SevenZ {
         if let Some(expected_total) = sevenz_expected_total(&parts[0]) {
             if total_size(&parts)? < expected_total {
-                let missing = format!("{base}.{number:0width$}", number = max + 1, width = width);
+                let missing = format!("{base}.{number:0width$}", number = max + 1);
                 return Err(AppError::missing_part(&missing));
             }
         }
     }
     if format == ArchiveFormat::Zip && !zip_has_eocd(&parts[parts.len() - 1]) {
-        let missing = format!("{base}.{number:0width$}", number = max + 1, width = width);
+        let missing = format!("{base}.{number:0width$}", number = max + 1);
         return Err(AppError::missing_part(&missing));
     }
     Ok(parts)
@@ -478,6 +555,8 @@ pub(crate) struct MultiPartReader {
     files: Vec<File>,
     offsets: Vec<u64>,
     lengths: Vec<u64>,
+    data_len: u64,
+    overlay: Option<Arc<Vec<u8>>>,
     total: u64,
     position: u64,
     file_position: Option<(usize, u64)>,
@@ -485,30 +564,47 @@ pub(crate) struct MultiPartReader {
 
 impl MultiPartReader {
     pub(crate) fn open(parts: &[PathBuf]) -> Result<Self, AppError> {
+        Self::open_internal(parts, None)
+    }
+
+    pub(crate) fn open_with_overlay(
+        parts: &[PathBuf],
+        overlay: Arc<Vec<u8>>,
+    ) -> Result<Self, AppError> {
+        Self::open_internal(parts, Some(overlay))
+    }
+
+    fn open_internal(parts: &[PathBuf], overlay: Option<Arc<Vec<u8>>>) -> Result<Self, AppError> {
         let mut files = Vec::with_capacity(parts.len());
         let mut offsets = Vec::with_capacity(parts.len());
         let mut lengths = Vec::with_capacity(parts.len());
-        let mut total = 0u64;
+        let mut data_len = 0u64;
         for part in parts {
             let file = File::open(part).map_err(|_| AppError::io_error())?;
             let length = file.metadata().map_err(|_| AppError::io_error())?.len();
             files.push(file);
-            offsets.push(total);
+            offsets.push(data_len);
             lengths.push(length);
-            total += length;
+            data_len += length;
         }
+        let overlay_len = overlay
+            .as_ref()
+            .map(|bytes| bytes.len() as u64)
+            .unwrap_or(0);
         Ok(Self {
             files,
             offsets,
             lengths,
-            total,
+            data_len,
+            overlay,
+            total: data_len + overlay_len,
             position: 0,
             file_position: None,
         })
     }
 
     fn locate(&self) -> Option<usize> {
-        if self.position >= self.total {
+        if self.position >= self.data_len {
             return None;
         }
         for index in 0..self.files.len() {
@@ -526,6 +622,19 @@ impl Read for MultiPartReader {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         if buf.is_empty() || self.position >= self.total {
             return Ok(0);
+        }
+        if self.position >= self.data_len {
+            let Some(overlay) = self.overlay.as_ref() else {
+                return Ok(0);
+            };
+            let local = (self.position - self.data_len) as usize;
+            let want = buf.len().min(overlay.len().saturating_sub(local));
+            if want == 0 {
+                return Ok(0);
+            }
+            buf[..want].copy_from_slice(&overlay[local..local + want]);
+            self.position += want as u64;
+            return Ok(want);
         }
         let Some(index) = self.locate() else {
             return Ok(0);
