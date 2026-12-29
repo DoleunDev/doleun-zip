@@ -19,7 +19,6 @@ export default defineConfig({
       name: 'desktop-light',
       use: {
         ...devices['Desktop Chrome'],
-        channel: 'msedge',
         viewport: { width: 1280, height: 800 },
         colorScheme: 'light',
       },
@@ -28,7 +27,6 @@ export default defineConfig({
       name: 'desktop-dark',
       use: {
         ...devices['Desktop Chrome'],
-        channel: 'msedge',
         viewport: { width: 1280, height: 800 },
         colorScheme: 'dark',
       },
@@ -37,7 +35,6 @@ export default defineConfig({
       name: 'narrow-light',
       use: {
         ...devices['Desktop Chrome'],
-        channel: 'msedge',
         viewport: { width: 390, height: 844 },
         colorScheme: 'light',
       },
@@ -46,7 +43,6 @@ export default defineConfig({
       name: 'narrow-dark',
       use: {
         ...devices['Desktop Chrome'],
-        channel: 'msedge',
         viewport: { width: 390, height: 844 },
         colorScheme: 'dark',
       },
