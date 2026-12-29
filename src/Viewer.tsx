@@ -544,6 +544,7 @@ export function Viewer({
   function handleFrameDoubleClick(event: ReactMouseEvent<HTMLDivElement>) {
     if (mode === 'vertical') return;
     if ((event.target as HTMLElement).closest('button')) return;
+    window.getSelection()?.removeAllRanges();
     const currentState = zoomStateRef.current;
     applyZoom(doubleClickZoom(currentState.zoom, lastZoomRef.current));
   }
@@ -577,6 +578,7 @@ export function Viewer({
     previousIndexRef.current = index;
     dragRef.current = null;
     setDragging(false);
+    window.getSelection()?.removeAllRanges();
     applyZoomState(fitZoom());
   }, [index]);
 

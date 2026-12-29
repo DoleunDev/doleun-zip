@@ -295,6 +295,36 @@ test('100% 이하에서는 일반 휠이 페이지를 넘기고 Ctrl+휠은 어�
   await expect(viewer.getByLabel('페이지 위치')).toHaveText('3 / 4');
 });
 
+test('두 번 클릭 확대 후 페이지를 넘겨도 이미지가 선택 강조되지 않는다', async ({ page }) => {
+  await setupFake(page);
+  const viewer = await openViewer(page);
+  const frame = viewer.locator('.viewer-frame');
+  await page.waitForTimeout(200);
+  const frameBox = await rectOf(frame);
+  const centerX = frameBox.x + frameBox.width / 2;
+  const centerY = frameBox.y + frameBox.height / 2;
+
+  await page.mouse.dblclick(centerX, centerY);
+  await expect(frame).toHaveAttribute('data-zoom', '200');
+  await page.mouse.wheel(0, 100);
+  await expect(viewer.getByLabel('페이지 위치')).toHaveText('2 / 4');
+  await expect(frame).toHaveAttribute('data-zoom', '100');
+
+  const selectionState = await viewer.locator('.viewer-image').evaluate((element) => {
+    const selection = window.getSelection();
+    return {
+      imageSelect: getComputedStyle(element).userSelect,
+      frameSelect: getComputedStyle(element.closest('.viewer-frame')!).userSelect,
+      selectedText: selection?.toString() ?? '',
+      rangeCount: selection?.rangeCount ?? 0,
+    };
+  });
+  expect(selectionState.imageSelect).toBe('none');
+  expect(selectionState.frameSelect).toBe('none');
+  expect(selectionState.selectedText).toBe('');
+  expect(selectionState.rangeCount).toBe(0);
+});
+
 test('두 장 보기에서는 두 쪽 묶음 전체에 확대·이동이 한 번 적용되고 페이지를 넘기면 풀린다', async ({
   page,
 }) => {

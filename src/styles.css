@@ -1385,6 +1385,7 @@ input:focus-visible {
   display: flex;
   align-items: center;
   justify-content: center;
+  user-select: none;
 }
 
 .viewer-frame .viewer-image,
@@ -1493,6 +1494,8 @@ input:focus-visible {
 .viewer-image {
   display: block;
   margin: auto;
+  user-select: none;
+  -webkit-user-drag: none;
 }
 
 .viewer-image[data-fit='width'] {
