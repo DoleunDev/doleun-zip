@@ -201,13 +201,13 @@ test('뷰어를 닫았다가 다시 열면 확대 상태와 직전 확대 비율
   await expect(viewer.locator('.viewer-frame')).toHaveAttribute('data-zoom', '200');
 });
 
-test('확대 상태에서는 끌기·일반 휠·Shift+휠로 이동하고 화면 밖으로 완전히 나가지 않는다', async ({
+test('확대 상태에서는 끌기로 이동하고 일반 휠·Shift+휠은 페이지를 넘긴다', async ({
   page,
 }) => {
   await setupFake(page);
   const viewer = await openViewer(page);
   const frame = viewer.locator('.viewer-frame');
-  const image = viewer.getByRole('img', { name: '1.png' });
+  const image = viewer.locator('.viewer-frame .viewer-image');
   await page.waitForTimeout(200);
   const frameBox = await rectOf(frame);
   const centerX = frameBox.x + frameBox.width / 2;
@@ -227,17 +227,21 @@ test('확대 상태에서는 끌기·일반 휠·Shift+휠로 이동하고 화�
 
   await page.mouse.move(centerX, centerY);
   await page.mouse.wheel(0, 100);
-  const wheeled = await rectOf(image);
-  expect(wheeled.y).toBeLessThan(dragged.y - 10);
-  await expect(viewer.getByLabel('페이지 위치')).toHaveText('1 / 4');
+  await expect(viewer.getByLabel('페이지 위치')).toHaveText('2 / 4');
+  await expect(frame).toHaveAttribute('data-zoom', '100');
+  await page.waitForTimeout(300);
 
+  await page.mouse.dblclick(centerX, centerY);
+  await expect(frame).toHaveAttribute('data-zoom', '200');
   await page.keyboard.down('Shift');
   await page.mouse.wheel(0, 100);
   await page.keyboard.up('Shift');
-  const shifted = await rectOf(image);
-  expect(shifted.x).toBeLessThan(wheeled.x - 10);
-  await expect(viewer.getByLabel('페이지 위치')).toHaveText('1 / 4');
+  await expect(viewer.getByLabel('페이지 위치')).toHaveText('3 / 4');
+  await expect(frame).toHaveAttribute('data-zoom', '100');
+  await page.waitForTimeout(300);
 
+  await page.mouse.dblclick(centerX, centerY);
+  await expect(frame).toHaveAttribute('data-zoom', '200');
   await page.mouse.move(centerX, centerY);
   await page.mouse.down();
   await page.mouse.move(centerX + 5000, centerY + 5000, { steps: 5 });

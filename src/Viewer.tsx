@@ -466,25 +466,6 @@ export function Viewer({
     );
   }
 
-  function panView(panX: number, panY: number) {
-    const currentState = zoomStateRef.current;
-    if (currentState.zoom <= DEFAULT_ZOOM) return;
-    const geometry = measureZoomGeometry();
-    if (!geometry) return;
-    const pan = clampPan(
-      panX,
-      panY,
-      geometry.content,
-      geometry.viewport,
-      currentState.zoom,
-    );
-    applyZoomState({
-      zoom: currentState.zoom,
-      panX: pan.panX,
-      panY: pan.panY,
-    });
-  }
-
   function revalidateZoomBounds() {
     const currentState = zoomStateRef.current;
     if (
@@ -780,24 +761,6 @@ export function Viewer({
           clientX: event.clientX,
           clientY: event.clientY,
         });
-        return;
-      }
-      const currentState = zoomStateRef.current;
-      if (currentState.zoom > DEFAULT_ZOOM) {
-        if (event.deltaY === 0 && event.deltaX === 0) return;
-        event.preventDefault();
-        const deltaY = normalizeWheelDelta(event.deltaY, event.deltaMode);
-        const deltaX = normalizeWheelDelta(event.deltaX, event.deltaMode);
-        let moveX = 0;
-        let moveY = 0;
-        if (event.shiftKey) {
-          moveX = deltaY !== 0 ? deltaY : deltaX;
-        } else {
-          moveY = deltaY;
-          moveX = deltaX;
-        }
-        if (moveX === 0 && moveY === 0) return;
-        panView(currentState.panX - moveX, currentState.panY - moveY);
         return;
       }
       if (event.deltaY === 0) return;
