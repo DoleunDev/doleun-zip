@@ -12,7 +12,7 @@ use crate::split_zip;
 pub(crate) struct ArchiveSource {
     pub format: ArchiveFormat,
     parts: Vec<PathBuf>,
-    zip_overlay: Option<Arc<Vec<u8>>>,
+    zip_tail: Option<Arc<Vec<u8>>>,
 }
 
 impl ArchiveSource {
@@ -20,16 +20,16 @@ impl ArchiveSource {
         Self {
             format,
             parts,
-            zip_overlay: None,
+            zip_tail: None,
         }
     }
 
     fn zip(parts: Vec<PathBuf>) -> Result<Self, AppError> {
-        let zip_overlay = split_zip::normalize_split_zip(&parts)?;
+        let zip_tail = split_zip::normalize_split_zip(&parts)?;
         Ok(Self {
             format: ArchiveFormat::Zip,
             parts,
-            zip_overlay,
+            zip_tail,
         })
     }
 
@@ -42,8 +42,8 @@ impl ArchiveSource {
     }
 
     pub(crate) fn open_zip_reader(&self) -> Result<MultiPartReader, AppError> {
-        match &self.zip_overlay {
-            Some(overlay) => MultiPartReader::open_with_overlay(&self.parts, overlay.clone()),
+        match &self.zip_tail {
+            Some(tail) => MultiPartReader::open_with_tail(&self.parts, tail.clone()),
             None => MultiPartReader::open(&self.parts),
         }
     }
@@ -128,11 +128,7 @@ pub(crate) fn resolve_archive(path: &Path) -> Result<ArchiveSource, AppError> {
     if let Some((base, format, number, width)) = parse_numbered_split(name) {
         let index = DirectoryIndex::read(parent);
         let parts = numbered_parts(&index, &base, format, number, width)?;
-        return if format == ArchiveFormat::Zip {
-            ArchiveSource::zip(parts)
-        } else {
-            Ok(ArchiveSource::plain(format, parts))
-        };
+        return Ok(ArchiveSource::plain(format, parts));
     }
 
     let format = crate::archive::detect_format(path).ok_or_else(AppError::unsupported_format)?;
@@ -316,51 +312,37 @@ fn numbered_parts(
     selected_number: usize,
     width: usize,
 ) -> Result<Vec<PathBuf>, AppError> {
-    let mut available: HashMap<usize, (PathBuf, usize)> = HashMap::new();
-    for name in &index.names {
-        if let Some((candidate, candidate_format, number, candidate_width)) =
-            parse_numbered_split(name)
-        {
-            if candidate_format == format && candidate.eq_ignore_ascii_case(base) {
-                if let Some(path) = index.get(name) {
-                    available.insert(number, (path.clone(), candidate_width));
-                }
-            }
-        }
-    }
-    let max = available
-        .keys()
-        .copied()
+    let max = index
+        .names
+        .iter()
+        .filter_map(|name| parse_numbered_split(name))
+        .filter(|(candidate, _, _, _)| candidate.eq_ignore_ascii_case(base))
+        .map(|(_, _, number, _)| number)
         .max()
         .unwrap_or(0)
         .max(selected_number);
-    let width = available
-        .iter()
-        .min_by_key(|(number, _)| **number)
-        .map(|(_, (_, candidate_width))| *candidate_width)
-        .unwrap_or(width);
     let mut parts = Vec::with_capacity(max.max(1));
     for number in 1..=max {
-        let Some((path, _)) = available.get(&number) else {
-            let expected = format!("{base}.{number:0width$}");
+        let expected = format!("{base}.{number:0width$}", width = width);
+        let Some(path) = index.get(&expected) else {
             return Err(AppError::missing_part(&expected));
         };
         parts.push(path.clone());
     }
     if parts.is_empty() {
-        let expected = format!("{base}.{number:0width$}", number = 1);
+        let expected = format!("{base}.{number:0width$}", number = 1, width = width);
         return Err(AppError::missing_part(&expected));
     }
     if format == ArchiveFormat::SevenZ {
         if let Some(expected_total) = sevenz_expected_total(&parts[0]) {
             if total_size(&parts)? < expected_total {
-                let missing = format!("{base}.{number:0width$}", number = max + 1);
+                let missing = format!("{base}.{number:0width$}", number = max + 1, width = width);
                 return Err(AppError::missing_part(&missing));
             }
         }
     }
     if format == ArchiveFormat::Zip && !zip_has_eocd(&parts[parts.len() - 1]) {
-        let missing = format!("{base}.{number:0width$}", number = max + 1);
+        let missing = format!("{base}.{number:0width$}", number = max + 1, width = width);
         return Err(AppError::missing_part(&missing));
     }
     Ok(parts)
@@ -556,7 +538,7 @@ pub(crate) struct MultiPartReader {
     offsets: Vec<u64>,
     lengths: Vec<u64>,
     data_len: u64,
-    overlay: Option<Arc<Vec<u8>>>,
+    tail: Option<Arc<Vec<u8>>>,
     total: u64,
     position: u64,
     file_position: Option<(usize, u64)>,
@@ -567,14 +549,11 @@ impl MultiPartReader {
         Self::open_internal(parts, None)
     }
 
-    pub(crate) fn open_with_overlay(
-        parts: &[PathBuf],
-        overlay: Arc<Vec<u8>>,
-    ) -> Result<Self, AppError> {
-        Self::open_internal(parts, Some(overlay))
+    pub(crate) fn open_with_tail(parts: &[PathBuf], tail: Arc<Vec<u8>>) -> Result<Self, AppError> {
+        Self::open_internal(parts, Some(tail))
     }
 
-    fn open_internal(parts: &[PathBuf], overlay: Option<Arc<Vec<u8>>>) -> Result<Self, AppError> {
+    fn open_internal(parts: &[PathBuf], tail: Option<Arc<Vec<u8>>>) -> Result<Self, AppError> {
         let mut files = Vec::with_capacity(parts.len());
         let mut offsets = Vec::with_capacity(parts.len());
         let mut lengths = Vec::with_capacity(parts.len());
@@ -587,17 +566,14 @@ impl MultiPartReader {
             lengths.push(length);
             data_len += length;
         }
-        let overlay_len = overlay
-            .as_ref()
-            .map(|bytes| bytes.len() as u64)
-            .unwrap_or(0);
+        let tail_len = tail.as_ref().map(|bytes| bytes.len() as u64).unwrap_or(0);
         Ok(Self {
             files,
             offsets,
             lengths,
             data_len,
-            overlay,
-            total: data_len + overlay_len,
+            tail,
+            total: data_len + tail_len,
             position: 0,
             file_position: None,
         })
@@ -624,15 +600,15 @@ impl Read for MultiPartReader {
             return Ok(0);
         }
         if self.position >= self.data_len {
-            let Some(overlay) = self.overlay.as_ref() else {
+            let Some(tail) = self.tail.as_ref() else {
                 return Ok(0);
             };
             let local = (self.position - self.data_len) as usize;
-            let want = buf.len().min(overlay.len().saturating_sub(local));
+            let want = buf.len().min(tail.len().saturating_sub(local));
             if want == 0 {
                 return Ok(0);
             }
-            buf[..want].copy_from_slice(&overlay[local..local + want]);
+            buf[..want].copy_from_slice(&tail[local..local + want]);
             self.position += want as u64;
             return Ok(want);
         }
