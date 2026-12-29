@@ -36,6 +36,50 @@ export type ZipDialogValidation =
   | { ok: true; finalName: string }
   | { ok: false; error: string };
 
+export type ZipSplitChoice = 'none' | '1gb' | '2gb' | '4gb' | 'custom';
+
+export const ZIP_SPLIT_OPTIONS: { value: ZipSplitChoice; label: string }[] = [
+  { value: 'none', label: '분할 안 함' },
+  { value: '1gb', label: '1GB' },
+  { value: '2gb', label: '2GB' },
+  { value: '4gb', label: '4GB' },
+  { value: 'custom', label: '직접 입력' },
+];
+
+export const ZIP_SPLIT_INVALID_MESSAGE =
+  '분할 크기는 1~4096 사이의 정수(MB)로 입력해 주세요.';
+
+const SPLIT_MIB = 1024 * 1024;
+const PRESET_SPLIT_MB: Record<Exclude<ZipSplitChoice, 'custom'>, number | null> = {
+  none: null,
+  '1gb': 1024,
+  '2gb': 2048,
+  '4gb': 4096,
+};
+
+export type ZipSplitValidation =
+  | { ok: true; splitSizeBytes: number | null }
+  | { ok: false; error: string };
+
+export function validateZipSplitInput(
+  choice: ZipSplitChoice,
+  customMb: string,
+): ZipSplitValidation {
+  if (choice !== 'custom') {
+    const megabytes = PRESET_SPLIT_MB[choice];
+    return { ok: true, splitSizeBytes: megabytes === null ? null : megabytes * SPLIT_MIB };
+  }
+  const trimmed = customMb.trim();
+  if (!/^\d+$/.test(trimmed)) {
+    return { ok: false, error: ZIP_SPLIT_INVALID_MESSAGE };
+  }
+  const megabytes = Number(trimmed);
+  if (!Number.isInteger(megabytes) || megabytes < 1 || megabytes > 4096) {
+    return { ok: false, error: ZIP_SPLIT_INVALID_MESSAGE };
+  }
+  return { ok: true, splitSizeBytes: megabytes * SPLIT_MIB };
+}
+
 export function validateZipDialogInput(
   rawName: string,
   password: string,

@@ -1124,6 +1124,25 @@ input:focus-visible {
   font-size: 13px;
 }
 
+.zip-split-control {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.zip-split-control select {
+  flex: 1 1 0;
+  width: auto;
+  min-width: 0;
+}
+
+.zip-split-control input {
+  flex: 0 0 72px;
+  width: auto;
+  min-width: 0;
+}
+
 .conflict-dialog .password-error {
   color: var(--danger);
 }

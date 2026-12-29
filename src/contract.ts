@@ -153,6 +153,7 @@ export interface CreateZipRequest {
   outputPath: string;
   sources: string[];
   password?: string | null;
+  splitSizeBytes?: number | null;
 }
 
 export type CreateProgress = ExtractProgress;

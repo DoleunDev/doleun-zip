@@ -627,6 +627,15 @@ export function createFakeGateway(config: FakeConfig = {}): Gateway {
       if (behavior.startError) {
         throw new ArchiveError(behavior.startError);
       }
+      if (request.splitSizeBytes !== undefined && request.splitSizeBytes !== null) {
+        const split = request.splitSizeBytes;
+        if (!Number.isInteger(split) || split < 1024 * 1024 || split > 4096 * 1024 * 1024) {
+          throw new ArchiveError({
+            code: 'extraction_failed',
+            message: '분할 크기는 1~4096 사이의 정수(MB)로 입력해 주세요.',
+          });
+        }
+      }
 
       const total = behavior.fileCount ?? Math.max(1, request.sources.length);
       const totalBytes =
@@ -646,7 +655,26 @@ export function createFakeGateway(config: FakeConfig = {}): Gateway {
           ...tracker.snapshot(processedBytes, Date.now()),
         });
       };
-      const isTaken = (candidate: string) => existingOutputs.has(candidate.toLowerCase());
+      const isTaken = (candidate: string) => {
+        const candidateLower = candidate.toLowerCase();
+        if (existingOutputs.has(candidateLower)) return true;
+        const candidateDir = directoryName(candidate).toLowerCase();
+        const candidateName = archiveDisplayName(candidate).toLowerCase();
+        const candidateBase =
+          candidateName.length >= 4 && candidateName.endsWith('.zip')
+            ? candidateName.slice(0, -4)
+            : candidateName.replace(/\.[^.]+$/, '');
+        for (const existing of existingOutputs) {
+          if (directoryName(existing).toLowerCase() !== candidateDir) continue;
+          const existingName = archiveDisplayName(existing).toLowerCase();
+          if (existingName === `${candidateBase}.zip`) return true;
+          if (existingName.startsWith(`${candidateBase}.z`)) {
+            const rest = existingName.slice(candidateBase.length + 2);
+            if (rest.length > 0 && /^\d+$/.test(rest)) return true;
+          }
+        }
+        return false;
+      };
 
       try {
         emitProgress();

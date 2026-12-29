@@ -512,6 +512,55 @@ test('진행 창 안에서 ZIP 이름과 비밀번호를 확인한 뒤 압축하
   await expect.poll(() => fakeFlag(page, '__DOLEUN_FAKE_CLOSED__')).toBe(true);
 });
 
+test('진행 창 ZIP 대화상자에서도 분할 크기를 고르고 검증하며 요청에 전달한다', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 400, height: 180 });
+  await openProgressWindow(
+    page,
+    {
+      folders: [FOLDER],
+      create: { fileCount: 1, totalBytes: 1024, delayMs: 10 },
+      settings: { completionAction: 'show_completion' },
+    },
+    'create_zip',
+    FOLDER,
+  );
+  const dialog = page.getByRole('dialog', { name: 'ZIP으로 압축하기' });
+  await expect(dialog).toBeVisible();
+  await expectProgressDialogFits(page);
+  const split = dialog.getByLabel('분할 크기');
+  await expect(split).toHaveValue('none');
+  await expect(split.locator('option')).toHaveText([
+    '분할 안 함',
+    '1GB',
+    '2GB',
+    '4GB',
+    '직접 입력',
+  ]);
+
+  await split.selectOption('custom');
+  await expectProgressDialogFits(page);
+  const custom = dialog.getByLabel('직접 입력(MB)');
+  await custom.fill('4097');
+  await dialog.getByRole('button', { name: '압축하기' }).click();
+  await expect(dialog.getByRole('alert')).toHaveText(
+    '분할 크기는 1~4096 사이의 정수(MB)로 입력해 주세요.',
+  );
+  await expectProgressDialogFits(page);
+
+  await custom.fill('64');
+  await dialog.getByRole('button', { name: '압축하기' }).click();
+  await expect(page.getByRole('heading', { name: '압축하기 완료' })).toBeVisible();
+  const requests = await page.evaluate(
+    () =>
+      (window as unknown as {
+        __DOLEUN_FAKE_CREATE_REQUESTS__?: { splitSizeBytes?: number | null }[];
+      }).__DOLEUN_FAKE_CREATE_REQUESTS__ ?? [],
+  );
+  expect(requests.at(-1)?.splitSizeBytes).toBe(64 * 1024 * 1024);
+});
+
 test('진행 창의 ZIP 이름 대화상자에서 Esc를 누르면 압축하기를 시작하지 않고 대화상자를 닫는다', async ({
   page,
 }) => {

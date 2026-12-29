@@ -61,6 +61,7 @@ fn create_request(job_id: &str, output: &Path, sources: &[&Path]) -> CreateZipRe
             .map(|path| path.to_string_lossy().to_string())
             .collect(),
         password: None,
+        split_size_bytes: None,
     }
 }
 

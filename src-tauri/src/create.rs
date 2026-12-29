@@ -18,6 +18,8 @@ use crate::workers::{self, RunStatus, WorkerAction, WorkerObserver, CHUNK_SIZE};
 
 const LARGE_FILE_THRESHOLD: u64 = 8 * 1024 * 1024;
 const COMPRESSION_BLOCK_SIZE: u64 = 4 * 1024 * 1024;
+const MIN_SPLIT_BYTES: u64 = 1024 * 1024;
+const MAX_SPLIT_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -27,6 +29,8 @@ pub struct CreateZipRequest {
     pub sources: Vec<String>,
     #[serde(default)]
     pub password: Option<String>,
+    #[serde(default)]
+    pub split_size_bytes: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -154,6 +158,76 @@ fn collect_entry(
     Ok(())
 }
 
+fn validated_split_size(value: Option<u64>) -> Result<Option<u64>, AppError> {
+    match value {
+        None => Ok(None),
+        Some(size) if (MIN_SPLIT_BYTES..=MAX_SPLIT_BYTES).contains(&size) => Ok(Some(size)),
+        Some(_) => Err(AppError::invalid_split_size()),
+    }
+}
+
+fn split_base_name(path: &Path) -> String {
+    let name = path
+        .file_name()
+        .map(|value| value.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    if name.len() >= 4 && name[name.len() - 4..].eq_ignore_ascii_case(".zip") {
+        name[..name.len() - 4].to_string()
+    } else {
+        path.file_stem()
+            .map(|value| value.to_string_lossy().into_owned())
+            .unwrap_or(name)
+    }
+}
+
+fn split_piece_name(base: &str, number: usize) -> String {
+    format!("{base}.z{number:02}")
+}
+
+fn is_split_volume_name(lower_name: &str, base_lower: &str) -> bool {
+    let prefix = format!("{base_lower}.z");
+    let Some(rest) = lower_name.strip_prefix(&prefix) else {
+        return false;
+    };
+    !rest.is_empty() && rest.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+fn output_parent(path: &Path) -> &Path {
+    path.parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."))
+}
+
+fn existing_output_conflicts(output: &Path) -> Vec<PathBuf> {
+    let parent = output_parent(output);
+    let base_lower = split_base_name(output).to_lowercase();
+    let zip_name_lower = format!("{base_lower}.zip");
+    let mut conflicts = Vec::new();
+    if output.exists() {
+        conflicts.push(output.to_path_buf());
+    }
+    if let Ok(entries) = fs::read_dir(parent) {
+        for entry in entries.flatten() {
+            let Some(name) = entry.file_name().to_str().map(str::to_string) else {
+                continue;
+            };
+            let lower = name.to_lowercase();
+            if lower != zip_name_lower && !is_split_volume_name(&lower, &base_lower) {
+                continue;
+            }
+            let path = entry.path();
+            if !conflicts.iter().any(|existing| existing == &path) {
+                conflicts.push(path);
+            }
+        }
+    }
+    conflicts
+}
+
+fn output_name_taken(path: &Path) -> bool {
+    !existing_output_conflicts(path).is_empty()
+}
+
 pub fn create_zip_with_conflict<F, C>(
     request: &CreateZipRequest,
     cancel: &AtomicBool,
@@ -164,6 +238,7 @@ where
     F: FnMut(CreateProgress),
     C: FnMut(ConflictPrompt) -> Result<ConflictResolution, AppError>,
 {
+    let split_size = validated_split_size(request.split_size_bytes)?;
     let started = Instant::now();
     let mut clock = ProgressClock::new();
     let original_output = PathBuf::from(&request.output_path);
@@ -197,7 +272,12 @@ where
         .map(|value| value.as_bytes().to_vec());
 
     let mut final_output = original_output.clone();
-    if final_output.exists() {
+    let mut overwriting = false;
+    let existing_conflicts = existing_output_conflicts(&original_output);
+    if existing_conflicts.iter().any(|path| path.is_dir()) {
+        return Err(AppError::output_conflict());
+    }
+    if !existing_conflicts.is_empty() {
         let prompt = ConflictPrompt {
             job_id: request.job_id.clone(),
             conflicts: vec![final_output.to_string_lossy().into_owned()],
@@ -214,10 +294,14 @@ where
                 None,
             ));
         }
+        overwriting = resolution.action == ConflictAction::Overwrite;
         final_output =
-            apply_conflict_action(&original_output, resolution.action, |path| path.exists())
+            apply_conflict_action(&original_output, resolution.action, output_name_taken)
                 .unwrap_or_else(|| original_output.clone());
-        if final_output.exists() && final_output.is_dir() {
+        let rename_conflicts = existing_output_conflicts(&final_output);
+        if final_output.exists() && final_output.is_dir()
+            || rename_conflicts.iter().any(|path| path.is_dir())
+        {
             return Err(AppError::output_conflict());
         }
     }
@@ -256,6 +340,7 @@ where
         &temp_path,
         &entries,
         password.as_deref(),
+        split_size,
         cancel,
         &processed,
         &mut progress,
@@ -263,19 +348,8 @@ where
     drop(progress);
 
     match outcome {
-        WriteOutcome::Completed => {
-            if final_output.exists() && final_output.is_dir() {
-                let _ = fs::remove_file(&temp_path);
-                return Err(AppError::output_conflict());
-            }
-            if mark_visible(&temp_path).is_err() {
-                let _ = fs::remove_file(&temp_path);
-                return Err(AppError::save_failed());
-            }
-            if fs::rename(&temp_path, &final_output).is_err() {
-                let _ = fs::remove_file(&temp_path);
-                return Err(AppError::save_failed());
-            }
+        WriteOutcome::Completed { volumes } => {
+            finalize_volumes(volumes, &final_output, overwriting, parent)?;
             Ok(result_for(
                 &final_output,
                 total,
@@ -297,6 +371,74 @@ where
             ))
         }
     }
+}
+
+fn finalize_volumes(
+    volumes: Vec<PathBuf>,
+    final_output: &Path,
+    overwriting: bool,
+    parent: &Path,
+) -> Result<(), AppError> {
+    let base = split_base_name(final_output);
+    let z_count = volumes.len().saturating_sub(1);
+    let mut targets: Vec<(PathBuf, PathBuf)> = Vec::with_capacity(volumes.len());
+    for (index, temp) in volumes.into_iter().enumerate() {
+        let final_path = if index < z_count {
+            parent.join(split_piece_name(&base, index + 1))
+        } else {
+            final_output.to_path_buf()
+        };
+        targets.push((temp, final_path));
+    }
+
+    for (_, final_path) in &targets {
+        if final_path.exists() && final_path.is_dir() {
+            for (temp, _) in &targets {
+                let _ = fs::remove_file(temp);
+            }
+            return Err(AppError::output_conflict());
+        }
+    }
+    for (temp, _) in &targets {
+        if mark_visible(temp).is_err() {
+            for (temp, _) in &targets {
+                let _ = fs::remove_file(temp);
+            }
+            return Err(AppError::save_failed());
+        }
+    }
+    for (index, (temp, final_path)) in targets.iter().enumerate() {
+        if fs::rename(temp, final_path).is_err() {
+            for (remaining, _) in targets.iter().skip(index) {
+                let _ = fs::remove_file(remaining);
+            }
+            return Err(AppError::save_failed());
+        }
+    }
+
+    if overwriting {
+        let new_names: HashSet<String> = targets
+            .iter()
+            .filter_map(|(_, path)| {
+                path.file_name()
+                    .and_then(|name| name.to_str())
+                    .map(str::to_lowercase)
+            })
+            .collect();
+        let base_lower = base.to_lowercase();
+        if let Ok(entries) = fs::read_dir(parent) {
+            for entry in entries.flatten() {
+                let Some(name) = entry.file_name().to_str().map(str::to_string) else {
+                    continue;
+                };
+                let lower = name.to_lowercase();
+                if is_split_volume_name(&lower, &base_lower) && !new_names.contains(&lower) {
+                    let _ = fs::remove_file(entry.path());
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 fn result_for(
@@ -369,7 +511,7 @@ impl<F: FnMut(CreateProgress)> ProgressReporter<'_, F> {
 }
 
 enum WriteOutcome {
-    Completed,
+    Completed { volumes: Vec<PathBuf> },
     Cancelled,
     Failed(AppError),
 }
@@ -450,6 +592,110 @@ fn mark_visible(path: &Path) -> io::Result<()> {
     {
         let _ = path;
         Ok(())
+    }
+}
+
+fn temp_volume_path(temp_path: &Path, index: usize) -> PathBuf {
+    if index == 0 {
+        return temp_path.to_path_buf();
+    }
+    let parent = temp_path.parent().unwrap_or_else(|| Path::new(""));
+    let name = temp_path
+        .file_name()
+        .and_then(|value| value.to_str())
+        .unwrap_or("archive");
+    let base = name.strip_suffix(".partial").unwrap_or(name);
+    parent.join(format!("{base}.v{index}.partial"))
+}
+
+struct VolumeWriter {
+    temp_path: PathBuf,
+    split_limit: Option<u64>,
+    current: Option<BufWriter<File>>,
+    current_len: u64,
+    next_index: usize,
+    paths: Vec<PathBuf>,
+}
+
+impl VolumeWriter {
+    fn new(temp_path: PathBuf, split_limit: Option<u64>) -> io::Result<Self> {
+        let mut writer = Self {
+            temp_path,
+            split_limit,
+            current: None,
+            current_len: 0,
+            next_index: 0,
+            paths: Vec::new(),
+        };
+        writer.open_next()?;
+        Ok(writer)
+    }
+
+    fn open_next(&mut self) -> io::Result<()> {
+        let path = temp_volume_path(&self.temp_path, self.next_index);
+        let file = create_hidden_file(&path)?;
+        self.paths.push(path);
+        self.current = Some(BufWriter::with_capacity(CHUNK_SIZE, file));
+        self.current_len = 0;
+        self.next_index += 1;
+        Ok(())
+    }
+
+    fn close_current(&mut self) -> io::Result<()> {
+        if let Some(mut file) = self.current.take() {
+            file.flush()?;
+        }
+        Ok(())
+    }
+
+    fn finish(mut self) -> io::Result<Vec<PathBuf>> {
+        self.close_current()?;
+        Ok(std::mem::take(&mut self.paths))
+    }
+}
+
+impl Write for VolumeWriter {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        if self.current.is_none() {
+            self.open_next()?;
+        }
+        let take = match self.split_limit {
+            Some(limit) => {
+                if self.current_len >= limit {
+                    self.close_current()?;
+                    self.open_next()?;
+                }
+                let room = limit - self.current_len;
+                (buf.len() as u64).min(room) as usize
+            }
+            None => buf.len(),
+        };
+        let file = self
+            .current
+            .as_mut()
+            .ok_or_else(|| io::Error::other("missing volume"))?;
+        file.write_all(&buf[..take])?;
+        self.current_len += take as u64;
+        Ok(take)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        match self.current.as_mut() {
+            Some(file) => file.flush(),
+            None => Ok(()),
+        }
+    }
+}
+
+impl Drop for VolumeWriter {
+    fn drop(&mut self) {
+        self.current = None;
+        for path in &self.paths {
+            let _ = fs::remove_file(path);
+        }
     }
 }
 
@@ -715,7 +961,7 @@ impl LargeEntrySpool {
 struct CreateZipObserver<'r, 'p, 'c, F> {
     progress: &'r mut ProgressReporter<'p, F>,
     entries: &'r [PlannedEntry],
-    zip: &'r mut ZipBuilder<BufWriter<File>>,
+    zip: &'r mut ZipBuilder<VolumeWriter>,
     cancel: &'c AtomicBool,
     spool_base: PathBuf,
     large: Option<LargeEntrySpool>,
@@ -801,15 +1047,16 @@ fn write_archive<F: FnMut(CreateProgress)>(
     temp_path: &Path,
     entries: &[PlannedEntry],
     password: Option<&[u8]>,
+    split_size: Option<u64>,
     cancel: &AtomicBool,
     processed: &AtomicU64,
     progress: &mut ProgressReporter<F>,
 ) -> WriteOutcome {
-    let file = match create_hidden_file(temp_path) {
-        Ok(file) => file,
+    let writer = match VolumeWriter::new(temp_path.to_path_buf(), split_size) {
+        Ok(writer) => writer,
         Err(_) => return WriteOutcome::Failed(AppError::save_failed()),
     };
-    let mut zip = ZipBuilder::new(BufWriter::new(file), password);
+    let mut zip = ZipBuilder::new(writer, password, split_size);
     let max_in_flight = workers::worker_count();
     let spool_base = temp_path.to_path_buf();
     let mut jobs = Vec::new();
@@ -878,14 +1125,8 @@ fn write_archive<F: FnMut(CreateProgress)>(
             if cancel.load(Ordering::SeqCst) {
                 return WriteOutcome::Cancelled;
             }
-            match zip.finish() {
-                Ok(mut writer) => {
-                    if writer.flush().is_err() {
-                        WriteOutcome::Failed(AppError::save_failed())
-                    } else {
-                        WriteOutcome::Completed
-                    }
-                }
+            match zip.finish().and_then(|writer| writer.finish()) {
+                Ok(volumes) => WriteOutcome::Completed { volumes },
                 Err(_) => WriteOutcome::Failed(AppError::save_failed()),
             }
         }
@@ -1129,24 +1370,26 @@ struct CentralRecord {
     compressed_size: u32,
     uncompressed_size: u32,
     external_attr: u32,
-    offset: u32,
+    offset: u64,
     name: Vec<u8>,
 }
 
 struct ZipBuilder<W: Write> {
     writer: W,
-    offset: u32,
+    offset: u64,
     records: Vec<CentralRecord>,
     password: Option<Vec<u8>>,
+    split_size: Option<u64>,
 }
 
 impl<W: Write> ZipBuilder<W> {
-    fn new(writer: W, password: Option<&[u8]>) -> Self {
+    fn new(writer: W, password: Option<&[u8]>, split_size: Option<u64>) -> Self {
         Self {
             writer,
             offset: 0,
             records: Vec::new(),
             password: password.map(|value| value.to_vec()),
+            split_size,
         }
     }
 
@@ -1154,7 +1397,7 @@ impl<W: Write> ZipBuilder<W> {
         self.writer.write_all(bytes)?;
         self.offset = self
             .offset
-            .checked_add(bytes.len() as u32)
+            .checked_add(bytes.len() as u64)
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "archive too large"))?;
         Ok(())
     }
@@ -1217,7 +1460,7 @@ impl<W: Write> ZipBuilder<W> {
             if let Some(mut keys) = keys {
                 let mut crypto_header = [0u8; 12];
                 for (index, slot) in crypto_header.iter_mut().take(11).enumerate() {
-                    *slot = entry_offset.wrapping_add(index as u32) as u8 ^ 0xa5;
+                    *slot = entry_offset.wrapping_add(index as u64) as u8 ^ 0xa5;
                 }
                 crypto_header[11] = (crc >> 24) as u8;
                 for slot in crypto_header.iter_mut() {
@@ -1253,8 +1496,48 @@ impl<W: Write> ZipBuilder<W> {
 
     fn finish(mut self) -> io::Result<W> {
         let central_offset = self.offset;
+        let central_len: u64 = self
+            .records
+            .iter()
+            .map(|record| 46u64 + record.name.len() as u64)
+            .sum();
+        let total_len = central_offset
+            .checked_add(central_len)
+            .and_then(|value| value.checked_add(22))
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "archive too large"))?;
+        let split = self.split_size.filter(|&size| total_len > size && size > 0);
+        let last_disk = split.map(|size| (total_len - 1) / size);
+        let count = u16::try_from(self.records.len())
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "too many entries"))?;
         let mut central = Vec::new();
+        let mut cd_cursor = central_offset;
+        let mut entries_on_last_disk = 0u16;
         for record in &self.records {
+            let (disk, relative_offset) = match split {
+                Some(size) => {
+                    let disk = record.offset / size;
+                    let relative = record.offset % size;
+                    (
+                        u16::try_from(disk).map_err(|_| {
+                            io::Error::new(io::ErrorKind::InvalidData, "too many disks")
+                        })?,
+                        u32::try_from(relative).map_err(|_| {
+                            io::Error::new(io::ErrorKind::InvalidData, "archive too large")
+                        })?,
+                    )
+                }
+                None => (
+                    0u16,
+                    u32::try_from(record.offset).map_err(|_| {
+                        io::Error::new(io::ErrorKind::InvalidData, "archive too large")
+                    })?,
+                ),
+            };
+            if let (Some(size), Some(last)) = (split, last_disk) {
+                if cd_cursor / size == last {
+                    entries_on_last_disk = entries_on_last_disk.saturating_add(1);
+                }
+            }
             put_u32(&mut central, 0x0201_4b50);
             put_u16(&mut central, 20);
             put_u16(&mut central, 20);
@@ -1268,23 +1551,69 @@ impl<W: Write> ZipBuilder<W> {
             put_u16(&mut central, record.name.len() as u16);
             put_u16(&mut central, 0);
             put_u16(&mut central, 0);
-            put_u16(&mut central, 0);
+            put_u16(&mut central, disk);
             put_u16(&mut central, 0);
             put_u32(&mut central, record.external_attr);
-            put_u32(&mut central, record.offset);
+            put_u32(&mut central, relative_offset);
             central.extend_from_slice(&record.name);
+            cd_cursor = cd_cursor
+                .checked_add(46u64 + record.name.len() as u64)
+                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "archive too large"))?;
         }
         self.write_bytes(&central)?;
-        let count = u16::try_from(self.records.len())
-            .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "too many entries"))?;
         let mut end = Vec::with_capacity(22);
         put_u32(&mut end, 0x0605_4b50);
-        put_u16(&mut end, 0);
-        put_u16(&mut end, 0);
-        put_u16(&mut end, count);
-        put_u16(&mut end, count);
-        put_u32(&mut end, central.len() as u32);
-        put_u32(&mut end, central_offset);
+        match split {
+            Some(size) => {
+                let last = last_disk.unwrap_or(0);
+                let cd_disk = central_offset / size;
+                let cd_offset = central_offset % size;
+                put_u16(
+                    &mut end,
+                    u16::try_from(last).map_err(|_| {
+                        io::Error::new(io::ErrorKind::InvalidData, "too many disks")
+                    })?,
+                );
+                put_u16(
+                    &mut end,
+                    u16::try_from(cd_disk).map_err(|_| {
+                        io::Error::new(io::ErrorKind::InvalidData, "too many disks")
+                    })?,
+                );
+                put_u16(&mut end, entries_on_last_disk);
+                put_u16(&mut end, count);
+                put_u32(
+                    &mut end,
+                    u32::try_from(central_len).map_err(|_| {
+                        io::Error::new(io::ErrorKind::InvalidData, "archive too large")
+                    })?,
+                );
+                put_u32(
+                    &mut end,
+                    u32::try_from(cd_offset).map_err(|_| {
+                        io::Error::new(io::ErrorKind::InvalidData, "archive too large")
+                    })?,
+                );
+            }
+            None => {
+                put_u16(&mut end, 0);
+                put_u16(&mut end, 0);
+                put_u16(&mut end, count);
+                put_u16(&mut end, count);
+                put_u32(
+                    &mut end,
+                    u32::try_from(central_len).map_err(|_| {
+                        io::Error::new(io::ErrorKind::InvalidData, "archive too large")
+                    })?,
+                );
+                put_u32(
+                    &mut end,
+                    u32::try_from(central_offset).map_err(|_| {
+                        io::Error::new(io::ErrorKind::InvalidData, "archive too large")
+                    })?,
+                );
+            }
+        }
         put_u16(&mut end, 0);
         self.write_bytes(&end)?;
         Ok(self.writer)

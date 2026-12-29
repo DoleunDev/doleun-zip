@@ -10,6 +10,7 @@ type CreateRequestRecord = {
   outputPath: string;
   sources: string[];
   password?: string | null;
+  splitSizeBytes?: number | null;
 };
 type CreateResultRecord = {
   outputPath: string;
@@ -205,6 +206,62 @@ test('같은 이름의 ZIP이 있으면 덮어쓰기·이름 바꿔 저장·취�
   await expect(page.getByRole('heading', { name: '압축하기 중단됨' })).toBeVisible();
   expect((await createResults(page)).at(-1)).toMatchObject({
     status: 'cancelled',
+  });
+});
+
+test('분할 크기를 고르면 직접 입력을 검증하고 요청에 바이트 값을 보내며 다시 열면 초기화된다', async ({
+  page,
+}) => {
+  await setupFake(page, {
+    folders: [FOLDER],
+    create: { fileCount: 1, delayMs: 10 },
+  });
+
+  await dropPaths(page, [FOLDER]);
+  let dialog = page.getByRole('dialog', { name: 'ZIP으로 압축하기' });
+  await expect(dialog).toBeVisible();
+  const split = dialog.getByLabel('분할 크기');
+  await expect(split).toHaveValue('none');
+  await expect(split.locator('option')).toHaveText([
+    '분할 안 함',
+    '1GB',
+    '2GB',
+    '4GB',
+    '직접 입력',
+  ]);
+
+  await split.selectOption('custom');
+  const custom = dialog.getByLabel('직접 입력(MB)');
+  await expect(custom).toBeVisible();
+  for (const invalid of ['0', '4097', '1.5', 'abc']) {
+    await custom.fill(invalid);
+    await dialog.getByRole('button', { name: '압축하기' }).click();
+    await expect(dialog.getByRole('alert')).toHaveText(
+      '분할 크기는 1~4096 사이의 정수(MB)로 입력해 주세요.',
+    );
+    await expect(dialog).toBeVisible();
+  }
+
+  await custom.fill('100');
+  await dialog.getByRole('button', { name: '압축하기' }).click();
+  await expect(page.getByRole('heading', { name: '압축하기 완료' })).toBeVisible();
+  expect((await createRequests(page)).at(-1)).toMatchObject({
+    splitSizeBytes: 100 * 1024 * 1024,
+  });
+
+  await page.getByRole('button', { name: '목록으로' }).click();
+  await dropPaths(page, [FOLDER]);
+  dialog = page.getByRole('dialog', { name: 'ZIP으로 압축하기' });
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByLabel('분할 크기')).toHaveValue('none');
+  await expect(dialog.getByLabel('직접 입력(MB)')).toHaveCount(0);
+
+  await dialog.getByLabel('압축 파일 이름').fill('둘째');
+  await dialog.getByLabel('분할 크기').selectOption('1gb');
+  await dialog.getByRole('button', { name: '압축하기' }).click();
+  await expect(page.getByRole('heading', { name: '압축하기 완료' })).toBeVisible();
+  expect((await createRequests(page)).at(-1)).toMatchObject({
+    splitSizeBytes: 1024 * 1024 * 1024,
   });
 });
 

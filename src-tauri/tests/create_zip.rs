@@ -53,6 +53,20 @@ fn request(
             .map(|path| path.to_string_lossy().to_string())
             .collect(),
         password: password.map(str::to_string),
+        split_size_bytes: None,
+    }
+}
+
+fn split_request(
+    job_id: &str,
+    output: &Path,
+    sources: &[&Path],
+    password: Option<&str>,
+    split_size_bytes: Option<u64>,
+) -> CreateZipRequest {
+    CreateZipRequest {
+        split_size_bytes,
+        ..request(job_id, output, sources, password)
     }
 }
 
@@ -1412,6 +1426,488 @@ fn failed_large_file_creation_cleans_up_and_keeps_existing_output() {
     assert!(visible.is_empty(), "visible temp files: {visible:?}");
     assert!(temp_files(&dir).is_empty());
     assert_eq!(fs::read(&output).unwrap(), b"existing archive");
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+const ONE_MIB: u64 = 1024 * 1024;
+
+fn split_volume_names(dir: &Path, base: &str) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(dir)
+        .unwrap()
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .filter(|name| {
+            let lower = name.to_lowercase();
+            let base_lower = base.to_lowercase();
+            lower == format!("{base_lower}.zip")
+                || lower
+                    .strip_prefix(&format!("{base_lower}.z"))
+                    .is_some_and(|rest| {
+                        !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit())
+                    })
+        })
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn creates_single_zip_when_split_is_absent_or_result_fits() {
+    let dir = temp_dir("split-single");
+    let source = dir.join("note.txt");
+    write_file(&source, &pattern_bytes(64 * 1024, 0x77));
+    let cancel = AtomicBool::new(false);
+
+    for (name, split) in [("none.zip", None), ("fits.zip", Some(ONE_MIB))] {
+        let output = dir.join(name);
+        let result = create_zip_with_conflict(
+            &split_request("job-single", &output, &[&source], None, split),
+            &cancel,
+            |_| {},
+            |_| panic!("no conflict expected"),
+        )
+        .unwrap();
+        assert_eq!(result.status, CreateStatus::Completed);
+        assert!(output.exists());
+        let base = name.trim_end_matches(".zip");
+        assert_eq!(split_volume_names(&dir, base), vec![name.to_string()]);
+        assert_eq!(
+            read_entry(&output, "note.txt", None).unwrap(),
+            pattern_bytes(64 * 1024, 0x77)
+        );
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn rejects_split_sizes_outside_the_allowed_range() {
+    let dir = temp_dir("split-invalid");
+    let source = dir.join("note.txt");
+    write_file(&source, b"note");
+    let output = dir.join("out.zip");
+    let cancel = AtomicBool::new(false);
+
+    for invalid in [0u64, ONE_MIB - 1, 4 * 1024 * ONE_MIB + 1] {
+        let error = create_zip_with_conflict(
+            &split_request("job-invalid", &output, &[&source], None, Some(invalid)),
+            &cancel,
+            |_| {},
+            |_| panic!("invalid split must not prompt"),
+        )
+        .unwrap_err();
+        assert_eq!(
+            error.message,
+            "분할 크기는 1~4096 사이의 정수(MB)로 입력해 주세요."
+        );
+        assert!(!output.exists());
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn creates_standard_split_zip_volumes_readable_from_first_and_final_parts() {
+    let dir = temp_dir("split-standard");
+    let folder = dir.join("comic");
+    let first = pattern_bytes(2 * 1024 * 1024 + 17, 0x1111);
+    let second = pattern_bytes(1024 * 1024 + 333, 0x2222);
+    write_file(&folder.join("001.bin"), &first);
+    write_file(&folder.join("sub").join("002.bin"), &second);
+    let output = dir.join("comic.zip");
+    let cancel = AtomicBool::new(false);
+
+    let result = create_zip_with_conflict(
+        &split_request("job-split", &output, &[&folder], None, Some(ONE_MIB)),
+        &cancel,
+        |_| {},
+        |_| panic!("no conflict expected"),
+    )
+    .unwrap();
+    assert_eq!(result.status, CreateStatus::Completed);
+    assert_eq!(result.added_count, 2);
+    assert_eq!(result.output_path, output.to_string_lossy());
+    assert_no_partial_files(&dir);
+
+    let names = split_volume_names(&dir, "comic");
+    assert!(names.len() >= 3, "expected split volumes, got {names:?}");
+    assert_eq!(names.last().unwrap(), "comic.zip");
+    assert_eq!(names[0], "comic.z01");
+    for name in &names[..names.len() - 1] {
+        let path = dir.join(name);
+        assert_eq!(fs::metadata(&path).unwrap().len(), ONE_MIB, "{name}");
+    }
+    let final_size = fs::metadata(&output).unwrap().len();
+    assert!(final_size > 0 && final_size <= ONE_MIB, "{final_size}");
+
+    let final_bytes = fs::read(&output).unwrap();
+    let eocd = &final_bytes[final_bytes.len() - 22..];
+    assert_eq!(&eocd[..4], &[0x50, 0x4b, 0x05, 0x06]);
+    let disk_number = u16::from_le_bytes([eocd[4], eocd[5]]);
+    let cd_disk = u16::from_le_bytes([eocd[6], eocd[7]]);
+    let cd_offset = u32::from_le_bytes(eocd[16..20].try_into().unwrap());
+    assert_eq!(disk_number as usize, names.len() - 1);
+    assert!(cd_disk <= disk_number);
+    assert!((cd_offset as u64) < ONE_MIB);
+
+    for archive in [dir.join("comic.z01"), output.clone()] {
+        let listing = list_archive_entries(&archive, None).unwrap();
+        let mut paths: Vec<&str> = listing
+            .entries
+            .iter()
+            .map(|entry| entry.path.as_str())
+            .collect();
+        paths.sort();
+        assert_eq!(
+            paths,
+            vec!["comic", "comic/001.bin", "comic/sub", "comic/sub/002.bin"]
+        );
+        assert_eq!(read_entry(&archive, "comic/001.bin", None).unwrap(), first);
+        assert_eq!(
+            read_entry(&archive, "comic/sub/002.bin", None).unwrap(),
+            second
+        );
+
+        let dest = dir.join(format!(
+            "dest-{}",
+            archive.extension().unwrap().to_string_lossy()
+        ));
+        let extracted =
+            extract_archive(&extract_request(&archive, &dest, None), &cancel, |_| {}).unwrap();
+        assert_eq!(extracted.status, ExtractStatus::Completed);
+        assert_eq!(fs::read(dest.join("comic/001.bin")).unwrap(), first);
+        assert_eq!(fs::read(dest.join("comic/sub/002.bin")).unwrap(), second);
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn creates_password_protected_split_zip_readable_from_both_parts() {
+    let dir = temp_dir("split-password");
+    let source = dir.join("secret.bin");
+    let data = pattern_bytes(3 * 1024 * 1024 + 777, 0x3333);
+    write_file(&source, &data);
+    let output = dir.join("secret.zip");
+    let cancel = AtomicBool::new(false);
+
+    let result = create_zip_with_conflict(
+        &split_request(
+            "job-split-pass",
+            &output,
+            &[&source],
+            Some("open-sesame"),
+            Some(ONE_MIB),
+        ),
+        &cancel,
+        |_| {},
+        |_| panic!("no conflict expected"),
+    )
+    .unwrap();
+    assert_eq!(result.status, CreateStatus::Completed);
+    assert!(split_volume_names(&dir, "secret").len() >= 3);
+
+    for archive in [dir.join("secret.z01"), output.clone()] {
+        let locked = list_archive_entries(&archive, None).unwrap();
+        assert!(locked.password_required);
+        let wrong = list_archive_entries(&archive, Some("wrong")).unwrap_err();
+        assert_eq!(wrong.code, ErrorCode::WrongPassword);
+        let opened = list_archive_entries(&archive, Some("open-sesame")).unwrap();
+        assert!(!opened.password_required);
+        assert_eq!(
+            read_entry(&archive, "secret.bin", Some("open-sesame")).unwrap(),
+            data
+        );
+
+        let dest = dir.join(format!(
+            "dest-{}",
+            archive.extension().unwrap().to_string_lossy()
+        ));
+        let extracted = extract_archive(
+            &extract_request(&archive, &dest, Some("open-sesame")),
+            &cancel,
+            |_| {},
+        )
+        .unwrap();
+        assert_eq!(extracted.status, ExtractStatus::Completed);
+        assert_eq!(fs::read(dest.join("secret.bin")).unwrap(), data);
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn split_creation_keeps_parallel_large_file_progress_and_cancel_contracts() {
+    let _guard = lock_large_file_tests();
+    let dir = temp_dir("split-large");
+    let folder = dir.join("big");
+    let data = pattern_bytes(8 * 1024 * 1024 + 4321, 0x4444);
+    write_file(&folder.join("big.bin"), &data);
+    write_file(&folder.join("note.txt"), b"note");
+    let output = dir.join("big.zip");
+    let cancel = AtomicBool::new(false);
+    let mut progress = Vec::new();
+    let mut saw_partial = false;
+    let mut saw_spool = false;
+    let mut visible = Vec::new();
+
+    let result = create_zip_with_conflict(
+        &split_request("job-split-large", &output, &[&folder], None, Some(ONE_MIB)),
+        &cancel,
+        |update| {
+            observe_temp_files(&dir, &mut saw_partial, &mut saw_spool, &mut visible);
+            progress.push(update);
+        },
+        |_| panic!("no conflict expected"),
+    )
+    .unwrap();
+    assert_eq!(result.status, CreateStatus::Completed);
+    assert_eq!(result.added_count, 2);
+    assert!(saw_partial);
+    assert!(visible.is_empty(), "visible temp files: {visible:?}");
+    assert_no_partial_files(&dir);
+    let processed: Vec<u64> = progress
+        .iter()
+        .map(|update| update.processed_bytes)
+        .collect();
+    assert_eq!(progress.first().unwrap().processed_bytes, 0);
+    assert!(processed.windows(2).all(|pair| pair[1] >= pair[0]));
+    let expected_total = data.len() as u64 + 4;
+    assert_eq!(*processed.last().unwrap(), expected_total);
+    assert_eq!(progress.last().unwrap().completed, 2);
+    assert_eq!(
+        read_entry(&dir.join("big.z01"), "big/big.bin", None).unwrap(),
+        data
+    );
+    assert_eq!(read_entry(&output, "big/big.bin", None).unwrap(), data);
+
+    let cancel_output = dir.join("cancelled.zip");
+    write_file(&cancel_output, b"existing");
+    write_file(&dir.join("cancelled.z01"), b"old-part");
+    let cancel = AtomicBool::new(false);
+    let result = create_zip_with_conflict(
+        &split_request(
+            "job-split-cancel",
+            &cancel_output,
+            &[&folder],
+            None,
+            Some(ONE_MIB),
+        ),
+        &cancel,
+        |update| {
+            if update.current_entry.as_deref() == Some("big/big.bin") && update.completed == 0 {
+                cancel.store(true, Ordering::SeqCst);
+            }
+        },
+        |_| {
+            Ok(ConflictResolution {
+                action: ConflictAction::Overwrite,
+                apply_all: false,
+            })
+        },
+    )
+    .unwrap();
+    assert_eq!(result.status, CreateStatus::Cancelled);
+    assert_eq!(fs::read(&cancel_output).unwrap(), b"existing");
+    assert_eq!(fs::read(dir.join("cancelled.z01")).unwrap(), b"old-part");
+    assert_no_partial_files(&dir);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn split_conflicts_prompt_once_clean_leftovers_and_rename_without_collisions() {
+    let dir = temp_dir("split-conflict");
+    let source = dir.join("data.bin");
+    let data = pattern_bytes(3 * 1024 * 1024 + 99, 0x5555);
+    write_file(&source, &data);
+    let output = dir.join("bundle.zip");
+    let cancel = AtomicBool::new(false);
+
+    // Only an old .z02 piece exists: still one conflict prompt, and overwrite removes it.
+    write_file(&dir.join("bundle.z02"), b"old-z02");
+    let mut prompts = 0;
+    let result = create_zip_with_conflict(
+        &split_request(
+            "job-conflict-overwrite",
+            &output,
+            &[&source],
+            None,
+            Some(ONE_MIB),
+        ),
+        &cancel,
+        |_| {},
+        |_| {
+            prompts += 1;
+            Ok(ConflictResolution {
+                action: ConflictAction::Overwrite,
+                apply_all: false,
+            })
+        },
+    )
+    .unwrap();
+    assert_eq!(prompts, 1);
+    assert_eq!(result.status, CreateStatus::Completed);
+    let names = split_volume_names(&dir, "bundle");
+    assert!(names.len() >= 3);
+    assert_ne!(fs::read(dir.join("bundle.z02")).unwrap(), b"old-z02");
+
+    // Higher-numbered leftover pieces from an older, longer split are removed after overwrite.
+    let result = create_zip_with_conflict(
+        &split_request(
+            "job-conflict-clean",
+            &output,
+            &[&source],
+            None,
+            Some(ONE_MIB),
+        ),
+        &cancel,
+        |_| {},
+        |_| {
+            Ok(ConflictResolution {
+                action: ConflictAction::Overwrite,
+                apply_all: false,
+            })
+        },
+    )
+    .unwrap();
+    assert_eq!(result.status, CreateStatus::Completed);
+    // Create an old high piece and overwrite with a single ZIP (no split selected).
+    write_file(&dir.join("bundle.z09"), b"stale");
+    let result = create_zip_with_conflict(
+        &split_request("job-conflict-single", &output, &[&source], None, None),
+        &cancel,
+        |_| {},
+        |_| {
+            Ok(ConflictResolution {
+                action: ConflictAction::Overwrite,
+                apply_all: false,
+            })
+        },
+    )
+    .unwrap();
+    assert_eq!(result.status, CreateStatus::Completed);
+    assert_eq!(
+        split_volume_names(&dir, "bundle"),
+        vec!["bundle.zip".to_string()]
+    );
+
+    // Rename avoids both .zip and .z* names.
+    write_file(&dir.join("bundle (1).z03"), b"occupied");
+    let mut prompts = 0;
+    let result = create_zip_with_conflict(
+        &split_request(
+            "job-conflict-rename",
+            &output,
+            &[&source],
+            None,
+            Some(ONE_MIB),
+        ),
+        &cancel,
+        |_| {},
+        |_| {
+            prompts += 1;
+            Ok(ConflictResolution {
+                action: ConflictAction::Rename,
+                apply_all: false,
+            })
+        },
+    )
+    .unwrap();
+    assert_eq!(prompts, 1);
+    assert_eq!(result.status, CreateStatus::Completed);
+    assert_eq!(
+        result.output_path,
+        dir.join("bundle (2).zip").to_string_lossy().into_owned()
+    );
+    assert_eq!(fs::read(dir.join("bundle (1).z03")).unwrap(), b"occupied");
+    assert!(dir.join("bundle (2).z01").exists());
+
+    // Cancel leaves every existing file untouched.
+    let before = fs::read(&output).unwrap();
+    let mut prompts = 0;
+    let result = create_zip_with_conflict(
+        &split_request(
+            "job-conflict-cancel",
+            &output,
+            &[&source],
+            None,
+            Some(ONE_MIB),
+        ),
+        &cancel,
+        |_| {},
+        |_| {
+            prompts += 1;
+            Ok(ConflictResolution {
+                action: ConflictAction::Skip,
+                apply_all: false,
+            })
+        },
+    )
+    .unwrap();
+    assert_eq!(prompts, 1);
+    assert_eq!(result.status, CreateStatus::Cancelled);
+    assert_eq!(fs::read(&output).unwrap(), before);
+    assert_no_partial_files(&dir);
+
+    // Folder target is a conflict error without a prompt.
+    let folder_output = dir.join("folder.zip");
+    fs::create_dir_all(&folder_output).unwrap();
+    let error = create_zip_with_conflict(
+        &split_request(
+            "job-conflict-folder",
+            &folder_output,
+            &[&source],
+            None,
+            Some(ONE_MIB),
+        ),
+        &cancel,
+        |_| {},
+        |_| panic!("folder target must not prompt"),
+    )
+    .unwrap_err();
+    assert_eq!(error.code, ErrorCode::NameConflict);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn split_creation_hides_temporary_volumes_and_cleans_up_on_failure() {
+    let dir = temp_dir("split-hidden");
+    let source = dir.join("vanishing.bin");
+    let data = pattern_bytes(1536 * 1024 + 11, 0x6666);
+    write_file(&source, &data);
+    let output = dir.join("hidden.zip");
+    write_file(&output, b"existing");
+    write_file(&dir.join("hidden.z01"), b"old-part");
+    let cancel = AtomicBool::new(false);
+    let mut first_progress = true;
+    let mut visible = Vec::new();
+
+    let result = create_zip_with_conflict(
+        &split_request("job-split-hidden", &output, &[&source], None, Some(ONE_MIB)),
+        &cancel,
+        |_| {
+            visible.extend(visible_temp_files(&dir));
+            if first_progress {
+                first_progress = false;
+                fs::remove_file(&source).unwrap();
+            }
+        },
+        |_| {
+            Ok(ConflictResolution {
+                action: ConflictAction::Overwrite,
+                apply_all: false,
+            })
+        },
+    )
+    .unwrap();
+    assert_eq!(result.status, CreateStatus::Failed);
+    assert!(visible.is_empty(), "visible temp files: {visible:?}");
+    assert_no_partial_files(&dir);
+    assert_eq!(fs::read(&output).unwrap(), b"existing");
+    assert_eq!(fs::read(dir.join("hidden.z01")).unwrap(), b"old-part");
 
     let _ = fs::remove_dir_all(&dir);
 }

@@ -86,6 +86,13 @@ impl AppError {
         }
     }
 
+    pub fn invalid_split_size() -> Self {
+        Self {
+            code: ErrorCode::ExtractionFailed,
+            message: "분할 크기는 1~4096 사이의 정수(MB)로 입력해 주세요.".to_string(),
+        }
+    }
+
     pub fn conflict_not_pending() -> Self {
         Self {
             code: ErrorCode::ExtractionFailed,

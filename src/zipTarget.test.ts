@@ -4,6 +4,9 @@ import {
   isInvalidZipFileName,
   revealTargetForOutput,
   validateZipDialogInput,
+  validateZipSplitInput,
+  ZIP_SPLIT_INVALID_MESSAGE,
+  ZIP_SPLIT_OPTIONS,
   zipDialogTargetForInfos,
 } from './zipTarget';
 
@@ -62,6 +65,39 @@ describe('ZIP dialog target', () => {
       error: '비밀번호가 일치하지 않습니다.',
     });
     expect(validateZipDialogInput('새이름', 'a', 'a')).toEqual({ ok: true, finalName: '새이름.zip' });
+  });
+
+  it('offers split sizes and validates custom MB input', () => {
+    expect(ZIP_SPLIT_OPTIONS.map((option) => option.label)).toEqual([
+      '분할 안 함',
+      '1GB',
+      '2GB',
+      '4GB',
+      '직접 입력',
+    ]);
+    expect(validateZipSplitInput('none', '')).toEqual({ ok: true, splitSizeBytes: null });
+    expect(validateZipSplitInput('1gb', '')).toEqual({
+      ok: true,
+      splitSizeBytes: 1024 * 1024 * 1024,
+    });
+    expect(validateZipSplitInput('2gb', '')).toEqual({
+      ok: true,
+      splitSizeBytes: 2048 * 1024 * 1024,
+    });
+    expect(validateZipSplitInput('4gb', '')).toEqual({
+      ok: true,
+      splitSizeBytes: 4096 * 1024 * 1024,
+    });
+    expect(validateZipSplitInput('custom', '100')).toEqual({
+      ok: true,
+      splitSizeBytes: 100 * 1024 * 1024,
+    });
+    for (const invalid of ['', '0', '4097', '1.5', 'abc', '-1']) {
+      expect(validateZipSplitInput('custom', invalid)).toEqual({
+        ok: false,
+        error: ZIP_SPLIT_INVALID_MESSAGE,
+      });
+    }
   });
 
   it('reveals the folder that contains the created ZIP file', () => {

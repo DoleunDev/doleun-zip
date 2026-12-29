@@ -26,8 +26,11 @@ import { Icon } from './Icon';
 import {
   revealTargetForOutput,
   validateZipDialogInput,
+  validateZipSplitInput,
+  ZIP_SPLIT_OPTIONS,
   zipDialogTargetForInfos,
   type ZipDialogTarget,
+  type ZipSplitChoice,
 } from './zipTarget';
 
 interface ProgressWindowProps {
@@ -669,6 +672,8 @@ function CreateProgressRunner({ gateway, request, settings }: ProgressWindowRunn
   const [zipName, setZipName] = useState('');
   const [zipPassword, setZipPassword] = useState('');
   const [zipPasswordConfirm, setZipPasswordConfirm] = useState('');
+  const [zipSplitChoice, setZipSplitChoice] = useState<ZipSplitChoice>('none');
+  const [zipSplitCustom, setZipSplitCustom] = useState('');
   const [zipError, setZipError] = useState<string | null>(null);
   const [progress, setProgress] = useState<CreateProgress | null>(null);
   const [result, setResult] = useState<CreateResult | null>(null);
@@ -723,6 +728,8 @@ function CreateProgressRunner({ gateway, request, settings }: ProgressWindowRunn
         setZipName(target.defaultName);
         setZipPassword('');
         setZipPasswordConfirm('');
+        setZipSplitChoice('none');
+        setZipSplitCustom('');
         setZipError(null);
       } catch (caught) {
         setResult({
@@ -862,12 +869,18 @@ function CreateProgressRunner({ gateway, request, settings }: ProgressWindowRunn
       setZipError(validation.error);
       return;
     }
+    const splitValidation = validateZipSplitInput(zipSplitChoice, zipSplitCustom);
+    if (!splitValidation.ok) {
+      setZipError(splitValidation.error);
+      return;
+    }
     const outputPath = joinPath(draft.parentDir, validation.finalName);
     const createRequest: CreateZipRequest = {
       jobId: createJobId(),
       outputPath,
       sources: [...draft.sources],
       password: zipPassword.length > 0 ? zipPassword : null,
+      splitSizeBytes: splitValidation.splitSizeBytes,
     };
     setDraft(null);
     setZipError(null);
@@ -945,18 +958,53 @@ function CreateProgressRunner({ gateway, request, settings }: ProgressWindowRunn
           >
             <h1 id="progress-zip-title">ZIP으로 압축하기</h1>
             <form className="password-form progress-zip-form" onSubmit={handleZipSubmit}>
-              <div className="progress-zip-field">
-                <label className="password-label" htmlFor="progress-zip-name">
-                  압축 파일 이름
-                </label>
-                <input
-                  id="progress-zip-name"
-                  className="password-input"
-                  value={zipName}
-                  onChange={(event) => setZipName(event.target.value)}
-                  autoComplete="off"
-                  autoFocus
-                />
+              <div className="progress-zip-row">
+                <div className="progress-zip-field">
+                  <label className="password-label" htmlFor="progress-zip-name">
+                    압축 파일 이름
+                  </label>
+                  <input
+                    id="progress-zip-name"
+                    className="password-input"
+                    value={zipName}
+                    onChange={(event) => setZipName(event.target.value)}
+                    autoComplete="off"
+                    autoFocus
+                  />
+                </div>
+                <div className="progress-zip-field">
+                  <label className="password-label" htmlFor="progress-zip-split">
+                    분할 크기
+                  </label>
+                  <div className="zip-split-control">
+                    <select
+                      id="progress-zip-split"
+                      className="password-input"
+                      value={zipSplitChoice}
+                      onChange={(event) =>
+                        setZipSplitChoice(event.target.value as ZipSplitChoice)
+                      }
+                    >
+                      {ZIP_SPLIT_OPTIONS.map((option) => (
+                        <option key={option.value} value={option.value}>
+                          {option.label}
+                        </option>
+                      ))}
+                    </select>
+                    {zipSplitChoice === 'custom' && (
+                      <input
+                        id="progress-zip-split-custom"
+                        className="password-input"
+                        aria-label="직접 입력(MB)"
+                        placeholder="MB"
+                        inputMode="numeric"
+                        value={zipSplitCustom}
+                        onChange={(event) => setZipSplitCustom(event.target.value)}
+                        autoComplete="off"
+                      />
+                    )}
+                  </div>
+                </div>
               </div>
               <div className="progress-zip-row">
                 <div className="progress-zip-field">

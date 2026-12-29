@@ -42,7 +42,10 @@ import {
 import {
   revealTargetForOutput,
   validateZipDialogInput,
+  validateZipSplitInput,
+  ZIP_SPLIT_OPTIONS,
   zipDialogTargetForInfos,
+  type ZipSplitChoice,
 } from './zipTarget';
 import { errorMessage, createJobId, isPasswordError } from './extraction';
 import { ProgressMeter } from './ProgressMeter';
@@ -207,6 +210,8 @@ export function App({ gateway, initialSettings, settingsPromise }: AppProps) {
   const [zipName, setZipName] = useState('');
   const [zipPassword, setZipPassword] = useState('');
   const [zipPasswordConfirm, setZipPasswordConfirm] = useState('');
+  const [zipSplitChoice, setZipSplitChoice] = useState<ZipSplitChoice>('none');
+  const [zipSplitCustom, setZipSplitCustom] = useState('');
   const [zipError, setZipError] = useState<string | null>(null);
   const [createJob, setCreateJob] = useState<ActiveJob | null>(null);
   const [createProgress, setCreateProgress] = useState<CreateProgress | null>(null);
@@ -1124,6 +1129,8 @@ export function App({ gateway, initialSettings, settingsPromise }: AppProps) {
       setZipName(defaultName);
       setZipPassword('');
       setZipPasswordConfirm('');
+      setZipSplitChoice('none');
+      setZipSplitCustom('');
     }
     setZipError(null);
     setScreen('main');
@@ -1610,6 +1617,8 @@ export function App({ gateway, initialSettings, settingsPromise }: AppProps) {
     setZipName('');
     setZipPassword('');
     setZipPasswordConfirm('');
+    setZipSplitChoice('none');
+    setZipSplitCustom('');
     setZipError(null);
   }
 
@@ -1621,12 +1630,18 @@ export function App({ gateway, initialSettings, settingsPromise }: AppProps) {
       setZipError(validation.error);
       return;
     }
+    const splitValidation = validateZipSplitInput(zipSplitChoice, zipSplitCustom);
+    if (!splitValidation.ok) {
+      setZipError(splitValidation.error);
+      return;
+    }
     const outputPath = joinPath(zipDraft.parentDir, validation.finalName);
     const request: CreateZipRequest = {
       jobId: createJobId(),
       outputPath,
       sources: [...zipDraft.sources],
       password: zipPassword.length > 0 ? zipPassword : null,
+      splitSizeBytes: splitValidation.splitSizeBytes,
     };
     closeZipDialog();
     await startCreateZip(request);
@@ -2756,6 +2771,35 @@ export function App({ gateway, initialSettings, settingsPromise }: AppProps) {
                 onChange={(event) => setZipPasswordConfirm(event.target.value)}
                 autoComplete="new-password"
               />
+              <label className="password-label" htmlFor="zip-split">
+                분할 크기
+              </label>
+              <div className="zip-split-control">
+                <select
+                  id="zip-split"
+                  className="password-input"
+                  value={zipSplitChoice}
+                  onChange={(event) => setZipSplitChoice(event.target.value as ZipSplitChoice)}
+                >
+                  {ZIP_SPLIT_OPTIONS.map((option) => (
+                    <option key={option.value} value={option.value}>
+                      {option.label}
+                    </option>
+                  ))}
+                </select>
+                {zipSplitChoice === 'custom' && (
+                  <input
+                    id="zip-split-custom"
+                    className="password-input"
+                    aria-label="직접 입력(MB)"
+                    placeholder="MB (1~4096)"
+                    inputMode="numeric"
+                    value={zipSplitCustom}
+                    onChange={(event) => setZipSplitCustom(event.target.value)}
+                    autoComplete="off"
+                  />
+                )}
+              </div>
               {zipError !== null && (
                 <p className="password-error" role="alert">
                   {zipError}
