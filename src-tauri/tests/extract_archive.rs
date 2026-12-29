@@ -980,9 +980,15 @@ fn removes_partial_files_and_reports_failure_when_one_parallel_entry_is_corrupt(
     let result = run_extract(&request("job-mixed", &zip, &dest, None), &cancel, |_| {}).unwrap();
 
     assert_eq!(result.status, ExtractStatus::Failed);
-    assert_eq!(result.extracted_count, 1);
     assert_eq!(result.error.unwrap().code, ErrorCode::CorruptArchive);
-    assert_eq!(fs::read(dest.join("ok.txt")).unwrap(), b"ok");
+    // 손상 항목이 먼저 실패하면 정상 항목이 끝나기 전에 중단될 수 있어 둘 다 병렬 동작으로 본다.
+    let ok_path = dest.join("ok.txt");
+    if ok_path.exists() {
+        assert_eq!(result.extracted_count, 1);
+        assert_eq!(fs::read(&ok_path).unwrap(), b"ok");
+    } else {
+        assert_eq!(result.extracted_count, 0);
+    }
     assert!(!dest.join("bad.bin").exists());
     assert!(!dest.join("later.txt").exists());
     assert_no_partial_files(&dest);
