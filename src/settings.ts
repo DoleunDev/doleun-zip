@@ -16,6 +16,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   defaultViewMode: 'single',
   defaultFitMode: 'height',
   openViewerFullscreen: false,
+  keepZoomRotationOnPageTurn: true,
   fileAssociation: true,
   autoUpdate: true,
 };
@@ -106,6 +107,7 @@ export function normalizeSettings(value: unknown): AppSettings {
     defaultViewMode?: unknown;
     defaultFitMode?: unknown;
     openViewerFullscreen?: unknown;
+    keepZoomRotationOnPageTurn?: unknown;
     fileAssociation?: unknown;
     autoUpdate?: unknown;
   };
@@ -127,6 +129,10 @@ export function normalizeSettings(value: unknown): AppSettings {
       typeof candidate.openViewerFullscreen === 'boolean'
         ? candidate.openViewerFullscreen
         : DEFAULT_SETTINGS.openViewerFullscreen,
+    keepZoomRotationOnPageTurn:
+      typeof candidate.keepZoomRotationOnPageTurn === 'boolean'
+        ? candidate.keepZoomRotationOnPageTurn
+        : DEFAULT_SETTINGS.keepZoomRotationOnPageTurn,
     fileAssociation:
       typeof candidate.fileAssociation === 'boolean'
         ? candidate.fileAssociation

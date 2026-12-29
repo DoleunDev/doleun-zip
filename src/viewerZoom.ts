@@ -75,6 +75,16 @@ function clampToBounds(
   };
 }
 
+/** 새 페이지를 확대한 채로 넘겼을 때 가장 먼저 보여 줄 왼쪽 위(위쪽 시작) 이동값. */
+export function startPan(
+  content: Size,
+  viewport: Size,
+  zoom: number,
+): { panX: number; panY: number } {
+  const { maxX, maxY } = panLimits(content, viewport, zoom);
+  return { panX: maxX, panY: maxY };
+}
+
 export function clampPan(
   panX: number,
   panY: number,

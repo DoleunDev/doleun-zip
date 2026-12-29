@@ -7,6 +7,7 @@ import {
   type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
+  type SyntheticEvent,
 } from 'react';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 import type {
@@ -27,11 +28,19 @@ import {
   clampZoomPan,
   doubleClickZoom,
   fitZoom,
+  startPan,
   stepZoom,
   zoomAt,
   type Size,
   type ZoomState,
 } from './viewerZoom';
+import {
+  rotatedBoxAspect,
+  rotateClockwise,
+  rotateCounterClockwise,
+  rotationAfterPageTurn,
+  type Rotation,
+} from './viewerRotation';
 import {
   ViewerImageCache,
   prefetchIndices,
@@ -58,6 +67,7 @@ interface ViewerProps {
   initialMode: ViewerMode;
   initialFitMode: ViewerFitMode;
   initialFullscreen: boolean;
+  keepZoomRotationOnPageTurn: boolean;
   menuOpen?: boolean;
   onClose: () => void;
   onPositionChange?: (position: { entryPath: string; page: number }) => void;
@@ -122,6 +132,7 @@ interface ViewerPageProps {
   fitMode: FitMode;
   viewed: boolean;
   vertical: boolean;
+  rotation: Rotation;
   imageStyle?: CSSProperties;
   onMediaReady?: () => void;
 }
@@ -153,6 +164,7 @@ function ViewerPage({
   fitMode,
   viewed,
   vertical,
+  rotation,
   imageStyle,
   onMediaReady,
 }: ViewerPageProps) {
@@ -160,6 +172,7 @@ function ViewerPage({
   mediaReadyRef.current = onMediaReady;
   const [state, setState] = useState<ViewerPageState>({ status: 'idle' });
   const [imageLoaded, setImageLoaded] = useState(false);
+  const [naturalSize, setNaturalSize] = useState<Size | null>(null);
   const urlRef = useRef<string | null>(null);
   const revokeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -223,6 +236,22 @@ function ViewerPage({
     mediaReadyRef.current?.();
   }, [imageLoaded]);
 
+  // 세로 보기가 아닐 때는 회전·맞춤 상자가 실제 이미지 비율을 갖춘 뒤 다시 재어야 한다.
+  useLayoutEffect(() => {
+    if (vertical || naturalSize === null) return;
+    mediaReadyRef.current?.();
+  }, [naturalSize, vertical]);
+
+  function handleImageLoad(event: SyntheticEvent<HTMLImageElement>) {
+    const target = event.currentTarget;
+    if (target.naturalWidth > 0 && target.naturalHeight > 0) {
+      setNaturalSize({ width: target.naturalWidth, height: target.naturalHeight });
+    } else if (!vertical) {
+      mediaReadyRef.current?.();
+    }
+    if (vertical) setImageLoaded(true);
+  }
+
   function handleDisplayError() {
     cache.invalidate(archivePath, image.path, password);
     if (urlRef.current !== null) {
@@ -243,18 +272,33 @@ function ViewerPage({
     );
   }
 
+  const boxAspect = naturalSize
+    ? rotatedBoxAspect(naturalSize.width, naturalSize.height, rotation)
+    : 1;
+  const boxStyle = {
+    '--box-aspect': boxAspect,
+    ...imageStyle,
+  } as CSSProperties;
+
   const imageElement =
     state.status === 'ready' ? (
-      <img
-        className="viewer-image"
+      <div
+        className="viewer-image-box"
         data-fit={fitMode}
-        src={state.url}
-        alt={image.name}
-        style={imageStyle}
-        draggable={false}
-        onLoad={vertical ? () => setImageLoaded(true) : () => mediaReadyRef.current?.()}
-        onError={handleDisplayError}
-      />
+        data-rotation={rotation}
+        style={boxStyle}
+      >
+        <img
+          className="viewer-image"
+          data-fit={fitMode}
+          data-rotation={rotation}
+          src={state.url}
+          alt={image.name}
+          draggable={false}
+          onLoad={handleImageLoad}
+          onError={handleDisplayError}
+        />
+      </div>
     ) : null;
 
   if (vertical) {
@@ -302,6 +346,7 @@ export function Viewer({
   initialMode,
   initialFitMode,
   initialFullscreen,
+  keepZoomRotationOnPageTurn,
   menuOpen = false,
   onClose,
   onPositionChange,
@@ -314,6 +359,9 @@ export function Viewer({
   const [zoomState, setZoomState] = useState<ZoomState>(fitZoom);
   const zoomStateRef = useRef(zoomState);
   zoomStateRef.current = zoomState;
+  const [rotation, setRotation] = useState<Rotation>(0);
+  const [verticalRotations, setVerticalRotations] = useState<Record<number, Rotation>>({});
+  const pendingStartPanRef = useRef(false);
   const lastZoomRef = useRef(DOUBLE_CLICK_ZOOM);
   const zoomWheelAccumulatorRef = useRef(0);
   const dragRef = useRef<{
@@ -323,6 +371,8 @@ export function Viewer({
     panX: number;
     panY: number;
     zoom: number;
+    offsetX: number;
+    offsetY: number;
     content: Size;
     viewport: Size;
   } | null>(null);
@@ -364,6 +414,7 @@ export function Viewer({
   const verticalPendingRef = useRef<Set<number> | null>(null);
   const verticalJumpRef = useRef<number | null>(null);
   const verticalRestoreRef = useRef<{ index: number; top: number } | null>(null);
+  const verticalRotationRestoreRef = useRef<{ index: number; top: number } | null>(null);
   const verticalAnchorRef = useRef<{ index: number; top: number } | null>(null);
   const loadedPagesRef = useRef<Set<number>>(new Set());
   const programmaticScrollTopRef = useRef<number | null>(null);
@@ -394,6 +445,8 @@ export function Viewer({
     viewport: Size;
     centerX: number;
     centerY: number;
+    offsetX: number;
+    offsetY: number;
   } | null {
     const frame = frameRef.current;
     if (!frame) return null;
@@ -406,31 +459,40 @@ export function Viewer({
     const renderedImages = Array.from(
       frame.querySelectorAll<HTMLImageElement>('.viewer-image'),
     );
-    let minX = Number.POSITIVE_INFINITY;
-    let maxX = Number.NEGATIVE_INFINITY;
-    let minY = Number.POSITIVE_INFINITY;
-    let maxY = Number.NEGATIVE_INFINITY;
+    let minLeft = Number.POSITIVE_INFINITY;
+    let maxRight = Number.NEGATIVE_INFINITY;
+    let minTop = Number.POSITIVE_INFINITY;
+    let maxBottom = Number.NEGATIVE_INFINITY;
     for (const image of renderedImages) {
       const rect = image.getBoundingClientRect();
       if (rect.width <= 0 || rect.height <= 0) continue;
-      const layoutLeft = (rect.left - centerX - state.panX) / scale;
-      const layoutRight = (rect.right - centerX - state.panX) / scale;
-      const layoutTop = (rect.top - centerY - state.panY) / scale;
-      const layoutBottom = (rect.bottom - centerY - state.panY) / scale;
-      minX = Math.min(minX, layoutLeft);
-      maxX = Math.max(maxX, layoutRight);
-      minY = Math.min(minY, layoutTop);
-      maxY = Math.max(maxY, layoutBottom);
+      minLeft = Math.min(minLeft, rect.left);
+      maxRight = Math.max(maxRight, rect.right);
+      minTop = Math.min(minTop, rect.top);
+      maxBottom = Math.max(maxBottom, rect.bottom);
     }
-    if (!Number.isFinite(minX) || !Number.isFinite(minY)) {
-      return { content: viewport, viewport, centerX, centerY };
+    if (!Number.isFinite(minLeft) || !Number.isFinite(minTop)) {
+      return { content: viewport, viewport, centerX, centerY, offsetX: 0, offsetY: 0 };
     }
+    // 스크롤·안전 정렬로 내용 상자가 화면 가운데에서 밀려 있을 수 있어 그 차이를 따로 기억한다.
+    const offsetX = (minLeft + maxRight) / 2 - centerX - state.panX;
+    const offsetY = (minTop + maxBottom) / 2 - centerY - state.panY;
     return {
-      content: { width: maxX - minX, height: maxY - minY },
+      content: {
+        width: (maxRight - minLeft) / scale,
+        height: (maxBottom - minTop) / scale,
+      },
       viewport,
       centerX,
       centerY,
+      offsetX,
+      offsetY,
     };
+  }
+
+  function offsetForZoom(offset: number, fromZoom: number, toZoom: number): number {
+    if (mode !== 'double' || fromZoom <= 0) return offset;
+    return offset * (toZoom / fromZoom);
   }
 
   function applyZoomState(next: ZoomState) {
@@ -444,6 +506,7 @@ export function Viewer({
     nextZoom: number,
     pointer?: { clientX: number; clientY: number },
   ) {
+    pendingStartPanRef.current = false;
     const currentState = zoomStateRef.current;
     const geometry = measureZoomGeometry();
     if (!geometry) {
@@ -461,9 +524,38 @@ export function Viewer({
           y: pointer.clientY - geometry.centerY,
         }
       : { x: 0, y: 0 };
-    applyZoomState(
-      zoomAt(currentState, nextZoom, point, geometry.content, geometry.viewport),
-    );
+    const centeredStart: ZoomState = {
+      zoom: currentState.zoom,
+      panX: currentState.panX + geometry.offsetX,
+      panY: currentState.panY + geometry.offsetY,
+    };
+    const next = zoomAt(centeredStart, nextZoom, point, geometry.content, geometry.viewport);
+    applyZoomState({
+      zoom: next.zoom,
+      panX: next.panX - offsetForZoom(geometry.offsetX, currentState.zoom, next.zoom),
+      panY: next.panY - offsetForZoom(geometry.offsetY, currentState.zoom, next.zoom),
+    });
+  }
+
+  function handlePageMediaReady() {
+    if (pendingStartPanRef.current) {
+      const expected = mode === 'double' ? spreadImages.length : 1;
+      const rendered = frameRef.current?.querySelectorAll('.viewer-image').length ?? 0;
+      if (rendered >= expected) {
+        const geometry = measureZoomGeometry();
+        if (geometry) {
+          pendingStartPanRef.current = false;
+          const zoom = zoomStateRef.current.zoom;
+          const pan = startPan(geometry.content, geometry.viewport, zoom);
+          applyZoomState({
+            zoom,
+            panX: pan.panX - geometry.offsetX,
+            panY: pan.panY - geometry.offsetY,
+          });
+        }
+      }
+    }
+    revalidateZoomBounds();
   }
 
   function revalidateZoomBounds() {
@@ -478,22 +570,25 @@ export function Viewer({
     const geometry = measureZoomGeometry();
     if (!geometry) return;
     const pan = clampZoomPan(
-      currentState.panX,
-      currentState.panY,
+      currentState.panX + geometry.offsetX,
+      currentState.panY + geometry.offsetY,
       geometry.content,
       geometry.viewport,
       currentState.zoom,
     );
-    if (pan.panX === currentState.panX && pan.panY === currentState.panY) return;
+    const nextPanX = pan.panX - geometry.offsetX;
+    const nextPanY = pan.panY - geometry.offsetY;
+    if (nextPanX === currentState.panX && nextPanY === currentState.panY) return;
     applyZoomState({
       zoom: currentState.zoom,
-      panX: pan.panX,
-      panY: pan.panY,
+      panX: nextPanX,
+      panY: nextPanY,
     });
   }
 
   function handleFramePointerDown(event: ReactPointerEvent<HTMLDivElement>) {
     if (mode === 'vertical' || event.button !== 0) return;
+    pendingStartPanRef.current = false;
     const currentState = zoomStateRef.current;
     if (currentState.zoom <= DEFAULT_ZOOM) return;
     const geometry = measureZoomGeometry();
@@ -505,6 +600,8 @@ export function Viewer({
       panX: currentState.panX,
       panY: currentState.panY,
       zoom: currentState.zoom,
+      offsetX: geometry.offsetX,
+      offsetY: geometry.offsetY,
       content: geometry.content,
       viewport: geometry.viewport,
     };
@@ -518,13 +615,17 @@ export function Viewer({
     const drag = dragRef.current;
     if (!drag || drag.pointerId !== event.pointerId) return;
     const pan = clampPan(
-      drag.panX + (event.clientX - drag.startX),
-      drag.panY + (event.clientY - drag.startY),
+      drag.panX + (event.clientX - drag.startX) + drag.offsetX,
+      drag.panY + (event.clientY - drag.startY) + drag.offsetY,
       drag.content,
       drag.viewport,
       drag.zoom,
     );
-    applyZoomState({ zoom: drag.zoom, panX: pan.panX, panY: pan.panY });
+    applyZoomState({
+      zoom: drag.zoom,
+      panX: pan.panX - drag.offsetX,
+      panY: pan.panY - drag.offsetY,
+    });
   }
 
   function endFrameDrag(event: ReactPointerEvent<HTMLDivElement>) {
@@ -572,6 +673,24 @@ export function Viewer({
     jumpTo(result.index);
   }
 
+  function rotatePage(direction: 1 | -1) {
+    if (mode === 'vertical') {
+      verticalRotationRestoreRef.current = captureVerticalAnchor(index);
+      setVerticalRotations((current) => {
+        const angle = current[index] ?? 0;
+        return {
+          ...current,
+          [index]: direction === 1 ? rotateClockwise(angle) : rotateCounterClockwise(angle),
+        };
+      });
+      return;
+    }
+    pendingStartPanRef.current = false;
+    setRotation((current) =>
+      direction === 1 ? rotateClockwise(current) : rotateCounterClockwise(current),
+    );
+  }
+
   const previousIndexRef = useRef(index);
   useLayoutEffect(() => {
     if (previousIndexRef.current === index) return;
@@ -579,8 +698,26 @@ export function Viewer({
     dragRef.current = null;
     setDragging(false);
     window.getSelection()?.removeAllRanges();
-    applyZoomState(fitZoom());
-  }, [index]);
+    if (mode === 'vertical') {
+      pendingStartPanRef.current = false;
+      applyZoomState(fitZoom());
+      return;
+    }
+    if (keepZoomRotationOnPageTurn) {
+      const zoom = zoomStateRef.current.zoom;
+      pendingStartPanRef.current = zoom > DEFAULT_ZOOM;
+      applyZoomState({ zoom, panX: 0, panY: 0 });
+    } else {
+      pendingStartPanRef.current = false;
+      applyZoomState(fitZoom());
+      setRotation((current) => rotationAfterPageTurn(current, false));
+    }
+  }, [index, keepZoomRotationOnPageTurn, mode]);
+
+  useLayoutEffect(() => {
+    if (mode === 'vertical') return;
+    revalidateZoomBounds();
+  }, [mode, rotation]);
 
   useEffect(() => {
     if (!goOpen) return;
@@ -836,6 +973,18 @@ export function Viewer({
         openGo();
         return;
       }
+      if (
+        (event.key.toLowerCase() === 'r' || event.code === 'KeyR') &&
+        !event.ctrlKey &&
+        !event.altKey &&
+        !event.metaKey &&
+        !overlayOpen
+      ) {
+        event.preventDefault();
+        if (event.repeat) return;
+        rotatePage(event.shiftKey ? -1 : 1);
+        return;
+      }
       if (mode !== 'vertical' && !overlayOpen && !event.ctrlKey && !event.altKey && !event.metaKey) {
         if (event.key === '+' || event.key === '=') {
           event.preventDefault();
@@ -957,6 +1106,22 @@ export function Viewer({
     adjustVerticalScroll(offset - restore.top);
   }, [mode, index]);
 
+  useLayoutEffect(() => {
+    if (mode !== 'vertical') return;
+    const restore = verticalRotationRestoreRef.current;
+    if (restore === null) return;
+    verticalRotationRestoreRef.current = null;
+    const container = scrollRef.current;
+    if (!container) return;
+    const offset = pageOffset(container, restore.index);
+    if (offset === null) return;
+    adjustVerticalScroll(offset - restore.top);
+    const nextOffset = pageOffset(container, restore.index);
+    if (nextOffset !== null) {
+      verticalAnchorRef.current = { index: restore.index, top: nextOffset };
+    }
+  }, [mode, verticalRotations]);
+
   useEffect(() => {
     function handleFullscreenChange() {
       setFullscreen(Boolean(document.fullscreenElement));
@@ -1056,6 +1221,7 @@ export function Viewer({
                     fitMode={fitMode}
                     viewed={pageIndex === index}
                     vertical
+                    rotation={verticalRotations[pageIndex] ?? 0}
                     onMediaReady={() => handleVerticalPageReady(pageIndex)}
                   />
 
@@ -1082,6 +1248,7 @@ export function Viewer({
             className="viewer-frame"
             data-zoom={zoomState.zoom}
             data-zoomed={zoomState.zoom > DEFAULT_ZOOM ? 'true' : 'false'}
+            data-rotation={rotation}
             data-dragging={dragging ? 'true' : 'false'}
             onPointerDown={handleFramePointerDown}
             onPointerMove={handleFramePointerMove}
@@ -1108,7 +1275,8 @@ export function Viewer({
                       fitMode={fitMode}
                       viewed
                       vertical={false}
-                      onMediaReady={revalidateZoomBounds}
+                      rotation={rotation}
+                      onMediaReady={handlePageMediaReady}
                     />
                   </div>
                 ))}
@@ -1123,8 +1291,9 @@ export function Viewer({
                 fitMode={fitMode}
                 viewed
                 vertical={false}
+                rotation={rotation}
                 imageStyle={zoomStyle}
-                onMediaReady={revalidateZoomBounds}
+                onMediaReady={handlePageMediaReady}
               />
             ) : null}
           </div>

@@ -122,7 +122,7 @@ test('한 장 보기에서 Ctrl+휠이 포인터 아래 지점을 유지하며 2
 test('키보드 +·-·0과 두 번 클릭이 같은 확대 규칙으로 동작하고 페이지를 넘기면 맞춤으로 돌아간다', async ({
   page,
 }) => {
-  await setupFake(page);
+  await setupFake(page, { settings: { keepZoomRotationOnPageTurn: false } });
   const viewer = await openViewer(page);
   const frame = viewer.locator('.viewer-frame');
   await expect(frame).toHaveAttribute('data-zoom', '100');
@@ -204,7 +204,7 @@ test('뷰어를 닫았다가 다시 열면 확대 상태와 직전 확대 비율
 test('확대 상태에서는 끌기로 이동하고 일반 휠·Shift+휠은 페이지를 넘긴다', async ({
   page,
 }) => {
-  await setupFake(page);
+  await setupFake(page, { settings: { keepZoomRotationOnPageTurn: false } });
   const viewer = await openViewer(page);
   const frame = viewer.locator('.viewer-frame');
   const image = viewer.locator('.viewer-frame .viewer-image');
@@ -267,7 +267,7 @@ test('확대 상태에서는 끌기로 이동하고 일반 휠·Shift+휠은 페
 test('100% 이하에서는 일반 휠이 페이지를 넘기고 Ctrl+휠은 어느 상태에서나 확대한다', async ({
   page,
 }) => {
-  await setupFake(page);
+  await setupFake(page, { settings: { keepZoomRotationOnPageTurn: false } });
   const viewer = await openViewer(page);
   const frame = viewer.locator('.viewer-frame');
   const frameBox = await rectOf(frame);
@@ -296,7 +296,7 @@ test('100% 이하에서는 일반 휠이 페이지를 넘기고 Ctrl+휠은 어�
 });
 
 test('두 번 클릭 확대 후 페이지를 넘겨도 이미지가 선택 강조되지 않는다', async ({ page }) => {
-  await setupFake(page);
+  await setupFake(page, { settings: { keepZoomRotationOnPageTurn: false } });
   const viewer = await openViewer(page);
   const frame = viewer.locator('.viewer-frame');
   await page.waitForTimeout(200);
@@ -329,7 +329,11 @@ test('두 장 보기에서는 두 쪽 묶음 전체에 확대·이동이 한 번
   page,
 }) => {
   await setupFake(page, {
-    settings: { defaultViewMode: 'double', defaultFitMode: 'width' },
+    settings: {
+      defaultViewMode: 'double',
+      defaultFitMode: 'width',
+      keepZoomRotationOnPageTurn: false,
+    },
   });
   const viewer = await openViewer(page);
   const frame = viewer.locator('.viewer-frame');

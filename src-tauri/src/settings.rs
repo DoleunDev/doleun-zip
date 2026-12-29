@@ -58,6 +58,7 @@ pub struct Settings {
     pub default_view_mode: ViewerMode,
     pub default_fit_mode: ViewerFitMode,
     pub open_viewer_fullscreen: bool,
+    pub keep_zoom_rotation_on_page_turn: bool,
     pub file_association: bool,
     pub auto_update: bool,
 }
@@ -71,6 +72,7 @@ impl Default for Settings {
             default_view_mode: ViewerMode::Single,
             default_fit_mode: ViewerFitMode::Height,
             open_viewer_fullscreen: false,
+            keep_zoom_rotation_on_page_turn: true,
             file_association: true,
             auto_update: true,
         }
@@ -126,6 +128,7 @@ const DOUBLE_PAGE_DIRECTION_KEY: &str = "doublePageDirection";
 const DEFAULT_VIEW_MODE_KEY: &str = "defaultViewMode";
 const DEFAULT_FIT_MODE_KEY: &str = "defaultFitMode";
 const OPEN_VIEWER_FULLSCREEN_KEY: &str = "openViewerFullscreen";
+const KEEP_ZOOM_ROTATION_ON_PAGE_TURN_KEY: &str = "keepZoomRotationOnPageTurn";
 const FILE_ASSOCIATION_KEY: &str = "fileAssociation";
 const AUTO_UPDATE_KEY: &str = "autoUpdate";
 
@@ -170,6 +173,11 @@ pub fn load_settings_from(path: &Path) -> Settings {
     if let Some(enabled) = object.get(OPEN_VIEWER_FULLSCREEN_KEY) {
         if let Some(parsed) = enabled.as_bool() {
             settings.open_viewer_fullscreen = parsed;
+        }
+    }
+    if let Some(enabled) = object.get(KEEP_ZOOM_ROTATION_ON_PAGE_TURN_KEY) {
+        if let Some(parsed) = enabled.as_bool() {
+            settings.keep_zoom_rotation_on_page_turn = parsed;
         }
     }
     if let Some(enabled) = object.get(FILE_ASSOCIATION_KEY) {
@@ -217,6 +225,10 @@ pub fn save_settings_to(path: &Path, settings: &Settings) -> Result<(), AppError
         serde_json::Value::Bool(settings.open_viewer_fullscreen),
     );
     object.insert(
+        KEEP_ZOOM_ROTATION_ON_PAGE_TURN_KEY.to_string(),
+        serde_json::Value::Bool(settings.keep_zoom_rotation_on_page_turn),
+    );
+    object.insert(
         FILE_ASSOCIATION_KEY.to_string(),
         serde_json::Value::Bool(settings.file_association),
     );
@@ -248,6 +260,7 @@ mod tests {
         assert_eq!(settings.default_view_mode, ViewerMode::Single);
         assert_eq!(settings.default_fit_mode, ViewerFitMode::Height);
         assert!(!settings.open_viewer_fullscreen);
+        assert!(settings.keep_zoom_rotation_on_page_turn);
         assert!(settings.file_association);
         assert!(settings.auto_update);
     }

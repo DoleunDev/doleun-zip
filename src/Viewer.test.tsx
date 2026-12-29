@@ -20,6 +20,7 @@ function createGateway(read: (entryPath: string) => Promise<Uint8Array>): Gatewa
 interface RenderViewerOptions {
   startIndex?: number;
   menuOpen?: boolean;
+  keepZoomRotationOnPageTurn?: boolean;
 }
 
 function renderViewer(gateway: Gateway, images = IMAGES, options: RenderViewerOptions = {}) {
@@ -34,6 +35,7 @@ function renderViewer(gateway: Gateway, images = IMAGES, options: RenderViewerOp
       initialMode="single"
       initialFitMode="width"
       initialFullscreen={false}
+      keepZoomRotationOnPageTurn={options.keepZoomRotationOnPageTurn ?? true}
       menuOpen={options.menuOpen}
       onClose={() => undefined}
     />,

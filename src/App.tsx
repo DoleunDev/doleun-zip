@@ -2341,6 +2341,24 @@ export function App({ gateway, initialSettings, settingsPromise }: AppProps) {
               </label>
             </div>
           </fieldset>
+          <fieldset className="settings-group">
+            <legend>확대·회전 유지</legend>
+            <div className="settings-options">
+              <label className="settings-option">
+                <input
+                  type="checkbox"
+                  checked={settings.keepZoomRotationOnPageTurn}
+                  onChange={(event) =>
+                    void updateSettings({
+                      ...settings,
+                      keepZoomRotationOnPageTurn: event.target.checked,
+                    })
+                  }
+                />
+                <span>페이지를 넘길 때 확대·회전 유지</span>
+              </label>
+            </div>
+          </fieldset>
           <p className="settings-hint">바꾼 값은 다음에 뷰어를 열 때부터 적용됩니다.</p>
         </div>
       )}
@@ -2502,6 +2520,7 @@ export function App({ gateway, initialSettings, settingsPromise }: AppProps) {
           initialMode={settings.defaultViewMode}
           initialFitMode={settings.defaultFitMode}
           initialFullscreen={settings.openViewerFullscreen}
+          keepZoomRotationOnPageTurn={settings.keepZoomRotationOnPageTurn}
           menuOpen={menuOpen}
           onClose={() => void leaveViewer()}
           onPositionChange={handleViewerPositionChange}

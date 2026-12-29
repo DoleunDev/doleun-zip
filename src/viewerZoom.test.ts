@@ -6,6 +6,7 @@ import {
   doubleClickZoom,
   fitZoom,
   panLimits,
+  startPan,
   stepZoom,
   zoomAt,
 } from './viewerZoom';
@@ -48,6 +49,13 @@ describe('viewer zoom calculations', () => {
     expect(panLimits(content, viewport, 125)).toEqual({ maxX: 0, maxY: 25 });
     expect(panLimits(content, viewport, 200)).toEqual({ maxX: 300, maxY: 200 });
     expect(panLimits(content, viewport, 400)).toEqual({ maxX: 1100, maxY: 800 });
+  });
+
+  it('starts a zoomed page at the top-left edge and centers at 100% or below', () => {
+    expect(startPan(content, viewport, 200)).toEqual({ panX: 300, panY: 200 });
+    expect(startPan(content, viewport, 125)).toEqual({ panX: 0, panY: 25 });
+    expect(startPan(content, viewport, 100)).toEqual({ panX: 0, panY: 0 });
+    expect(startPan(content, viewport, 50)).toEqual({ panX: 0, panY: 0 });
   });
 
   it('clamps pan inside the image bounds and recenters at 100% or below', () => {

@@ -31,6 +31,7 @@ fn defaults_to_system_theme_and_completion_screen_when_no_settings_exist() {
     assert_eq!(settings.default_view_mode, ViewerMode::Single);
     assert_eq!(settings.default_fit_mode, ViewerFitMode::Height);
     assert!(!settings.open_viewer_fullscreen);
+    assert!(settings.keep_zoom_rotation_on_page_turn);
     assert!(settings.file_association);
     assert!(settings.auto_update);
     let _ = fs::remove_dir_all(&dir);
@@ -47,6 +48,7 @@ fn saves_and_loads_settings_in_the_app_data_file() {
         default_view_mode: ViewerMode::Double,
         default_fit_mode: ViewerFitMode::Width,
         open_viewer_fullscreen: true,
+        keep_zoom_rotation_on_page_turn: false,
         file_association: false,
         auto_update: false,
     };
@@ -62,6 +64,7 @@ fn saves_and_loads_settings_in_the_app_data_file() {
         default_view_mode: ViewerMode::Vertical,
         default_fit_mode: ViewerFitMode::Height,
         open_viewer_fullscreen: false,
+        keep_zoom_rotation_on_page_turn: true,
         file_association: true,
         auto_update: true,
     };
@@ -75,6 +78,7 @@ fn saves_and_loads_settings_in_the_app_data_file() {
     assert!(raw.contains("\"defaultViewMode\": \"vertical\""));
     assert!(raw.contains("\"defaultFitMode\": \"height\""));
     assert!(raw.contains("\"openViewerFullscreen\": false"));
+    assert!(raw.contains("\"keepZoomRotationOnPageTurn\": true"));
     assert!(raw.contains("\"fileAssociation\": true"));
     assert!(raw.contains("\"autoUpdate\": true"));
 
@@ -105,6 +109,7 @@ fn fills_missing_fields_with_defaults_and_keeps_future_keys() {
     assert_eq!(loaded.default_view_mode, ViewerMode::Single);
     assert_eq!(loaded.default_fit_mode, ViewerFitMode::Height);
     assert!(!loaded.open_viewer_fullscreen);
+    assert!(loaded.keep_zoom_rotation_on_page_turn);
     assert!(loaded.file_association);
     assert!(loaded.auto_update);
 
@@ -117,6 +122,7 @@ fn fills_missing_fields_with_defaults_and_keeps_future_keys() {
             default_view_mode: ViewerMode::Double,
             default_fit_mode: ViewerFitMode::Width,
             open_viewer_fullscreen: true,
+            keep_zoom_rotation_on_page_turn: false,
             file_association: false,
             auto_update: false,
         },
@@ -130,6 +136,7 @@ fn fills_missing_fields_with_defaults_and_keeps_future_keys() {
     assert_eq!(saved["defaultViewMode"], "double");
     assert_eq!(saved["defaultFitMode"], "width");
     assert_eq!(saved["openViewerFullscreen"], true);
+    assert_eq!(saved["keepZoomRotationOnPageTurn"], false);
     assert_eq!(saved["fileAssociation"], false);
     assert_eq!(saved["autoUpdate"], false);
     assert_eq!(saved["futureFlag"], false);
@@ -147,7 +154,7 @@ fn falls_back_to_defaults_when_the_settings_file_is_corrupt() {
 
     fs::write(
         &path,
-        br#"{"theme": "purple","doublePageDirection":"diagonal","defaultViewMode":"grid","defaultFitMode":"stretch","openViewerFullscreen":"yes"}"#,
+        br#"{"theme": "purple","doublePageDirection":"diagonal","defaultViewMode":"grid","defaultFitMode":"stretch","openViewerFullscreen":"yes","keepZoomRotationOnPageTurn":"yes"}"#,
     )
     .unwrap();
     let settings = load_settings_from(&path);
@@ -159,6 +166,7 @@ fn falls_back_to_defaults_when_the_settings_file_is_corrupt() {
     assert_eq!(settings.default_view_mode, ViewerMode::Single);
     assert_eq!(settings.default_fit_mode, ViewerFitMode::Height);
     assert!(!settings.open_viewer_fullscreen);
+    assert!(settings.keep_zoom_rotation_on_page_turn);
     assert!(settings.file_association);
     assert!(settings.auto_update);
 

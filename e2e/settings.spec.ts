@@ -236,10 +236,14 @@ test('설정 화면은 일반·풀기·압축·뷰어 탭으로 나뉘고 열 �
   await expect(page.getByRole('group', { name: '기본 화면 맞춤' })).toBeVisible();
   await expect(page.getByRole('group', { name: '두 장 보기 방향' })).toBeVisible();
   await expect(page.getByRole('group', { name: '전체화면으로 열기' })).toBeVisible();
+  await expect(page.getByRole('group', { name: '확대·회전 유지' })).toBeVisible();
   await expect(page.getByRole('radio', { name: '한 장 보기' })).toBeChecked();
   await expect(page.getByRole('radio', { name: '높이 맞춤' })).toBeChecked();
   await expect(page.getByRole('radio', { name: '왼쪽 → 오른쪽' })).toBeChecked();
   await expect(page.getByRole('checkbox', { name: '뷰어를 전체화면으로 열기' })).not.toBeChecked();
+  await expect(
+    page.getByRole('checkbox', { name: '페이지를 넘길 때 확대·회전 유지' }),
+  ).toBeChecked();
   await noOverflow();
 
   await page.getByRole('button', { name: '뒤로' }).click();
@@ -272,6 +276,9 @@ test('뷰어 기본 설정을 저장하면 다시 켜도 유지되고 다음에 
   await page.getByRole('radio', { name: '두 장 보기' }).click();
   await page.getByRole('radio', { name: '폭 맞춤' }).click();
   await page.getByRole('checkbox', { name: '뷰어를 전체화면으로 열기' }).check();
+  await page
+    .getByRole('checkbox', { name: '페이지를 넘길 때 확대·회전 유지' })
+    .uncheck();
   await page.getByRole('tab', { name: '풀기·압축' }).click();
   await page.getByRole('radio', { name: '조용히 닫기' }).click();
 
@@ -286,6 +293,7 @@ test('뷰어 기본 설정을 저장하면 다시 켜도 유지되고 다음에 
       defaultViewMode: 'double',
       defaultFitMode: 'width',
       openViewerFullscreen: true,
+      keepZoomRotationOnPageTurn: false,
       completionAction: 'close_silently',
     });
 
@@ -296,6 +304,9 @@ test('뷰어 기본 설정을 저장하면 다시 켜도 유지되고 다음에 
   await expect(page.getByRole('radio', { name: '두 장 보기' })).toBeChecked();
   await expect(page.getByRole('radio', { name: '폭 맞춤' })).toBeChecked();
   await expect(page.getByRole('checkbox', { name: '뷰어를 전체화면으로 열기' })).toBeChecked();
+  await expect(
+    page.getByRole('checkbox', { name: '페이지를 넘길 때 확대·회전 유지' }),
+  ).not.toBeChecked();
   await page.getByRole('tab', { name: '풀기·압축' }).click();
   await expect(page.getByRole('radio', { name: '조용히 닫기' })).toBeChecked();
   await page.getByRole('button', { name: '뒤로' }).click();
@@ -321,10 +332,27 @@ test('뷰어 기본 설정을 저장하면 다시 켜도 유지되고 다음에 
   await page.getByRole('radio', { name: '세로 스크롤' }).click();
   await page.getByRole('radio', { name: '높이 맞춤' }).click();
   await page.getByRole('checkbox', { name: '뷰어를 전체화면으로 열기' }).uncheck();
+  await page.getByRole('checkbox', { name: '페이지를 넘길 때 확대·회전 유지' }).check();
   await page.getByRole('button', { name: '뒤로' }).click();
   await page.getByRole('button', { name: '1.jpg' }).dblclick();
   viewer = page.getByRole('region', { name: '내부 뷰어' });
   await expect(viewer).toHaveAttribute('data-fullscreen', 'false');
   await expect(viewer.getByLabel('페이지 위치')).toHaveText('1 / 3');
   await expect(viewer.locator('.viewer-stage')).toHaveAttribute('data-mode', 'vertical');
+});
+
+test('확대·회전 유지 키가 없는 기존 설정도 기본 켜짐으로 읽는다', async ({ page }) => {
+  await setupFake(page, {
+    pick: ARCHIVE_PATH,
+    archives: { [ARCHIVE_PATH]: { entries } },
+  });
+  await page.evaluate(() => {
+    localStorage.setItem('doleun-zip.settings', JSON.stringify({ theme: 'light' }));
+  });
+  await page.reload();
+  await openSettingsFromMenu(page);
+  await page.getByRole('tab', { name: '뷰어' }).click();
+  await expect(
+    page.getByRole('checkbox', { name: '페이지를 넘길 때 확대·회전 유지' }),
+  ).toBeChecked();
 });

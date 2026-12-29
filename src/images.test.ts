@@ -41,6 +41,7 @@ describe('settings normalization', () => {
         theme: 'purple',
         completionAction: 'explode',
         doublePageDirection: 'diagonal',
+        keepZoomRotationOnPageTurn: 'yes',
       }),
     ).toEqual(DEFAULT_SETTINGS);
   });
@@ -64,6 +65,7 @@ describe('settings normalization', () => {
       openViewerFullscreen: true,
       fileAssociation: true,
       autoUpdate: true,
+      keepZoomRotationOnPageTurn: true,
     });
     expect(normalizeSettings({ theme: 'dark', completionAction: 'open_folder' })).toEqual({
       theme: 'dark',
@@ -74,6 +76,7 @@ describe('settings normalization', () => {
       openViewerFullscreen: false,
       fileAssociation: true,
       autoUpdate: true,
+      keepZoomRotationOnPageTurn: true,
     });
     expect(
       normalizeSettings({
@@ -90,7 +93,12 @@ describe('settings normalization', () => {
       ...DEFAULT_SETTINGS,
       autoUpdate: false,
     });
+    expect(normalizeSettings({ keepZoomRotationOnPageTurn: false })).toEqual({
+      ...DEFAULT_SETTINGS,
+      keepZoomRotationOnPageTurn: false,
+    });
     expect(DEFAULT_SETTINGS.autoUpdate).toBe(true);
+    expect(DEFAULT_SETTINGS.keepZoomRotationOnPageTurn).toBe(true);
     expect(DEFAULT_SETTINGS.defaultViewMode).toBe('single');
     expect(DEFAULT_SETTINGS.defaultFitMode).toBe('height');
     expect(DEFAULT_SETTINGS.openViewerFullscreen).toBe(false);

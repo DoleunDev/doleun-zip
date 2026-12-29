@@ -106,6 +106,7 @@ export interface AppSettings {
   defaultViewMode: ViewerMode;
   defaultFitMode: ViewerFitMode;
   openViewerFullscreen: boolean;
+  keepZoomRotationOnPageTurn: boolean;
   fileAssociation: boolean;
   autoUpdate: boolean;
 }
