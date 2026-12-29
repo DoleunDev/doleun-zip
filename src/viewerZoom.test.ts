@@ -84,14 +84,22 @@ describe('viewer zoom calculations', () => {
     expect(next.panX).toBeCloseTo(150, 6);
     expect(next.panY).toBeCloseTo(-75, 6);
 
-    const atLeftEdge = zoomAt(
+    const atEdge = zoomAt(
       { zoom: 200, panX: 1000, panY: 0 },
       100,
       { x: 0, y: 0 },
       content,
       viewport,
     );
-    expect(atLeftEdge).toEqual({ zoom: 100, panX: 0, panY: 0 });
+    expect(atEdge).toEqual({ zoom: 100, panX: 100, panY: 0 });
+  });
+
+  it('keeps the anchored point when zooming out to 100% or below', () => {
+    const start = { zoom: 100, panX: 0, panY: 0 };
+    const point = { x: 60, y: 40 };
+    const zoomedOut = zoomAt(start, 75, point, content, viewport);
+    expect(zoomedOut).toEqual({ zoom: 75, panX: 15, panY: 10 });
+    expect(zoomAt(zoomedOut, 100, point, content, viewport)).toEqual(start);
   });
 
   it('clamps pointer zoom pan when the anchored point would leave the image bounds', () => {

@@ -96,6 +96,27 @@ test('한 장 보기에서 Ctrl+휠이 포인터 아래 지점을 유지하며 2
   await page.mouse.wheel(0, -100);
   await page.keyboard.up('Control');
   await expect(frame).toHaveAttribute('data-zoom', '100');
+
+  await page.keyboard.press('0');
+  const beforeZoomOut = await rectOf(image);
+  await page.mouse.move(pointerX, pointerY);
+  await page.keyboard.down('Control');
+  await page.mouse.wheel(0, 100);
+  await page.keyboard.up('Control');
+  await expect(frame).toHaveAttribute('data-zoom', '75');
+  const afterZoomOut = await rectOf(image);
+  expect(
+    Math.abs(
+      (pointerX - afterZoomOut.x) / afterZoomOut.width -
+        (pointerX - beforeZoomOut.x) / beforeZoomOut.width,
+    ),
+  ).toBeLessThan(0.03);
+  expect(
+    Math.abs(
+      (pointerY - afterZoomOut.y) / afterZoomOut.height -
+        (pointerY - beforeZoomOut.y) / beforeZoomOut.height,
+    ),
+  ).toBeLessThan(0.03);
 });
 
 test('키보드 +·-·0과 두 번 클릭이 같은 확대 규칙으로 동작하고 페이지를 넘기면 맞춤으로 돌아간다', async ({
@@ -138,6 +159,10 @@ test('키보드 +·-·0과 두 번 클릭이 같은 확대 규칙으로 동작�
   await page.keyboard.press('ArrowRight');
   await expect(viewer.getByLabel('페이지 위치')).toHaveText('2 / 4');
   await expect(frame).toHaveAttribute('data-zoom', '100');
+  await page.mouse.dblclick(frameBox.x + frameBox.width / 2, frameBox.y + frameBox.height / 2);
+  await expect(frame).toHaveAttribute('data-zoom', '150');
+  await page.keyboard.press('0');
+  await expect(frame).toHaveAttribute('data-zoom', '100');
 
   await page.mouse.move(frameBox.x + frameBox.width / 2, frameBox.y + frameBox.height / 2);
   await page.keyboard.down('Control');
@@ -147,6 +172,33 @@ test('키보드 +·-·0과 두 번 클릭이 같은 확대 규칙으로 동작�
   await page.keyboard.press('ArrowRight');
   await expect(viewer.getByLabel('페이지 위치')).toHaveText('3 / 4');
   await expect(frame).toHaveAttribute('data-zoom', '100');
+});
+
+test('뷰어를 닫았다가 다시 열면 확대 상태와 직전 확대 비율이 초기화된다', async ({ page }) => {
+  await setupFake(page);
+  let viewer = await openViewer(page);
+  await page.waitForTimeout(200);
+  const frame = viewer.locator('.viewer-frame');
+  const frameBox = await rectOf(frame);
+  const centerX = frameBox.x + frameBox.width / 2;
+  const centerY = frameBox.y + frameBox.height / 2;
+
+  await page.mouse.dblclick(centerX, centerY);
+  await expect(frame).toHaveAttribute('data-zoom', '200');
+  await page.keyboard.press('Escape');
+  await expect(viewer).toHaveCount(0);
+
+  await page.getByRole('button', { name: '1.png', exact: true }).dblclick();
+  viewer = page.getByRole('region', { name: '내부 뷰어' });
+  await expect(viewer).toBeVisible();
+  await expect(viewer.locator('.viewer-frame')).toHaveAttribute('data-zoom', '100');
+  await page.waitForTimeout(200);
+  const reopenedFrame = await rectOf(viewer.locator('.viewer-frame'));
+  await page.mouse.dblclick(
+    reopenedFrame.x + reopenedFrame.width / 2,
+    reopenedFrame.y + reopenedFrame.height / 2,
+  );
+  await expect(viewer.locator('.viewer-frame')).toHaveAttribute('data-zoom', '200');
 });
 
 test('확대 상태에서는 끌기·일반 휠·Shift+휠로 이동하고 화면 밖으로 완전히 나가지 않는다', async ({

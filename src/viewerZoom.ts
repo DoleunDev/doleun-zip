@@ -38,16 +38,40 @@ export function doubleClickZoom(zoom: number, lastZoom: number): number {
   return lastZoom > DEFAULT_ZOOM ? clampZoom(lastZoom) : DOUBLE_CLICK_ZOOM;
 }
 
+function panBounds(
+  content: Size,
+  viewport: Size,
+  zoom: number,
+): { maxX: number; maxY: number } {
+  const scale = zoom / 100;
+  return {
+    maxX: Math.abs(content.width * scale - viewport.width) / 2,
+    maxY: Math.abs(content.height * scale - viewport.height) / 2,
+  };
+}
+
 export function panLimits(
   content: Size,
   viewport: Size,
   zoom: number,
 ): { maxX: number; maxY: number } {
   if (zoom <= DEFAULT_ZOOM) return { maxX: 0, maxY: 0 };
-  const scale = zoom / 100;
+  return panBounds(content, viewport, zoom);
+}
+
+function clampToBounds(
+  panX: number,
+  panY: number,
+  content: Size,
+  viewport: Size,
+  zoom: number,
+): { panX: number; panY: number } {
+  const { maxX, maxY } = panBounds(content, viewport, zoom);
+  const clampedX = Math.min(maxX, Math.max(-maxX, panX));
+  const clampedY = Math.min(maxY, Math.max(-maxY, panY));
   return {
-    maxX: Math.abs(content.width * scale - viewport.width) / 2,
-    maxY: Math.abs(content.height * scale - viewport.height) / 2,
+    panX: clampedX === 0 ? 0 : clampedX,
+    panY: clampedY === 0 ? 0 : clampedY,
   };
 }
 
@@ -58,13 +82,19 @@ export function clampPan(
   viewport: Size,
   zoom: number,
 ): { panX: number; panY: number } {
-  const { maxX, maxY } = panLimits(content, viewport, zoom);
-  const clampedX = Math.min(maxX, Math.max(-maxX, panX));
-  const clampedY = Math.min(maxY, Math.max(-maxY, panY));
-  return {
-    panX: clampedX === 0 ? 0 : clampedX,
-    panY: clampedY === 0 ? 0 : clampedY,
-  };
+  if (zoom <= DEFAULT_ZOOM) return { panX: 0, panY: 0 };
+  return clampToBounds(panX, panY, content, viewport, zoom);
+}
+
+/** 포인터 아래 지점을 유지하도록 계산한 이동값이 이미지 범위를 벗어나지 않게 다시 맞춘다. */
+export function clampZoomPan(
+  panX: number,
+  panY: number,
+  content: Size,
+  viewport: Size,
+  zoom: number,
+): { panX: number; panY: number } {
+  return clampToBounds(panX, panY, content, viewport, zoom);
 }
 
 /** 포인터가 기준점(콘텐츠 변환 중심)에서 떨어진 화면 좌표를 유지하며 확대·축소한다. */
@@ -79,6 +109,6 @@ export function zoomAt(
   const ratio = zoom / view.zoom;
   const rawPanX = pointer.x - (pointer.x - view.panX) * ratio;
   const rawPanY = pointer.y - (pointer.y - view.panY) * ratio;
-  const pan = clampPan(rawPanX, rawPanY, content, viewport, zoom);
+  const pan = clampZoomPan(rawPanX, rawPanY, content, viewport, zoom);
   return { zoom, panX: pan.panX, panY: pan.panY };
 }

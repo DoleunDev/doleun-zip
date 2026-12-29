@@ -171,6 +171,27 @@ test('입력칸에서 Esc는 입력칸만 닫고 바깥 클릭도 닫으며 뷰�
   await expect(viewer.getByLabel('페이지 위치')).toHaveText('5 / 12');
 });
 
+test('하단 페이지 버튼은 키보드 초점에서 기존 focus-visible 윤곽선을 보여 준다', async ({
+  page,
+}) => {
+  await setupFake(page);
+  const viewer = await openViewer(page);
+  const button = viewer.getByRole('button', { name: '페이지 위치' });
+  for (let step = 0; step < 12; step += 1) {
+    if (await button.evaluate((element) => element === document.activeElement)) break;
+    await page.keyboard.press('Tab');
+  }
+  await expect.poll(() =>
+    button.evaluate((element) => element === document.activeElement),
+  ).toBe(true);
+  const outline = await button.evaluate((element) => {
+    const style = getComputedStyle(element);
+    return { style: style.outlineStyle, width: style.outlineWidth };
+  });
+  expect(outline.style).toBe('solid');
+  expect(outline.width).toBe('2px');
+});
+
 test('메뉴·대화상자가 열려 있거나 입력 요소에 초점이 있을 때 G를 무시하고 기존 단축키는 유지한다', async ({
   page,
 }) => {

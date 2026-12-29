@@ -20,9 +20,11 @@ import { viewerFolderLabel } from './format';
 import { imageMimeType } from './images';
 import { parsePageInput } from './viewerNavigation';
 import {
+  DEFAULT_ZOOM,
   DOUBLE_CLICK_ZOOM,
   clampPan,
   clampZoom,
+  clampZoomPan,
   doubleClickZoom,
   fitZoom,
   stepZoom,
@@ -35,7 +37,11 @@ import {
   prefetchIndices,
   viewerCacheKey,
 } from './viewerCache';
-import { createWheelPager, normalizeWheelDelta } from './wheelPager';
+import {
+  WHEEL_THRESHOLD,
+  createWheelPager,
+  normalizeWheelDelta,
+} from './wheelPager';
 
 export interface ViewerImage {
   path: string;
@@ -280,8 +286,9 @@ function isEditableTarget(target: EventTarget | null): boolean {
 
 function hasOpenDialog(): boolean {
   return (
-    document.querySelector('[role="dialog"], [role="alertdialog"], [aria-modal="true"]') !==
-    null
+    document.querySelector(
+      '[role="dialog"], [role="alertdialog"], [aria-modal="true"], .dialog-backdrop',
+    ) !== null
   );
 }
 
@@ -308,6 +315,7 @@ export function Viewer({
   const zoomStateRef = useRef(zoomState);
   zoomStateRef.current = zoomState;
   const lastZoomRef = useRef(DOUBLE_CLICK_ZOOM);
+  const zoomWheelAccumulatorRef = useRef(0);
   const dragRef = useRef<{
     pointerId: number;
     startX: number;
@@ -427,7 +435,8 @@ export function Viewer({
 
   function applyZoomState(next: ZoomState) {
     zoomStateRef.current = next;
-    if (next.zoom > 100) lastZoomRef.current = next.zoom;
+    zoomWheelAccumulatorRef.current = 0;
+    if (next.zoom > DEFAULT_ZOOM) lastZoomRef.current = next.zoom;
     setZoomState(next);
   }
 
@@ -441,8 +450,8 @@ export function Viewer({
       const zoom = clampZoom(nextZoom);
       applyZoomState({
         zoom,
-        panX: zoom <= 100 ? 0 : currentState.panX,
-        panY: zoom <= 100 ? 0 : currentState.panY,
+        panX: zoom <= DEFAULT_ZOOM ? 0 : currentState.panX,
+        panY: zoom <= DEFAULT_ZOOM ? 0 : currentState.panY,
       });
       return;
     }
@@ -459,7 +468,7 @@ export function Viewer({
 
   function panView(panX: number, panY: number) {
     const currentState = zoomStateRef.current;
-    if (currentState.zoom <= 100) return;
+    if (currentState.zoom <= DEFAULT_ZOOM) return;
     const geometry = measureZoomGeometry();
     if (!geometry) return;
     const pan = clampPan(
@@ -476,10 +485,36 @@ export function Viewer({
     });
   }
 
+  function revalidateZoomBounds() {
+    const currentState = zoomStateRef.current;
+    if (
+      currentState.zoom === DEFAULT_ZOOM &&
+      currentState.panX === 0 &&
+      currentState.panY === 0
+    ) {
+      return;
+    }
+    const geometry = measureZoomGeometry();
+    if (!geometry) return;
+    const pan = clampZoomPan(
+      currentState.panX,
+      currentState.panY,
+      geometry.content,
+      geometry.viewport,
+      currentState.zoom,
+    );
+    if (pan.panX === currentState.panX && pan.panY === currentState.panY) return;
+    applyZoomState({
+      zoom: currentState.zoom,
+      panX: pan.panX,
+      panY: pan.panY,
+    });
+  }
+
   function handleFramePointerDown(event: ReactPointerEvent<HTMLDivElement>) {
     if (mode === 'vertical' || event.button !== 0) return;
     const currentState = zoomStateRef.current;
-    if (currentState.zoom <= 100) return;
+    if (currentState.zoom <= DEFAULT_ZOOM) return;
     const geometry = measureZoomGeometry();
     if (!geometry) return;
     dragRef.current = {
@@ -561,10 +596,7 @@ export function Viewer({
     previousIndexRef.current = index;
     dragRef.current = null;
     setDragging(false);
-    lastZoomRef.current = DOUBLE_CLICK_ZOOM;
-    const fitted = fitZoom();
-    zoomStateRef.current = fitted;
-    setZoomState(fitted);
+    applyZoomState(fitZoom());
   }, [index]);
 
   useEffect(() => {
@@ -732,9 +764,18 @@ export function Viewer({
           event.deltaY !== 0
             ? normalizeWheelDelta(event.deltaY, event.deltaMode)
             : normalizeWheelDelta(event.deltaX, event.deltaMode);
-        if (delta === 0) return;
+        if (!Number.isFinite(delta) || delta === 0) return;
         event.preventDefault();
-        const direction = delta < 0 ? 1 : -1;
+        if (
+          zoomWheelAccumulatorRef.current !== 0 &&
+          Math.sign(zoomWheelAccumulatorRef.current) !== Math.sign(delta)
+        ) {
+          zoomWheelAccumulatorRef.current = 0;
+        }
+        zoomWheelAccumulatorRef.current += delta;
+        if (Math.abs(zoomWheelAccumulatorRef.current) < WHEEL_THRESHOLD) return;
+        const direction = zoomWheelAccumulatorRef.current < 0 ? 1 : -1;
+        zoomWheelAccumulatorRef.current = 0;
         applyZoom(stepZoom(zoomStateRef.current.zoom, direction), {
           clientX: event.clientX,
           clientY: event.clientY,
@@ -742,7 +783,7 @@ export function Viewer({
         return;
       }
       const currentState = zoomStateRef.current;
-      if (currentState.zoom > 100) {
+      if (currentState.zoom > DEFAULT_ZOOM) {
         if (event.deltaY === 0 && event.deltaX === 0) return;
         event.preventDefault();
         const deltaY = normalizeWheelDelta(event.deltaY, event.deltaMode);
@@ -819,7 +860,7 @@ export function Viewer({
       const plainKey = !event.ctrlKey && !event.altKey && !event.metaKey && !event.shiftKey;
       const overlayOpen = menuOpen || hasOpenDialog();
       if (
-        event.key.toLowerCase() === 'g' &&
+        (event.key.toLowerCase() === 'g' || event.code === 'KeyG') &&
         !event.ctrlKey &&
         !event.altKey &&
         !event.metaKey &&
@@ -843,9 +884,7 @@ export function Viewer({
         }
         if (event.key === '0') {
           event.preventDefault();
-          const fitted = fitZoom();
-          zoomStateRef.current = fitted;
-          setZoomState(fitted);
+          applyZoomState(fitZoom());
           return;
         }
       }
@@ -1012,7 +1051,7 @@ export function Viewer({
   const folderLabel = statusImage ? viewerFolderLabel(statusImage.path) : '루트';
   const fileName = statusImage?.name ?? '';
   const zoomStyle: CSSProperties | undefined =
-    zoomState.zoom === 100 && zoomState.panX === 0 && zoomState.panY === 0
+    zoomState.zoom === DEFAULT_ZOOM && zoomState.panX === 0 && zoomState.panY === 0
       ? undefined
       : {
           transform: `translate(${zoomState.panX}px, ${zoomState.panY}px) scale(${
@@ -1077,7 +1116,7 @@ export function Viewer({
             ref={frameRef}
             className="viewer-frame"
             data-zoom={zoomState.zoom}
-            data-zoomed={zoomState.zoom > 100 ? 'true' : 'false'}
+            data-zoomed={zoomState.zoom > DEFAULT_ZOOM ? 'true' : 'false'}
             data-dragging={dragging ? 'true' : 'false'}
             onPointerDown={handleFramePointerDown}
             onPointerMove={handleFramePointerMove}
@@ -1104,6 +1143,7 @@ export function Viewer({
                       fitMode={fitMode}
                       viewed
                       vertical={false}
+                      onMediaReady={revalidateZoomBounds}
                     />
                   </div>
                 ))}
@@ -1119,6 +1159,7 @@ export function Viewer({
                 viewed
                 vertical={false}
                 imageStyle={zoomStyle}
+                onMediaReady={revalidateZoomBounds}
               />
             ) : null}
           </div>
@@ -1138,6 +1179,8 @@ export function Viewer({
         <form
           ref={goFormRef}
           className="viewer-go"
+          role="dialog"
+          aria-label="쪽 번호로 이동"
           onSubmit={(event) => {
             event.preventDefault();
             submitGo();
