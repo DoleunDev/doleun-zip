@@ -18,6 +18,7 @@ use crate::workers::{self, RunStatus, WorkerAction, WorkerObserver, CHUNK_SIZE};
 
 const LARGE_FILE_THRESHOLD: u64 = 8 * 1024 * 1024;
 const COMPRESSION_BLOCK_SIZE: u64 = 4 * 1024 * 1024;
+const ZIP_COMPRESSION_LEVEL: u32 = 9;
 const MIN_SPLIT_BYTES: u64 = 1024 * 1024;
 const MAX_SPLIT_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 
@@ -774,7 +775,7 @@ fn compress_entry(
     let path = entry.fs_path.as_deref().ok_or_else(AppError::io_error)?;
     let mut reader = File::open(path).map_err(|_| AppError::io_error())?;
     let sink = SpoolSink::new(spool_path);
-    let mut encoder = DeflateEncoder::new(sink, Compression::default());
+    let mut encoder = DeflateEncoder::new(sink, Compression::new(ZIP_COMPRESSION_LEVEL));
     let mut hasher = crc32fast::Hasher::new();
     let mut total = 0u64;
     loop {
@@ -883,7 +884,7 @@ fn sync_flush_block(compressor: &mut Compress, out: &mut Vec<u8>) -> Result<(), 
 
 /// 스트림 마지막에 붙일 빈 최종 Deflate 블록.
 fn final_empty_block() -> Result<Vec<u8>, AppError> {
-    let mut compressor = Compress::new(Compression::default(), false);
+    let mut compressor = Compress::new(Compression::new(ZIP_COMPRESSION_LEVEL), false);
     let mut out = Vec::with_capacity(16);
     let mut reserve = 16usize;
     loop {
@@ -917,7 +918,7 @@ fn compress_block(
     reader
         .seek(SeekFrom::Start(block.offset))
         .map_err(|_| AppError::io_error())?;
-    let mut compressor = Compress::new(Compression::default(), false);
+    let mut compressor = Compress::new(Compression::new(ZIP_COMPRESSION_LEVEL), false);
     let mut out =
         Vec::with_capacity(block.len as usize + (block.len as usize / 16) + COMPRESS_OUTPUT_SPARE);
     let mut hasher = crc32fast::Hasher::new();

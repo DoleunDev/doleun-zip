@@ -1,5 +1,5 @@
 use std::fs;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard};
@@ -187,6 +187,59 @@ fn pattern_bytes(size: usize, seed: u64) -> Vec<u8> {
         }
     }
     bytes
+}
+
+fn deflate_stream_size(data: &[u8], level: u32) -> usize {
+    let mut encoder =
+        flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::new(level));
+    encoder.write_all(data).unwrap();
+    encoder.finish().unwrap().len()
+}
+
+/// 8MB 이상 항목이 4MB 블록을 각각 독립 압축하고 Sync로 닫은 뒤 빈 최종 블록을 붙이는 크기.
+fn blockwise_deflate_size(data: &[u8], level: u32, block_size: usize) -> usize {
+    let mut total = 2; // 마지막 빈 최종 Deflate 블록
+    for block in data.chunks(block_size) {
+        let mut compressor = flate2::Compress::new(flate2::Compression::new(level), false);
+        let mut out = Vec::with_capacity(block.len() + block.len() / 16 + 256 * 1024);
+        let mut consumed = 0usize;
+        while consumed < block.len() {
+            if out.capacity() - out.len() < 64 * 1024 {
+                out.reserve(64 * 1024);
+            }
+            let before_in = compressor.total_in();
+            let before_out = compressor.total_out();
+            compressor
+                .compress_vec(&block[consumed..], &mut out, flate2::FlushCompress::None)
+                .unwrap();
+            let advanced_in = (compressor.total_in() - before_in) as usize;
+            let advanced_out = compressor.total_out() - before_out;
+            consumed += advanced_in;
+            assert!(advanced_in > 0 || advanced_out > 0);
+        }
+        loop {
+            if out.capacity() - out.len() < 256 * 1024 {
+                out.reserve(256 * 1024);
+            }
+            let spare = out.capacity() - out.len();
+            let before_out = compressor.total_out();
+            compressor
+                .compress_vec(&[], &mut out, flate2::FlushCompress::Sync)
+                .unwrap();
+            if ((compressor.total_out() - before_out) as usize) < spare {
+                break;
+            }
+        }
+        total += out.len();
+    }
+    total
+}
+
+fn created_entry_compressed_size(path: &Path, name: &str) -> u64 {
+    let file = fs::File::open(path).unwrap();
+    let mut archive = zip::ZipArchive::new(file).unwrap();
+    let size = archive.by_name(name).unwrap().compressed_size();
+    size
 }
 
 #[test]
@@ -663,6 +716,91 @@ fn creates_and_extracts_a_single_large_file_as_one_stream() {
         extract_archive(&extract_request(&output, &dest, None), &cancel, |_| {}).unwrap();
     assert_eq!(extracted.status, ExtractStatus::Completed);
     assert_eq!(fs::read(dest.join("movie.bin")).unwrap(), data);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// zlib-rs에서 레벨 9가 레벨 6보다 확실히 작게 나오는 반복 구간을 앞에 둔 입력.
+/// 나머지는 빠르게 압축되는 무작위 바이트라 테스트가 오래 걸리지 않는다.
+fn level_test_bytes(size: usize, seed: u64) -> Vec<u8> {
+    let mut state = seed | 1;
+    let mut bytes = Vec::with_capacity(size);
+    let repetitive = size.min(256 * 1024);
+    for index in 0..size {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        if index < repetitive && index % 8 != 0 {
+            bytes.push(b'a' + ((state >> 8) as u8 % 2));
+        } else {
+            bytes.push((state >> 16) as u8);
+        }
+    }
+    bytes
+}
+
+#[test]
+fn small_entry_stream_uses_compression_level_9_and_is_smaller_than_level_6() {
+    let dir = temp_dir("level-small");
+    let source = dir.join("data.bin");
+    let data = level_test_bytes(1024 * 1024, 0x1357);
+    write_file(&source, &data);
+    let output = dir.join("data.zip");
+    let cancel = AtomicBool::new(false);
+
+    let result = create_zip_with_conflict(
+        &request("job-level-small", &output, &[&source], None),
+        &cancel,
+        |_| {},
+        |_| panic!("no conflict expected"),
+    )
+    .unwrap();
+    assert_eq!(result.status, CreateStatus::Completed);
+    assert_standard_zip_entry(&output, "data.bin", &data);
+
+    let compressed = created_entry_compressed_size(&output, "data.bin");
+    let level_6 = deflate_stream_size(&data, 6) as u64;
+    let level_9 = deflate_stream_size(&data, 9) as u64;
+    assert!(
+        level_9 < level_6,
+        "test data must compress better at level 9"
+    );
+    assert_eq!(compressed, level_9);
+    assert!(compressed < level_6);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn large_entry_blocks_use_compression_level_9_and_are_smaller_than_level_6() {
+    let _guard = lock_large_file_tests();
+    let dir = temp_dir("level-large");
+    let folder = dir.join("bundle");
+    let data = level_test_bytes(8 * 1024 * 1024 + 45_679, 0x2468);
+    write_file(&folder.join("big.bin"), &data);
+    let output = dir.join("bundle.zip");
+    let cancel = AtomicBool::new(false);
+
+    let result = create_zip_with_conflict(
+        &request("job-level-large", &output, &[&folder], None),
+        &cancel,
+        |_| {},
+        |_| panic!("no conflict expected"),
+    )
+    .unwrap();
+    assert_eq!(result.status, CreateStatus::Completed);
+    assert_standard_zip_entry(&output, "bundle/big.bin", &data);
+
+    let block_size = 4 * 1024 * 1024;
+    let compressed = created_entry_compressed_size(&output, "bundle/big.bin");
+    let level_6 = blockwise_deflate_size(&data, 6, block_size) as u64;
+    let level_9 = blockwise_deflate_size(&data, 9, block_size) as u64;
+    assert!(
+        level_9 < level_6,
+        "test data must compress better at level 9"
+    );
+    assert_eq!(compressed, level_9);
+    assert!(compressed < level_6);
 
     let _ = fs::remove_dir_all(&dir);
 }
