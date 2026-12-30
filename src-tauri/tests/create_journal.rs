@@ -2,6 +2,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use doleun_zip_lib::archive::read_entry;
 use doleun_zip_lib::conflict::{ConflictAction, ConflictPrompt, ConflictResolution};
 use doleun_zip_lib::create::{
     create_zip_with_conflict_and_journal, CreateStatus, CreateZipRequest,
@@ -9,6 +10,7 @@ use doleun_zip_lib::create::{
 use doleun_zip_lib::create_journal::{
     cleanup_interrupted_creates, create_journal_file, CreateJournal,
 };
+use doleun_zip_lib::error::ErrorCode;
 
 fn temp_dir(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!(
@@ -85,6 +87,49 @@ fn journal_job(journal_file: &Path, job_id: &str) -> Option<serde_json::Value> {
         .cloned()
 }
 
+fn journal_temp_file(journal_file: &Path) -> PathBuf {
+    journal_file.with_extension("json.tmp")
+}
+
+fn file_names(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(dir)
+        .unwrap()
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+fn temp_files(dir: &Path) -> Vec<PathBuf> {
+    let mut paths: Vec<PathBuf> = fs::read_dir(dir)
+        .unwrap()
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.contains("partial"))
+        })
+        .collect();
+    paths.sort();
+    paths
+}
+
+#[cfg(windows)]
+fn lock_without_delete_sharing(path: &Path) -> fs::File {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    const FILE_SHARE_READ: u32 = 0x1;
+    const FILE_SHARE_WRITE: u32 = 0x2;
+    fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .open(path)
+        .unwrap()
+}
+
 #[test]
 fn missing_or_corrupt_journal_does_not_fail_startup() {
     let app_data = temp_dir("cleanup-corrupt");
@@ -159,6 +204,7 @@ fn removes_journal_entry_when_compression_is_cancelled() {
     let source = output_dir.join("large.bin");
     write_file(&source, &pattern_bytes(2 * 1024 * 1024 + 17, 0x2345));
     let output = output_dir.join("archive.zip");
+    write_file(&output, b"old archive");
     let journal_file = create_journal_file(&app_data);
     let cancel = AtomicBool::new(false);
     let mut saw_job = false;
@@ -177,7 +223,15 @@ fn removes_journal_entry_when_compression_is_cancelled() {
 
     assert_eq!(result.status, CreateStatus::Cancelled);
     assert!(saw_job, "journal entry was not recorded before cancel");
+    assert_eq!(fs::read(&output).unwrap(), b"old archive");
+    assert!(no_hidden_or_system_attribute(&output));
+    assert!(temp_files(&output_dir).is_empty());
+    assert_eq!(
+        file_names(&output_dir),
+        vec!["archive.zip".to_string(), "large.bin".to_string()]
+    );
     assert!(!journal_has_job(&journal_file, "job-cancel"));
+    assert!(!journal_temp_file(&journal_file).exists());
 
     let _ = fs::remove_dir_all(&app_data);
     let _ = fs::remove_dir_all(&output_dir);
@@ -190,6 +244,7 @@ fn removes_journal_entry_when_compression_fails() {
     let source = output_dir.join("large.bin");
     write_file(&source, &pattern_bytes(2 * 1024 * 1024 + 17, 0x3456));
     let output = output_dir.join("archive.zip");
+    write_file(&output, b"old archive");
     let journal_file = create_journal_file(&app_data);
     let cancel = AtomicBool::new(false);
     let mut saw_job = false;
@@ -212,7 +267,12 @@ fn removes_journal_entry_when_compression_fails() {
 
     assert_eq!(result.status, CreateStatus::Failed);
     assert!(saw_job, "journal entry was not recorded before failure");
+    assert_eq!(fs::read(&output).unwrap(), b"old archive");
+    assert!(no_hidden_or_system_attribute(&output));
+    assert!(temp_files(&output_dir).is_empty());
+    assert_eq!(file_names(&output_dir), vec!["archive.zip".to_string()]);
     assert!(!journal_has_job(&journal_file, "job-failed"));
+    assert!(!journal_temp_file(&journal_file).exists());
 
     let _ = fs::remove_dir_all(&app_data);
     let _ = fs::remove_dir_all(&output_dir);
@@ -333,6 +393,217 @@ fn restores_missing_backup_and_deletes_backup_when_final_exists() {
 
     let _ = fs::remove_dir_all(&app_data);
     let _ = fs::remove_dir_all(&output_dir);
+}
+
+#[cfg(windows)]
+#[test]
+fn locked_final_output_failure_keeps_original_and_clears_journal() {
+    let app_data = temp_dir("locked-single");
+    let output_dir = temp_dir("locked-single-output");
+    let source = output_dir.join("data.bin");
+    write_file(&source, &pattern_bytes(512 * 1024 + 3, 0x7171));
+    let output = output_dir.join("archive.zip");
+    let original = b"old archive bytes";
+    write_file(&output, original);
+    let journal_file = create_journal_file(&app_data);
+    let cancel = AtomicBool::new(false);
+    let lock = lock_without_delete_sharing(&output);
+
+    let error = create_zip_with_conflict_and_journal(
+        &request("job-locked-single", &output, &[&source]),
+        &cancel,
+        |_| {},
+        override_conflict,
+        Some(&journal_file),
+    )
+    .unwrap_err();
+    drop(lock);
+
+    assert_eq!(error.code, ErrorCode::IoError);
+    assert_eq!(error.message, "압축 파일을 저장할 수 없습니다.");
+    assert_eq!(fs::read(&output).unwrap(), original);
+    assert!(no_hidden_or_system_attribute(&output));
+    assert!(temp_files(&output_dir).is_empty());
+    assert_eq!(
+        file_names(&output_dir),
+        vec!["archive.zip".to_string(), "data.bin".to_string()]
+    );
+    assert!(!journal_has_job(&journal_file, "job-locked-single"));
+    assert!(!journal_temp_file(&journal_file).exists());
+
+    let _ = fs::remove_dir_all(&app_data);
+    let _ = fs::remove_dir_all(&output_dir);
+}
+
+#[cfg(windows)]
+#[test]
+fn split_rollback_restores_originals_and_clears_journal() {
+    let app_data = temp_dir("locked-split");
+    let output_dir = temp_dir("locked-split-output");
+    let source = output_dir.join("data.bin");
+    write_file(&source, &pattern_bytes(1536 * 1024 + 11, 0x8282));
+    let output = output_dir.join("bundle.zip");
+    let z01 = output_dir.join("bundle.z01");
+    let z02 = output_dir.join("bundle.z02");
+    write_file(&output, b"old-zip");
+    write_file(&z01, b"old-z01");
+    write_file(&z02, b"old-z02");
+    let journal_file = create_journal_file(&app_data);
+    let cancel = AtomicBool::new(false);
+    let lock = lock_without_delete_sharing(&output);
+    let mut request = request("job-locked-split", &output, &[&source]);
+    request.split_size_bytes = Some(1024 * 1024);
+
+    let error = create_zip_with_conflict_and_journal(
+        &request,
+        &cancel,
+        |_| {},
+        override_conflict,
+        Some(&journal_file),
+    )
+    .unwrap_err();
+    drop(lock);
+
+    assert_eq!(error.code, ErrorCode::IoError);
+    assert_eq!(error.message, "압축 파일을 저장할 수 없습니다.");
+    assert_eq!(fs::read(&output).unwrap(), b"old-zip");
+    assert_eq!(fs::read(&z01).unwrap(), b"old-z01");
+    assert_eq!(fs::read(&z02).unwrap(), b"old-z02");
+    for path in [&output, &z01, &z02] {
+        assert!(
+            no_hidden_or_system_attribute(path),
+            "original file must keep normal attributes: {}",
+            path.display()
+        );
+    }
+    assert!(temp_files(&output_dir).is_empty());
+    let mut names: Vec<String> = fs::read_dir(&output_dir)
+        .unwrap()
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    assert_eq!(
+        names,
+        vec![
+            "bundle.z01".to_string(),
+            "bundle.z02".to_string(),
+            "bundle.zip".to_string(),
+            "data.bin".to_string(),
+        ]
+    );
+    assert!(!journal_has_job(&journal_file, "job-locked-split"));
+    assert!(!journal_temp_file(&journal_file).exists());
+
+    let _ = fs::remove_dir_all(&app_data);
+    let _ = fs::remove_dir_all(&output_dir);
+}
+
+#[test]
+fn split_finalize_folder_conflict_removes_temps_and_clears_journal() {
+    let app_data = temp_dir("folder-conflict");
+    let output_dir = temp_dir("folder-conflict-output");
+    let source = output_dir.join("data.bin");
+    write_file(&source, &pattern_bytes(1536 * 1024 + 11, 0x9393));
+    let output = output_dir.join("bundle.zip");
+    write_file(&output, b"old-zip");
+    let journal_file = create_journal_file(&app_data);
+    let cancel = AtomicBool::new(false);
+    let mut created_dir = false;
+    let mut request = request("job-folder-conflict", &output, &[&source]);
+    request.split_size_bytes = Some(1024 * 1024);
+
+    let error = create_zip_with_conflict_and_journal(
+        &request,
+        &cancel,
+        |_| {
+            if !created_dir {
+                created_dir = true;
+                fs::create_dir_all(output_dir.join("bundle.z01")).unwrap();
+            }
+        },
+        override_conflict,
+        Some(&journal_file),
+    )
+    .unwrap_err();
+
+    assert_eq!(error.code, ErrorCode::NameConflict);
+    assert_eq!(fs::read(&output).unwrap(), b"old-zip");
+    assert!(no_hidden_or_system_attribute(&output));
+    assert!(temp_files(&output_dir).is_empty());
+    assert!(output_dir.join("bundle.z01").is_dir());
+    let mut names: Vec<String> = fs::read_dir(&output_dir)
+        .unwrap()
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    assert_eq!(
+        names,
+        vec![
+            "bundle.z01".to_string(),
+            "bundle.zip".to_string(),
+            "data.bin".to_string(),
+        ]
+    );
+    assert!(!journal_has_job(&journal_file, "job-folder-conflict"));
+    assert!(!journal_temp_file(&journal_file).exists());
+
+    let _ = fs::remove_dir_all(&app_data);
+    let _ = fs::remove_dir_all(&output_dir);
+}
+
+#[test]
+fn journal_write_failure_does_not_block_creation() {
+    let app_data = temp_dir("journal-unwritable");
+    let output_dir = temp_dir("journal-unwritable-output");
+    let source = output_dir.join("data.bin");
+    let data = pattern_bytes(512 * 1024 + 7, 0xa4a4);
+    write_file(&source, &data);
+    let output = output_dir.join("bundle.zip");
+    let journal_file = create_journal_file(&app_data);
+    fs::create_dir_all(&journal_file).unwrap();
+    let cancel = AtomicBool::new(false);
+
+    let result = create_zip_with_conflict_and_journal(
+        &request("job-journal-unwritable", &output, &[&source]),
+        &cancel,
+        |_| {},
+        override_conflict,
+        Some(&journal_file),
+    )
+    .unwrap();
+
+    assert_eq!(result.status, CreateStatus::Completed);
+    assert_eq!(result.added_count, 1);
+    assert_eq!(read_entry(&output, "data.bin", None).unwrap(), data);
+    assert!(no_hidden_or_system_attribute(&output));
+    assert!(journal_file.is_dir());
+    assert!(!journal_temp_file(&journal_file).exists());
+    assert!(temp_files(&output_dir).is_empty());
+    assert_eq!(
+        file_names(&output_dir),
+        vec!["bundle.zip".to_string(), "data.bin".to_string()]
+    );
+
+    let _ = fs::remove_dir_all(&app_data);
+    let _ = fs::remove_dir_all(&output_dir);
+}
+
+#[test]
+fn cleanup_removes_leftover_journal_temp_file() {
+    let app_data = temp_dir("cleanup-journal-tmp");
+    let journal_file = create_journal_file(&app_data);
+    write_file(&journal_file, br#"{"jobs": {}}"#);
+    let temp = journal_temp_file(&journal_file);
+    write_file(&temp, b"partial journal");
+
+    cleanup_interrupted_creates(&app_data);
+
+    assert!(!temp.exists(), "leftover journal temp file remains");
+    assert!(!journal_file.exists());
+
+    let _ = fs::remove_dir_all(&app_data);
 }
 
 #[test]

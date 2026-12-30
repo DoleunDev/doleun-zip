@@ -131,13 +131,20 @@ fn load_journal(journal_file: &Path) -> JournalData {
         .unwrap_or_default()
 }
 
+fn journal_temp_file(journal_file: &Path) -> PathBuf {
+    journal_file.with_extension("json.tmp")
+}
+
 fn save_journal(journal_file: &Path, data: &JournalData) -> io::Result<()> {
     if let Some(parent) = journal_file.parent() {
         fs::create_dir_all(parent)?;
     }
     let bytes = serde_json::to_vec_pretty(data).map_err(io::Error::other)?;
-    let temp = journal_file.with_extension("json.tmp");
-    fs::write(&temp, bytes)?;
+    let temp = journal_temp_file(journal_file);
+    if let Err(error) = fs::write(&temp, bytes) {
+        let _ = fs::remove_file(&temp);
+        return Err(error);
+    }
     if fs::rename(&temp, journal_file).is_err() {
         let _ = fs::remove_file(&temp);
         return Err(io::Error::last_os_error());
@@ -148,6 +155,7 @@ fn save_journal(journal_file: &Path, data: &JournalData) -> io::Result<()> {
 pub fn cleanup_interrupted_creates(app_data_dir: &Path) {
     let journal_file = create_journal_file(app_data_dir);
     let _guard = lock_journal();
+    let _ = fs::remove_file(journal_temp_file(&journal_file));
     let Ok(bytes) = fs::read(&journal_file) else {
         return;
     };
