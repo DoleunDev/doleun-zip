@@ -122,26 +122,52 @@ fn temp_files(dir: &Path) -> Vec<PathBuf> {
 }
 
 #[cfg(windows)]
-fn hidden_attribute(path: &Path) -> Option<bool> {
+const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
+#[cfg(windows)]
+const FILE_ATTRIBUTE_SYSTEM: u32 = 0x4;
+
+/// Windows 탐색기의 "숨긴 항목 표시"에서도 보이지 않으려면 숨김과 시스템 속성이 모두 있어야 한다.
+#[cfg(windows)]
+fn hidden_system_attribute(path: &Path) -> Option<bool> {
     use std::os::windows::fs::MetadataExt;
 
-    const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
     match fs::metadata(path) {
-        Ok(metadata) => Some(metadata.file_attributes() & FILE_ATTRIBUTE_HIDDEN != 0),
+        Ok(metadata) => {
+            let attributes = metadata.file_attributes();
+            Some(attributes & FILE_ATTRIBUTE_HIDDEN != 0 && attributes & FILE_ATTRIBUTE_SYSTEM != 0)
+        }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
         Err(error) => panic!("failed to read attributes of {}: {error}", path.display()),
     }
 }
 
 #[cfg(not(windows))]
-fn hidden_attribute(_path: &Path) -> Option<bool> {
+fn hidden_system_attribute(_path: &Path) -> Option<bool> {
     Some(true)
+}
+
+#[cfg(windows)]
+fn no_hidden_or_system_attribute(path: &Path) -> Option<bool> {
+    use std::os::windows::fs::MetadataExt;
+
+    match fs::metadata(path) {
+        Ok(metadata) => {
+            Some(metadata.file_attributes() & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM) == 0)
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => panic!("failed to read attributes of {}: {error}", path.display()),
+    }
+}
+
+#[cfg(not(windows))]
+fn no_hidden_or_system_attribute(path: &Path) -> Option<bool> {
+    fs::metadata(path).ok().map(|_| true)
 }
 
 fn visible_temp_files(dir: &Path) -> Vec<String> {
     temp_files(dir)
         .into_iter()
-        .filter(|path| hidden_attribute(path) == Some(false))
+        .filter(|path| hidden_system_attribute(path) == Some(false))
         .map(|path| {
             path.file_name()
                 .unwrap_or_default()
@@ -149,6 +175,30 @@ fn visible_temp_files(dir: &Path) -> Vec<String> {
                 .into_owned()
         })
         .collect()
+}
+
+fn assert_normal_file(path: &Path) {
+    assert_eq!(
+        no_hidden_or_system_attribute(path),
+        Some(true),
+        "final file must be a normal file without hidden/system attributes: {}",
+        path.display()
+    );
+}
+
+/// Windows에서 다른 프로세스가 이 파일을 지우거나 이름 바꾸지 못하게 잠근다.
+#[cfg(windows)]
+fn lock_without_delete_sharing(path: &Path) -> fs::File {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    const FILE_SHARE_READ: u32 = 0x1;
+    const FILE_SHARE_WRITE: u32 = 0x2;
+    fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .open(path)
+        .unwrap()
 }
 
 fn is_spool_temp(path: &Path) -> bool {
@@ -426,6 +476,9 @@ fn resolves_output_conflicts_with_overwrite_rename_or_cancel() {
     assert_eq!(overwritten.status, CreateStatus::Completed);
     assert_eq!(overwritten.output_path, output.to_string_lossy());
     assert_ne!(fs::read(&output).unwrap(), b"old");
+    assert_normal_file(&renamed_path);
+    assert_normal_file(&output);
+    assert_no_partial_files(&dir);
 
     fs::write(&output, b"keep").unwrap();
     let cancelled = create_zip_with_conflict(
@@ -443,6 +496,8 @@ fn resolves_output_conflicts_with_overwrite_rename_or_cancel() {
     assert_eq!(cancelled.status, CreateStatus::Cancelled);
     assert_eq!(cancelled.added_count, 0);
     assert_eq!(fs::read(&output).unwrap(), b"keep");
+    assert_normal_file(&output);
+    assert_no_partial_files(&dir);
 
     let _ = fs::remove_dir_all(&dir);
 }
@@ -973,8 +1028,58 @@ fn hides_partial_file_for_small_files_during_progress_and_cleans_up() {
     );
     assert!(visible.is_empty(), "visible temp files: {visible:?}");
     assert!(temp_files(&dir).is_empty());
-    #[cfg(windows)]
-    assert_eq!(hidden_attribute(&output), Some(false));
+    assert_normal_file(&output);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn temp_partial_keeps_hidden_and_system_attributes_until_it_becomes_final() {
+    let dir = temp_dir("temp-attributes");
+    let source = dir.join("note.txt");
+    write_file(&source, b"new content");
+    let output = dir.join("note.zip");
+    write_file(&output, b"old archive");
+    let cancel = AtomicBool::new(false);
+    let mut saw_partial = false;
+    let mut visible = Vec::new();
+
+    let result = create_zip_with_conflict(
+        &request("job-temp-attributes", &output, &[&source], None),
+        &cancel,
+        |_| {
+            for path in temp_files(&dir) {
+                if !is_spool_temp(&path) {
+                    saw_partial = true;
+                }
+            }
+            visible.extend(visible_temp_files(&dir));
+            assert_normal_file(&output);
+        },
+        |_| {
+            Ok(ConflictResolution {
+                action: ConflictAction::Overwrite,
+                apply_all: false,
+            })
+        },
+    )
+    .unwrap();
+
+    assert_eq!(result.status, CreateStatus::Completed);
+    assert!(
+        saw_partial,
+        "partial output was not observed during progress"
+    );
+    assert!(
+        visible.is_empty(),
+        "temp files without hidden+system attributes during creation: {visible:?}"
+    );
+    assert!(temp_files(&dir).is_empty());
+    assert_normal_file(&output);
+    assert_eq!(
+        read_entry(&output, "note.txt", None).unwrap(),
+        b"new content"
+    );
 
     let _ = fs::remove_dir_all(&dir);
 }
@@ -1014,7 +1119,7 @@ fn hides_temporary_spool_and_partial_files_during_creation_and_cleans_up() {
     assert_eq!(result.added_count, 2);
     assert!(
         visible.is_empty(),
-        "visible temp files during creation: {visible:?}"
+        "temp files without hidden+system attributes during creation: {visible:?}"
     );
     assert!(
         saw_partial,
@@ -1025,8 +1130,7 @@ fn hides_temporary_spool_and_partial_files_during_creation_and_cleans_up() {
         "spool file was not observed in progress callbacks"
     );
     assert!(temp_files(&dir).is_empty());
-    #[cfg(windows)]
-    assert_eq!(hidden_attribute(&output), Some(false));
+    assert_normal_file(&output);
     assert_eq!(
         read_entry(&output, "bundle/a-large.bin", None).unwrap(),
         large
@@ -1257,7 +1361,7 @@ fn creates_mixed_large_and_small_files_in_order_and_hides_temp_files() {
     assert_eq!(result.added_count, 5);
     assert!(
         visible.is_empty(),
-        "visible temp files during large-file creation: {visible:?}"
+        "temp files without hidden+system attributes during large-file creation: {visible:?}"
     );
     assert!(
         saw_partial,
@@ -1268,8 +1372,7 @@ fn creates_mixed_large_and_small_files_in_order_and_hides_temp_files() {
         "large-file spool was not observed in progress callbacks"
     );
     assert_no_partial_files(&dir);
-    #[cfg(windows)]
-    assert_eq!(hidden_attribute(&output), Some(false));
+    assert_normal_file(&output);
     assert_eq!(
         zip_entry_names(&output),
         vec![
@@ -1608,6 +1711,7 @@ fn creates_single_zip_when_split_is_absent_or_result_fits() {
         .unwrap();
         assert_eq!(result.status, CreateStatus::Completed);
         assert!(output.exists());
+        assert_normal_file(&output);
         let base = name.trim_end_matches(".zip");
         assert_eq!(split_volume_names(&dir, base), vec![name.to_string()]);
         assert_eq!(
@@ -1675,6 +1779,9 @@ fn creates_standard_split_zip_volumes_readable_from_first_and_final_parts() {
     for name in &names[..names.len() - 1] {
         let path = dir.join(name);
         assert_eq!(fs::metadata(&path).unwrap().len(), ONE_MIB, "{name}");
+    }
+    for name in &names {
+        assert_normal_file(&dir.join(name));
     }
     let final_size = fs::metadata(&output).unwrap().len();
     assert!(final_size > 0 && final_size <= ONE_MIB, "{final_size}");
@@ -1888,6 +1995,9 @@ fn split_creation_keeps_parallel_large_file_progress_and_cancel_contracts() {
     assert!(saw_partial);
     assert!(visible.is_empty(), "visible temp files: {visible:?}");
     assert_no_partial_files(&dir);
+    for name in split_volume_names(&dir, "big") {
+        assert_normal_file(&dir.join(name));
+    }
     let processed: Vec<u64> = progress
         .iter()
         .map(|update| update.processed_bytes)
@@ -1932,6 +2042,8 @@ fn split_creation_keeps_parallel_large_file_progress_and_cancel_contracts() {
     assert_eq!(result.status, CreateStatus::Cancelled);
     assert_eq!(fs::read(&cancel_output).unwrap(), b"existing");
     assert_eq!(fs::read(dir.join("cancelled.z01")).unwrap(), b"old-part");
+    assert_normal_file(&cancel_output);
+    assert_normal_file(&dir.join("cancelled.z01"));
     assert_no_partial_files(&dir);
 
     let _ = fs::remove_dir_all(&dir);
@@ -1973,6 +2085,10 @@ fn split_conflicts_prompt_once_clean_leftovers_and_rename_without_collisions() {
     let names = split_volume_names(&dir, "bundle");
     assert!(names.len() >= 3);
     assert_ne!(fs::read(dir.join("bundle.z02")).unwrap(), b"old-z02");
+    for name in &names {
+        assert_normal_file(&dir.join(name));
+    }
+    assert_no_partial_files(&dir);
 
     // 예전에 더 높은 번호까지 있던 분할 조각은 덮어쓰기 성공 뒤 정리된다.
     let result = create_zip_with_conflict(
@@ -2013,6 +2129,8 @@ fn split_conflicts_prompt_once_clean_leftovers_and_rename_without_collisions() {
         split_volume_names(&dir, "bundle"),
         vec!["bundle.zip".to_string()]
     );
+    assert_normal_file(&output);
+    assert_no_partial_files(&dir);
 
     // 이름 바꿔 저장은 .zip과 .z* 조각 어느 것과도 겹치지 않는 이름을 고른다.
     write_file(&dir.join("bundle (1).z03"), b"occupied");
@@ -2044,6 +2162,9 @@ fn split_conflicts_prompt_once_clean_leftovers_and_rename_without_collisions() {
     );
     assert_eq!(fs::read(dir.join("bundle (1).z03")).unwrap(), b"occupied");
     assert!(dir.join("bundle (2).z01").exists());
+    for name in split_volume_names(&dir, "bundle (2)") {
+        assert_normal_file(&dir.join(name));
+    }
 
     // 취소를 고르면 기존 파일을 하나도 바꾸지 않는다.
     let before = fs::read(&output).unwrap();
@@ -2070,6 +2191,7 @@ fn split_conflicts_prompt_once_clean_leftovers_and_rename_without_collisions() {
     assert_eq!(prompts, 1);
     assert_eq!(result.status, CreateStatus::Cancelled);
     assert_eq!(fs::read(&output).unwrap(), before);
+    assert_normal_file(&output);
     assert_no_partial_files(&dir);
 
     // 폴더가 대상이면 충돌 창 없이 충돌 오류로 중단한다.
@@ -2129,6 +2251,71 @@ fn split_creation_hides_temporary_volumes_and_cleans_up_on_failure() {
     assert_no_partial_files(&dir);
     assert_eq!(fs::read(&output).unwrap(), b"existing");
     assert_eq!(fs::read(dir.join("hidden.z01")).unwrap(), b"old-part");
+    assert_normal_file(&output);
+    assert_normal_file(&dir.join("hidden.z01"));
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[cfg(windows)]
+#[test]
+fn overwrite_failure_restores_backed_up_originals_as_normal_files() {
+    let dir = temp_dir("overwrite-rollback");
+    let source = dir.join("data.bin");
+    let data = pattern_bytes(2 * 1024 * 1024 + 456, 0x8b8b);
+    write_file(&source, &data);
+    let output = dir.join("bundle.zip");
+    let z01 = dir.join("bundle.z01");
+    let z02 = dir.join("bundle.z02");
+    write_file(&output, b"old-zip");
+    write_file(&z01, b"old-z01");
+    write_file(&z02, b"old-z02");
+    let cancel = AtomicBool::new(false);
+    let lock = lock_without_delete_sharing(&output);
+
+    let error = create_zip_with_conflict(
+        &split_request(
+            "job-overwrite-rollback",
+            &output,
+            &[&source],
+            None,
+            Some(ONE_MIB),
+        ),
+        &cancel,
+        |_| {},
+        |_| {
+            Ok(ConflictResolution {
+                action: ConflictAction::Overwrite,
+                apply_all: false,
+            })
+        },
+    )
+    .unwrap_err();
+    drop(lock);
+
+    assert_eq!(error.code, ErrorCode::IoError);
+    assert_eq!(error.message, "압축 파일을 저장할 수 없습니다.");
+    assert_no_partial_files(&dir);
+    assert_eq!(fs::read(&z01).unwrap(), b"old-z01");
+    assert_eq!(fs::read(&z02).unwrap(), b"old-z02");
+    assert_eq!(fs::read(&output).unwrap(), b"old-zip");
+    assert_normal_file(&z01);
+    assert_normal_file(&z02);
+    assert_normal_file(&output);
+    let leftovers: Vec<String> = fs::read_dir(&dir)
+        .unwrap()
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .filter(|name| name != "data.bin" && !name.starts_with("bundle."))
+        .collect();
+    assert!(leftovers.is_empty(), "leftover files: {leftovers:?}");
+    assert_eq!(
+        fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|entry| entry.ok())
+            .count(),
+        4
+    );
 
     let _ = fs::remove_dir_all(&dir);
 }
