@@ -775,7 +775,7 @@ fn creates_and_extracts_a_single_large_file_as_one_stream() {
     let _ = fs::remove_dir_all(&dir);
 }
 
-/// zlib-rs에서 레벨 9가 레벨 6보다 확실히 작게 나오는 반복 구간을 앞에 둔 입력.
+/// zlib-rs에서 레벨 7이 레벨 6보다 확실히 작게 나오는 반복 구간을 앞에 둔 입력.
 /// 나머지는 빠르게 압축되는 무작위 바이트라 테스트가 오래 걸리지 않는다.
 fn level_test_bytes(size: usize, seed: u64) -> Vec<u8> {
     let mut state = seed | 1;
@@ -795,7 +795,7 @@ fn level_test_bytes(size: usize, seed: u64) -> Vec<u8> {
 }
 
 #[test]
-fn small_entry_stream_uses_compression_level_9_and_is_smaller_than_level_6() {
+fn small_entry_stream_uses_compression_level_7_and_is_smaller_than_level_6() {
     let dir = temp_dir("level-small");
     let source = dir.join("data.bin");
     let data = level_test_bytes(1024 * 1024, 0x1357);
@@ -815,19 +815,19 @@ fn small_entry_stream_uses_compression_level_9_and_is_smaller_than_level_6() {
 
     let compressed = created_entry_compressed_size(&output, "data.bin");
     let level_6 = deflate_stream_size(&data, 6) as u64;
-    let level_9 = deflate_stream_size(&data, 9) as u64;
+    let level_7 = deflate_stream_size(&data, 7) as u64;
     assert!(
-        level_9 < level_6,
-        "test data must compress better at level 9"
+        level_7 < level_6,
+        "test data must compress better at level 7"
     );
-    assert_eq!(compressed, level_9);
+    assert_eq!(compressed, level_7);
     assert!(compressed < level_6);
 
     let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
-fn large_entry_blocks_use_compression_level_9_and_are_smaller_than_level_6() {
+fn large_entry_blocks_use_compression_level_7_and_are_smaller_than_level_6() {
     let _guard = lock_large_file_tests();
     let dir = temp_dir("level-large");
     let folder = dir.join("bundle");
@@ -849,12 +849,12 @@ fn large_entry_blocks_use_compression_level_9_and_are_smaller_than_level_6() {
     let block_size = 4 * 1024 * 1024;
     let compressed = created_entry_compressed_size(&output, "bundle/big.bin");
     let level_6 = blockwise_deflate_size(&data, 6, block_size) as u64;
-    let level_9 = blockwise_deflate_size(&data, 9, block_size) as u64;
+    let level_7 = blockwise_deflate_size(&data, 7, block_size) as u64;
     assert!(
-        level_9 < level_6,
-        "test data must compress better at level 9"
+        level_7 < level_6,
+        "test data must compress better at level 7"
     );
-    assert_eq!(compressed, level_9);
+    assert_eq!(compressed, level_7);
     assert!(compressed < level_6);
 
     let _ = fs::remove_dir_all(&dir);

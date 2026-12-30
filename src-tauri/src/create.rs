@@ -19,7 +19,7 @@ use crate::workers::{self, RunStatus, WorkerAction, WorkerObserver, CHUNK_SIZE};
 
 const LARGE_FILE_THRESHOLD: u64 = 8 * 1024 * 1024;
 const COMPRESSION_BLOCK_SIZE: u64 = 4 * 1024 * 1024;
-const ZIP_COMPRESSION_LEVEL: u32 = 9;
+const ZIP_COMPRESSION_LEVEL: u32 = 7;
 const MIN_SPLIT_BYTES: u64 = 1024 * 1024;
 const MAX_SPLIT_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 
