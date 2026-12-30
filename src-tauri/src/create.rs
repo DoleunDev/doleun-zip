@@ -395,6 +395,29 @@ fn remove_temp_files(targets: &[(PathBuf, PathBuf)]) {
     }
 }
 
+fn restore_backups(backups: &[(PathBuf, PathBuf)]) {
+    for (backup, final_path) in backups.iter().rev() {
+        let _ = fs::remove_file(final_path);
+        if fs::rename(backup, final_path).is_ok() {
+            let _ = mark_visible(final_path);
+        }
+    }
+}
+
+fn rollback_finalization(
+    targets: &[(PathBuf, PathBuf)],
+    placed: usize,
+    backups: &[(PathBuf, PathBuf)],
+) {
+    for (_, final_path) in targets.iter().take(placed) {
+        let _ = fs::remove_file(final_path);
+    }
+    for (temp, _) in targets.iter().skip(placed) {
+        let _ = fs::remove_file(temp);
+    }
+    restore_backups(backups);
+}
+
 fn finalize_volumes(
     volumes: Vec<PathBuf>,
     final_output: &Path,
@@ -420,41 +443,34 @@ fn finalize_volumes(
         remove_temp_files(&targets);
         return Err(AppError::output_conflict());
     }
-    for (temp, _) in &targets {
-        if mark_visible(temp).is_err() {
-            remove_temp_files(&targets);
-            return Err(AppError::save_failed());
-        }
-    }
 
+    // 기존 최종 파일은 백업으로 옮기기 전부터 숨김+시스템으로 두어 이동 중에도 탐색기에 보이지 않게 한다.
     let mut backups: Vec<(PathBuf, PathBuf)> = Vec::new();
     for (index, (_, final_path)) in targets.iter().enumerate() {
         if !final_path.exists() {
             continue;
         }
         let backup = backup_path(final_path, index);
+        if mark_hidden_system(final_path).is_err() {
+            rollback_finalization(&targets, 0, &backups);
+            return Err(AppError::save_failed());
+        }
         if fs::rename(final_path, &backup).is_err() {
-            for (old_backup, old_final) in backups.iter().rev() {
-                let _ = fs::rename(old_backup, old_final);
-            }
-            remove_temp_files(&targets);
+            let _ = mark_visible(final_path);
+            rollback_finalization(&targets, 0, &backups);
             return Err(AppError::save_failed());
         }
         backups.push((backup, final_path.clone()));
     }
 
+    // 최종 위치로 옮긴 뒤에만 숨김+시스템을 지운다. 옮기는 동안에는 계속 숨김+시스템이다.
     for (index, (temp, final_path)) in targets.iter().enumerate() {
         if fs::rename(temp, final_path).is_err() {
-            for (_, placed_final) in targets.iter().take(index) {
-                let _ = fs::remove_file(placed_final);
-            }
-            for (remaining, _) in targets.iter().skip(index) {
-                let _ = fs::remove_file(remaining);
-            }
-            for (backup, final_path) in backups.iter().rev() {
-                let _ = fs::remove_file(final_path);
-                let _ = fs::rename(backup, final_path);
-            }
+            rollback_finalization(&targets, index, &backups);
+            return Err(AppError::save_failed());
+        }
+        if mark_visible(final_path).is_err() {
+            rollback_finalization(&targets, index + 1, &backups);
             return Err(AppError::save_failed());
         }
     }
@@ -571,12 +587,16 @@ fn spool_path(temp_path: &Path, index: usize) -> PathBuf {
 #[cfg(target_os = "windows")]
 const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
 #[cfg(target_os = "windows")]
+const FILE_ATTRIBUTE_SYSTEM: u32 = 0x4;
+#[cfg(target_os = "windows")]
 const FILE_ATTRIBUTE_NORMAL: u32 = 0x80;
+#[cfg(target_os = "windows")]
+const FILE_ATTRIBUTE_TEMP: u32 = FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM;
 #[cfg(target_os = "windows")]
 const INVALID_FILE_ATTRIBUTES: u32 = u32::MAX;
 
 #[cfg(target_os = "windows")]
-fn update_hidden_attribute(path: &Path, hidden: bool) -> io::Result<()> {
+fn update_temp_attributes(path: &Path, hidden_and_system: bool) -> io::Result<()> {
     use std::os::windows::ffi::OsStrExt;
 
     #[link(name = "kernel32")]
@@ -594,10 +614,10 @@ fn update_hidden_attribute(path: &Path, hidden: bool) -> io::Result<()> {
     if current == INVALID_FILE_ATTRIBUTES {
         return Err(io::Error::last_os_error());
     }
-    let mut updated = if hidden {
-        (current | FILE_ATTRIBUTE_HIDDEN) & !FILE_ATTRIBUTE_NORMAL
+    let mut updated = if hidden_and_system {
+        (current | FILE_ATTRIBUTE_TEMP) & !FILE_ATTRIBUTE_NORMAL
     } else {
-        current & !FILE_ATTRIBUTE_HIDDEN
+        current & !FILE_ATTRIBUTE_TEMP
     };
     if updated == 0 {
         updated = FILE_ATTRIBUTE_NORMAL;
@@ -608,7 +628,7 @@ fn update_hidden_attribute(path: &Path, hidden: bool) -> io::Result<()> {
     Ok(())
 }
 
-/// 출력 폴더에 만드는 임시 파일은 Windows 탐색기에 보이지 않도록 숨김 속성으로 만든다.
+/// 출력 폴더에 만드는 임시 파일은 Windows 탐색기의 "숨긴 항목 표시"에서도 보이지 않도록 숨김+시스템 속성으로 만든다.
 #[cfg(target_os = "windows")]
 fn create_hidden_file(path: &Path) -> io::Result<File> {
     use std::os::windows::fs::OpenOptionsExt;
@@ -617,10 +637,14 @@ fn create_hidden_file(path: &Path) -> io::Result<File> {
         .write(true)
         .create(true)
         .truncate(true)
-        .attributes(FILE_ATTRIBUTE_HIDDEN)
+        .attributes(FILE_ATTRIBUTE_TEMP)
         .open(path)?;
-    // 새 파일은 생성 순간부터 숨기고, 이전 실행에서 남은 파일처럼 이미 있던 파일도 숨김을 보장한다.
-    update_hidden_attribute(path, true)?;
+    // 새 파일은 생성 순간부터 숨김+시스템으로 두고, 이전 실행에서 남은 파일처럼 이미 있던 파일도 속성을 보장한다.
+    if let Err(error) = update_temp_attributes(path, true) {
+        drop(file);
+        let _ = fs::remove_file(path);
+        return Err(error);
+    }
     Ok(file)
 }
 
@@ -629,10 +653,22 @@ fn create_hidden_file(path: &Path) -> io::Result<File> {
     File::create(path)
 }
 
+fn mark_hidden_system(path: &Path) -> io::Result<()> {
+    #[cfg(target_os = "windows")]
+    {
+        update_temp_attributes(path, true)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = path;
+        Ok(())
+    }
+}
+
 fn mark_visible(path: &Path) -> io::Result<()> {
     #[cfg(target_os = "windows")]
     {
-        update_hidden_attribute(path, false)
+        update_temp_attributes(path, false)
     }
     #[cfg(not(target_os = "windows"))]
     {
