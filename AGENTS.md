@@ -1,12 +1,14 @@
 # Doleun_Zip 작업 규칙
 
+- 공통 규칙(말투, 완료 보고, 실행 전 확인, 비밀 값, 테스트 실행 기준 등)은 전역 `AGENTS.md`를 따른다. 이 파일에는 이 프로젝트에만 해당하는 내용만 둔다.
+
 ## 한 줄 설명
 - 광고와 불필요한 기능 없이 압축을 풀고, ZIP으로 묶고, 압축 안의 이미지를 만화로 보는 Windows 10/11 데스크톱 앱 (Tauri v2).
 
 ## 실행·테스트 명령
 - 설치: `npm install` (Rust 의존성은 첫 빌드/테스트 때 cargo가 자동 설치)
 - 실행: `npm run tauri dev`
-- 전체 검사: `npm run check` (Playwright 390px/1280px·라이트/다크 포함)
+- 전체 검사: `npm run check` (Playwright 390px/1280px·라이트/다크 포함; 실행 시점은 전역 `AGENTS.md` §9를 따른다)
 - 빌드: `npm run tauri build`
 - 테스트·앱 실행 전후로 `doleun-zip` 프로세스와 5173 포트를 확인해 정리한다. 백그라운드로 실행한 `npm run tauri dev`는 완료 알림이 와도 `doleun-zip` 프로세스와 5173 포트가 남을 수 있으니 실제 종료 여부는 프로세스·포트로 확인한다.
 
@@ -31,16 +33,11 @@
 - Tauri capability/permission(`src-tauri/capabilities/`) 추가·변경은 실행 전 사용자 확인을 받는다.
 
 ## 건드리지 말 것
-- `auth.json`, `.env`, `*.key`, `*.pem` 등 비밀 파일 (비밀 값은 Doppler로만 관리)
 - `package-lock.json`, `src-tauri/Cargo.lock`, `src-tauri/gen/` 등 자동 생성·잠금 파일은 직접 고치지 않는다.
 - `src-tauri/icons/`는 직접 고치지 말고 `app-icon.png`에서 `npx tauri icon`으로 만든다.
 
-## Done 기준
-- [ ] 요청한 기능·수정이 실제로 동작한다.
-- [ ] 위 실행·테스트 명령이 통과한다.
-- [ ] 관련 문서(`DESIGN.md`, `GLOSSARY.md`, `docs/`)가 바뀐 동작과 맞다.
-- [ ] 비밀 값이 코드·커밋에 들어가지 않았다.
-- [ ] 현재 상태, 바꾼 파일, 남은 할 일을 10줄 이내로 요약했다.
+## 이 프로젝트 고유 완료 확인
+- 관련 문서(`DESIGN.md`, `GLOSSARY.md`, `docs/`)가 바뀐 동작과 맞다.
 
 ## Agent skills
 
