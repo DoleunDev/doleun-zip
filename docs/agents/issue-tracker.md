@@ -22,19 +22,7 @@
 
 이슈는 사용자 본인 저장소에만 등록한다. 포크에서는 `gh repo view --json nameWithOwner`로 대상 저장소를 먼저 확인한다.
 
-## 트리아지 대상 PR
-
-**PR을 요청 창구로 사용: 아니오.** (`yes`로 바꾸면 `/triage`가 외부 PR도 이슈처럼 다룬다.)
-
 ## 스킬 지침 대응
 
 - "이슈 트래커에 게시" → GitHub 이슈 생성
 - "관련 티켓 가져오기" → 위 **이슈 읽기**대로 읽기
-
-## 웨이파인딩 작업
-
-- **지도(Map)**: `wayfinder:map` 라벨이 붙은 단일 이슈. 본문에 Notes / Decisions-so-far / Fog를 담는다.
-- **하위 티켓**: 지도 이슈의 GitHub sub-issue. 라벨 `wayfinder:<type>` (`research`/`prototype`/`grilling`/`task`). sub-issue 미지원 시 지도 본문의 작업 목록 + 본문 맨 위 `Part of #<map>`.
-- **Frontier 조회**: `gh api --paginate repos/{owner}/{repo}/issues/<map>/sub_issues --jq '.[] | select(.state == "open" and (.assignees | length) == 0 and .issue_dependencies_summary.blocked_by == 0) | "#\(.number) \(.title)"'`
-- **담당 지정**: `gh issue edit <n> --add-assignee @me`
-- **해결**: `gh issue comment <n> --body "<answer>"`, `gh issue close <n>`, 지도 이슈 `## Decisions so far` 아래에 요약+링크 추가
