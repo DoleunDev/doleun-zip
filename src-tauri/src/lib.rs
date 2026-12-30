@@ -2,6 +2,7 @@ pub mod archive;
 pub mod commands;
 pub mod conflict;
 pub mod create;
+pub mod create_journal;
 pub mod error;
 pub mod extract;
 pub mod launch;
@@ -14,6 +15,8 @@ pub mod update;
 pub mod window_state;
 pub mod windows_integration;
 pub mod workers;
+
+use tauri::Manager;
 
 use crate::launch::{
     handle_launch, parse_launch_args, CreateZipBatch, LaunchQueue, ProgressRegistry,
@@ -38,6 +41,9 @@ pub fn run() {
         .manage(ProgressRegistry::default())
         .manage(window_state::WindowStateTracker::default())
         .setup(|app| {
+            if let Ok(dir) = app.path().app_data_dir() {
+                create_journal::cleanup_interrupted_creates(&dir);
+            }
             let args: Vec<String> = std::env::args_os()
                 .map(|arg| arg.to_string_lossy().into_owned())
                 .collect();

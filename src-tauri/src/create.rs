@@ -12,6 +12,7 @@ use flate2::{Compress, Compression, FlushCompress, Status};
 use serde::{Deserialize, Serialize};
 
 use crate::conflict::{apply_conflict_action, ConflictAction, ConflictPrompt, ConflictResolution};
+use crate::create_journal::CreateJournal;
 use crate::error::AppError;
 use crate::progress::{ProgressClock, ProgressSampler, RemainingState};
 use crate::workers::{self, RunStatus, WorkerAction, WorkerObserver, CHUNK_SIZE};
@@ -234,7 +235,21 @@ pub fn create_zip_with_conflict<F, C>(
     request: &CreateZipRequest,
     cancel: &AtomicBool,
     on_progress: F,
+    on_conflict: C,
+) -> Result<CreateResult, AppError>
+where
+    F: FnMut(CreateProgress),
+    C: FnMut(ConflictPrompt) -> Result<ConflictResolution, AppError>,
+{
+    create_zip_with_conflict_and_journal(request, cancel, on_progress, on_conflict, None)
+}
+
+pub fn create_zip_with_conflict_and_journal<F, C>(
+    request: &CreateZipRequest,
+    cancel: &AtomicBool,
+    on_progress: F,
     mut on_conflict: C,
+    journal_file: Option<&Path>,
 ) -> Result<CreateResult, AppError>
 where
     F: FnMut(CreateProgress),
@@ -318,61 +333,85 @@ where
         .map(|value| value.to_string_lossy().into_owned())
         .ok_or_else(AppError::save_failed)?;
     let temp_path = parent.join(format!(".{}.{}.partial", file_name, request.job_id));
+    let journal = journal_file.map(|journal_file| {
+        let spool_paths: Vec<PathBuf> = (0..entries.len())
+            .map(|index| spool_path(&temp_path, index))
+            .collect();
+        CreateJournal::start(
+            journal_file,
+            &request.job_id,
+            std::slice::from_ref(&temp_path),
+            &spool_paths,
+        )
+    });
 
-    let total = entries.iter().filter(|entry| !entry.is_dir).count() as u32;
-    let total_bytes = entries
-        .iter()
-        .filter(|entry| !entry.is_dir)
-        .map(|entry| entry.size)
-        .fold(0u64, u64::saturating_add);
-    let processed = AtomicU64::new(0);
-    let mut progress = ProgressReporter {
-        job_id: request.job_id.clone(),
-        total,
-        completed: 0,
-        processed: &processed,
-        started,
-        current_entry: None,
-        sampler: ProgressSampler::with_clock(total_bytes, clock),
-        on_progress,
-    };
-    progress.emit(None, true);
+    let result = (|| -> Result<CreateResult, AppError> {
+        let total = entries.iter().filter(|entry| !entry.is_dir).count() as u32;
+        let total_bytes = entries
+            .iter()
+            .filter(|entry| !entry.is_dir)
+            .map(|entry| entry.size)
+            .fold(0u64, u64::saturating_add);
+        let processed = AtomicU64::new(0);
+        let mut progress = ProgressReporter {
+            job_id: request.job_id.clone(),
+            total,
+            completed: 0,
+            processed: &processed,
+            started,
+            current_entry: None,
+            sampler: ProgressSampler::with_clock(total_bytes, clock),
+            on_progress,
+        };
+        progress.emit(None, true);
 
-    let outcome = write_archive(
-        &temp_path,
-        &entries,
-        password.as_deref(),
-        split_size,
-        cancel,
-        &processed,
-        &mut progress,
-    );
-    drop(progress);
+        let outcome = write_archive(WriteContext {
+            temp_path: &temp_path,
+            entries: &entries,
+            password: password.as_deref(),
+            split_size,
+            cancel,
+            processed: &processed,
+            progress: &mut progress,
+            journal: journal.as_ref(),
+        });
+        drop(progress);
 
-    match outcome {
-        WriteOutcome::Completed { volumes } => {
-            finalize_volumes(volumes, &final_output, overwriting, parent)?;
-            Ok(result_for(
-                &final_output,
-                total,
-                CreateStatus::Completed,
-                None,
-            ))
+        match outcome {
+            WriteOutcome::Completed { volumes } => {
+                finalize_volumes(
+                    volumes,
+                    &final_output,
+                    overwriting,
+                    parent,
+                    journal.as_ref(),
+                )?;
+                Ok(result_for(
+                    &final_output,
+                    total,
+                    CreateStatus::Completed,
+                    None,
+                ))
+            }
+            WriteOutcome::Cancelled => {
+                let _ = fs::remove_file(&temp_path);
+                Ok(result_for(&final_output, 0, CreateStatus::Cancelled, None))
+            }
+            WriteOutcome::Failed(error) => {
+                let _ = fs::remove_file(&temp_path);
+                Ok(result_for(
+                    &final_output,
+                    0,
+                    CreateStatus::Failed,
+                    Some(error),
+                ))
+            }
         }
-        WriteOutcome::Cancelled => {
-            let _ = fs::remove_file(&temp_path);
-            Ok(result_for(&final_output, 0, CreateStatus::Cancelled, None))
-        }
-        WriteOutcome::Failed(error) => {
-            let _ = fs::remove_file(&temp_path);
-            Ok(result_for(
-                &final_output,
-                0,
-                CreateStatus::Failed,
-                Some(error),
-            ))
-        }
+    })();
+    if let Some(journal) = &journal {
+        journal.finish();
     }
+    result
 }
 
 fn backup_path(target: &Path, index: usize) -> PathBuf {
@@ -424,6 +463,7 @@ fn finalize_volumes(
     final_output: &Path,
     overwriting: bool,
     parent: &Path,
+    journal: Option<&CreateJournal>,
 ) -> Result<(), AppError> {
     let base = split_base_name(final_output);
     let z_count = volumes.len().saturating_sub(1);
@@ -452,6 +492,9 @@ fn finalize_volumes(
             continue;
         }
         let backup = backup_path(final_path, index);
+        if let Some(journal) = journal {
+            journal.add_backup(&backup, final_path);
+        }
         if mark_hidden_system(final_path).is_err() {
             rollback_finalization(&targets, 0, &backups);
             return Err(AppError::save_failed());
@@ -666,7 +709,7 @@ fn mark_hidden_system(path: &Path) -> io::Result<()> {
     }
 }
 
-fn mark_visible(path: &Path) -> io::Result<()> {
+pub(crate) fn mark_visible(path: &Path) -> io::Result<()> {
     #[cfg(target_os = "windows")]
     {
         update_temp_attributes(path, false)
@@ -698,10 +741,15 @@ struct VolumeWriter {
     current_len: u64,
     next_index: usize,
     paths: Vec<PathBuf>,
+    journal: Option<CreateJournal>,
 }
 
 impl VolumeWriter {
-    fn new(temp_path: PathBuf, split_limit: Option<u64>) -> io::Result<Self> {
+    fn new(
+        temp_path: PathBuf,
+        split_limit: Option<u64>,
+        journal: Option<CreateJournal>,
+    ) -> io::Result<Self> {
         let mut writer = Self {
             temp_path,
             split_limit,
@@ -709,6 +757,7 @@ impl VolumeWriter {
             current_len: 0,
             next_index: 0,
             paths: Vec::new(),
+            journal,
         };
         writer.open_next()?;
         Ok(writer)
@@ -716,6 +765,9 @@ impl VolumeWriter {
 
     fn open_next(&mut self) -> io::Result<()> {
         let path = temp_volume_path(&self.temp_path, self.next_index);
+        if let Some(journal) = &self.journal {
+            journal.add_temp_path(&path);
+        }
         let file = create_hidden_file(&path)?;
         self.paths.push(path);
         self.current = Some(BufWriter::with_capacity(CHUNK_SIZE, file));
@@ -1126,16 +1178,29 @@ impl<F: FnMut(CreateProgress)> CreateZipObserver<'_, '_, '_, F> {
     }
 }
 
-fn write_archive<F: FnMut(CreateProgress)>(
-    temp_path: &Path,
-    entries: &[PlannedEntry],
-    password: Option<&[u8]>,
+struct WriteContext<'a, 'p, F> {
+    temp_path: &'a Path,
+    entries: &'a [PlannedEntry],
+    password: Option<&'a [u8]>,
     split_size: Option<u64>,
-    cancel: &AtomicBool,
-    processed: &AtomicU64,
-    progress: &mut ProgressReporter<F>,
-) -> WriteOutcome {
-    let writer = match VolumeWriter::new(temp_path.to_path_buf(), split_size) {
+    cancel: &'a AtomicBool,
+    processed: &'a AtomicU64,
+    progress: &'a mut ProgressReporter<'p, F>,
+    journal: Option<&'a CreateJournal>,
+}
+
+fn write_archive<F: FnMut(CreateProgress)>(context: WriteContext<'_, '_, F>) -> WriteOutcome {
+    let WriteContext {
+        temp_path,
+        entries,
+        password,
+        split_size,
+        cancel,
+        processed,
+        progress,
+        journal,
+    } = context;
+    let writer = match VolumeWriter::new(temp_path.to_path_buf(), split_size, journal.cloned()) {
         Ok(writer) => writer,
         Err(_) => return WriteOutcome::Failed(AppError::save_failed()),
     };
@@ -1709,4 +1774,52 @@ fn put_u16(out: &mut Vec<u8>, value: u16) {
 
 fn put_u32(out: &mut Vec<u8>, value: u32) {
     out.extend_from_slice(&value.to_le_bytes());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::create_journal::create_journal_file;
+
+    #[test]
+    fn finalize_records_overwrite_backups_in_the_create_journal() {
+        let root = std::env::temp_dir().join(format!(
+            "doleun_zip_finalize_journal_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        let output_dir = root.join("output");
+        let app_data = root.join("app-data");
+        fs::create_dir_all(&output_dir).unwrap();
+        fs::create_dir_all(&app_data).unwrap();
+        let final_output = output_dir.join("bundle.zip");
+        let temp = output_dir.join(".bundle.zip.job-finalize.partial");
+        fs::write(&final_output, b"old archive").unwrap();
+        fs::write(&temp, b"new archive").unwrap();
+        let journal_file = create_journal_file(&app_data);
+        let journal = CreateJournal::start(
+            &journal_file,
+            "job-finalize",
+            std::slice::from_ref(&temp),
+            &[],
+        );
+
+        finalize_volumes(vec![temp], &final_output, true, &output_dir, Some(&journal)).unwrap();
+
+        let value: serde_json::Value =
+            serde_json::from_slice(&fs::read(&journal_file).unwrap()).unwrap();
+        let backups = value["jobs"]["job-finalize"]["backups"].as_array().unwrap();
+        assert_eq!(backups.len(), 1);
+        assert_eq!(
+            backups[0]["finalPath"].as_str().unwrap(),
+            final_output.to_string_lossy()
+        );
+        assert!(backups[0]["backupPath"]
+            .as_str()
+            .unwrap()
+            .ends_with(".bundle.zip.0.0.backup.partial"));
+        assert_eq!(fs::read(&final_output).unwrap(), b"new archive");
+
+        let _ = fs::remove_dir_all(&root);
+    }
 }

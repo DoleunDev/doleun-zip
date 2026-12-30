@@ -10,8 +10,8 @@ use tauri::{Emitter, Manager};
 use crate::archive::{list_archive_entries, read_entry, ArchiveListing};
 use crate::conflict::{ConflictAction, ConflictResolution};
 use crate::create::{
-    create_zip_with_conflict, inspect_paths as inspect_path_infos, CreateResult, CreateZipRequest,
-    PathInfo,
+    create_zip_with_conflict_and_journal, inspect_paths as inspect_path_infos, CreateResult,
+    CreateZipRequest, PathInfo,
 };
 use crate::error::AppError;
 use crate::extract::{extract_archive_with_conflict, ExtractRequest, ExtractResult};
@@ -268,10 +268,15 @@ pub async fn create_zip(
     let job_id = request.job_id.clone();
     registry.register(&job_id, cancel.clone(), conflict_tx);
     let app_handle = app.clone();
+    let journal_file = app
+        .path()
+        .app_data_dir()
+        .ok()
+        .map(|dir| crate::create_journal::create_journal_file(&dir));
 
     let outcome = tauri::async_runtime::spawn_blocking(move || {
         let cancel_for_conflict = cancel.clone();
-        create_zip_with_conflict(
+        create_zip_with_conflict_and_journal(
             &request,
             cancel.as_ref(),
             |progress| {
@@ -284,6 +289,7 @@ pub async fn create_zip(
                     cancel_for_conflict.as_ref(),
                 ))
             },
+            journal_file.as_deref(),
         )
     })
     .await
